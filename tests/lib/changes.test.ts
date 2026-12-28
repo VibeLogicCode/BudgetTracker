@@ -11,15 +11,20 @@ import {
   recordChange,
   undoBatch,
   undoChange,
+  undoChanges,
   UNDO_EXPIRED_ERROR,
   UNDO_MAX_ROWS,
   UNDO_NOTHING_ERROR,
   UNDO_STALE_ERROR,
 } from '@/lib/changes';
-import { saveLoanRule } from '@/lib/loans';
+import { assignTransactionToBill, assignTransactionToLoan, saveLoanRule, unlinkItemTransaction } from '@/lib/loans';
 import { fileReview } from '@/lib/review';
 import { editRows, type RowEdit } from '@/lib/row-edits';
+import { setTransactionSplits } from '@/lib/splits';
 import { bulkSetAttribution, bulkSetNotes } from '@/lib/transactions';
+import { addInstallment } from '@/lib/warranty/installments';
+import { createWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
+import { createItemType, listItemTypes } from '@/lib/warranty/types';
 
 let h: Household | null = null;
 afterEach(() => {
@@ -214,6 +219,137 @@ describe('undoing changes', () => {
     expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: true, rows: 1 });
     expect(paid()).toEqual({ txn: null, at: null });
     expect(state()).toEqual(before);
+  });
+});
+
+describe('undoing payments and splits', () => {
+  const addItem = (kind: 'loan' | 'bill', over: Partial<WarrantyInput> & { name: string; ownerUserId: number }) =>
+    createWarrantyItem({
+      vendor: null,
+      model: null,
+      serial: null,
+      purchaseDate: '2026-01-05',
+      warrantyMonths: null,
+      isLifetime: false,
+      priceCents: null,
+      transactionId: null,
+      typeId: (listItemTypes().find((type) => type.kind === kind) ?? createItemType(`A ${kind}`, kind)).id,
+      notes: null,
+      ...over,
+    });
+  const carLoan = (alex: Viewer) =>
+    addItem('loan', { name: 'Car loan', ownerUserId: alex.id, currentBalanceCents: 900_000, balanceUpdatedAt: '2026-03-01T09:00:00.000Z', loanDirection: 'owed' });
+  const change = (viewer: Viewer, rowId: number, label: string, write: () => void, at = AT) => {
+    const before = captureBefore({ rowIds: [rowId] });
+    write();
+    return recordChange({ userId: viewer.id, kind: 'part', label, before, at }) as number;
+  };
+  const world = (t: Household['t']) => ({
+    links: t.sqlite.prepare('select txn_id as txn, item_id as item, source from loan_payments order by txn_id, item_id').all(),
+    balances: t.sqlite.prepare('select id, current_balance_cents as cents from warranty_items order by id').all(),
+    paid: t.sqlite.prepare('select id, paid_txn_id as txn, paid_at as at from bill_installments order by id').all(),
+    parts: t.sqlite
+      .prepare('select txn_id as txn, category_id as category, amount_cents as cents, note, person_set as personSet, attributed_user_id as person from transaction_splits order by id')
+      .all(),
+  });
+
+  it('takes a payment a person tied to a loan off it again, and ties one they took off', () => {
+    const { t, alex, add, rows } = start();
+    const loan = carLoan(alex);
+    const id = add('MAPLE AUTO FINANCE', -40_000);
+    const untied = { ...world(t), rows: rows() };
+    const tie = change(alex, id, 'tied', () => assignTransactionToLoan({ txnId: id, itemId: loan, viewer: alex, at: AT }));
+    const tied = { ...world(t), rows: rows() };
+    expect(tied.links).toEqual([{ txn: id, item: loan, source: 'manual' }]);
+    const untie = change(alex, id, 'untied', () => unlinkItemTransaction(loan, id, alex), minutes(1));
+    expect({ ...world(t), rows: rows() }).toEqual(untied);
+
+    expect(undoChange({ viewer: alex, changeId: tie, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(undoChange({ viewer: alex, changeId: untie, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect({ ...world(t), rows: rows() }).toEqual(tied);
+    expect(undoChange({ viewer: alex, changeId: tie, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect({ ...world(t), rows: rows() }).toEqual(untied);
+  });
+
+  it('keeps saying a payment was tied by a rule after it is taken off and put back', () => {
+    const { t, alex, add } = start();
+    const loan = carLoan(alex);
+    const id = add('MAPLE AUTO FINANCE', -40_000);
+    assignTransactionToLoan({ txnId: id, itemId: loan, viewer: alex, at: AT });
+    t.sqlite.prepare("update loan_payments set source = 'rule'").run();
+    const untie = change(alex, id, 'untied', () => unlinkItemTransaction(loan, id, alex));
+    expect(undoChange({ viewer: alex, changeId: untie, now: SOON }).ok).toBe(true);
+    expect(world(t).links).toEqual([{ txn: id, item: loan, source: 'rule' }]);
+  });
+
+  it('puts a purchase moved from one bill to another back on the first, with the date it was paid', () => {
+    const { t, alex, add } = start();
+    const [hydro, water] = ['Hydro', 'Water'].map((name) => addItem('bill', { name, ownerUserId: alex.id }));
+    const [first, second] = [hydro, water].map((itemId) => addInstallment({ itemId: itemId as number, dueDate: '2026-03-12', amountCents: 8000 }));
+    const id = add('CITY SERVICES', -8000);
+    assignTransactionToBill({ txnId: id, itemId: hydro as number, at: AT });
+    const before = world(t);
+    const move = change(
+      alex,
+      id,
+      'moved',
+      () => {
+        unlinkItemTransaction(hydro as number, id, alex);
+        assignTransactionToBill({ txnId: id, itemId: water as number, at: minutes(1) });
+      },
+      minutes(1),
+    );
+    expect(world(t).paid).toMatchObject([{ id: first, txn: null }, { id: second, txn: id }]);
+    expect(undoChange({ viewer: alex, changeId: move, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(world(t)).toEqual(before);
+  });
+
+  it('refuses to put a payment back once something else paid that bill', () => {
+    const { t, alex, add } = start();
+    const hydro = addItem('bill', { name: 'Hydro', ownerUserId: alex.id });
+    addInstallment({ itemId: hydro, dueDate: '2026-03-12', amountCents: 8000 });
+    const [id, other] = [add('CITY SERVICES', -8000), add('CITY SERVICES', -8000)];
+    assignTransactionToBill({ txnId: id, itemId: hydro, at: AT });
+    const untie = change(alex, id, 'untied', () => unlinkItemTransaction(hydro, id, alex));
+    assignTransactionToBill({ txnId: other, itemId: hydro, at: AT });
+    const now = world(t);
+    expect(undoChange({ viewer: alex, changeId: untie, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(world(t)).toEqual(now);
+  });
+
+  it('puts the parts of a purchase back as they were: none, or the ones before', () => {
+    const { t, alex, sam, add, rows, category } = start();
+    const id = add('CORNER MARKET', -1000, { categoryId: category('Groceries'), source: 'manual' });
+    const parts = (first: number, person: 'household' | number) => [
+      { categoryId: category('Groceries'), amountCents: -first, person },
+      { categoryId: category('Shopping'), amountCents: -(1000 - first), note: 'paper' },
+    ];
+    const whole = { ...world(t), rows: rows() };
+    const one = change(alex, id, 'split', () => setTransactionSplits({ txnId: id, parts: parts(400, sam.id), userId: alex.id }));
+    const split = { ...world(t), rows: rows() };
+    const two = change(alex, id, 'split again', () => setTransactionSplits({ txnId: id, parts: parts(700, 'household'), userId: alex.id }), minutes(1));
+    expect(world(t).parts).not.toEqual(split.parts);
+
+    expect(undoChange({ viewer: alex, changeId: two, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect({ ...world(t), rows: rows() }).toEqual(split);
+    expect(undoChange({ viewer: alex, changeId: one, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect({ ...world(t), rows: rows() }).toEqual(whole);
+  });
+
+  it('takes several changes back together, or none of them', () => {
+    const { alex, sam, add, rows, category } = start();
+    const [a, b] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];
+    const before = rows();
+    const ids = [edit(alex, [a], { categoryId: category('Restaurants') }), edit(alex, [b], { note: 'tent' })];
+    const theirs = edit(sam, [b], { personId: sam.id });
+    const stood = rows();
+    expect(undoChanges({ viewer: alex, changeIds: ids, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(undoChanges({ viewer: alex, changeIds: [...ids, theirs], now: SOON })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
+    expect(undoChanges({ viewer: alex, changeIds: [], now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
+    expect(rows()).toEqual(stood);
+    expect(undoChange({ viewer: sam, changeId: theirs, now: SOON }).ok).toBe(true);
+    expect(undoChanges({ viewer: alex, changeIds: ids, now: SOON })).toEqual({ ok: true, rows: 2 });
+    expect(rows()).toEqual(before);
   });
 });
 

@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt } from 'drizzle-orm';
 import { getDb } from '@/db/client';
-import { billInstallments, changeRows, changes, transactions, transactionSplits } from '@/db/schema';
+import { billInstallments, changeRows, changes, loanPayments, transactions, transactionSplits } from '@/db/schema';
 import { appendAudit } from '@/lib/audit';
 import { HOUSEHOLD_VIEWER, NOT_YOURS_ERROR, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { revertTraining, trainingDelta, trainingSnapshot, type TrainingSnapshot } from '@/lib/categorize/bayes';
@@ -9,7 +9,13 @@ import { tokenize } from '@/lib/categorize/normalize';
 import { exactRuleRows, restoreExactRules, type ExactRuleRow, type RuleKind } from '@/lib/categorize/rules';
 import { rulesOfStore, storeKey } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
-import { loanLinksForTransactions, reverseInstallmentLinksForTransactions, unassignTransactionFromLoan } from '@/lib/loans';
+import {
+  assignTransactionToLoan,
+  loanLinksForTransactions,
+  reverseInstallmentLinksForTransactions,
+  unassignTransactionFromLoan,
+} from '@/lib/loans';
+import { splitsForTransactions } from '@/lib/splits';
 import { z } from '@/lib/zod';
 
 /**
@@ -17,7 +23,8 @@ import { z } from '@/lib/zod';
  * 30 days.
  *
  * A change records the rows it moved, the exact rules it wrote, removed or rewrote, what the guess
- * learned from it, and the loan or bill payments it matched. An undo puts all of that back in one
+ * learned from it, the loan or bill payments it tied or untied, and the parts of a split. An undo
+ * puts all of that back in one
  * transaction, or refuses with nothing written: when a newer change touched the same row or what
  * the same store does next time, when anything the change wrote reads differently now, when the 15
  * minutes are over, or when the change was somebody else's.
@@ -66,7 +73,7 @@ const rowColumnsSchema = z.object({
   notes: z.string().max(UNDO_MAX_TEXT_CHARS).nullable(),
   displayDescription: z.string().max(UNDO_MAX_TEXT_CHARS).nullable(),
   displaySource: z.enum(['manual', 'loan', 'rename']).nullable(),
-  /** Compared, never written: a row split since is filed by its parts, so an undo must not touch it. */
+  /** Compared only; the parts themselves are in `splits`, when this change moved them. */
   split: z.boolean(),
 });
 type RowColumns = z.infer<typeof rowColumnsSchema>;
@@ -102,6 +109,17 @@ const ruleRowSchema: z.ZodType<ExactRuleRow> = z.object({
   switchedFrom: z.number().int().nullable(),
 });
 
+const splitPartSchema = z.object({
+  categoryId: z.number().int(),
+  amountCents: z.number().int(),
+  note: z.string().max(UNDO_MAX_TEXT_CHARS).nullable(),
+  personSet: z.boolean(),
+  attributedUserId: z.number().int().nullable(),
+});
+type SplitPartState = z.infer<typeof splitPartSchema>;
+
+const linkSource = z.enum(['rule', 'manual']);
+
 const undoSchema = z.object({
   v: z.literal(1),
   rows: z.array(
@@ -123,9 +141,20 @@ const undoSchema = z.object({
     tokens: z.array(z.object({ token: z.string().max(UNDO_MAX_PATTERN_CHARS), categoryId: z.number().int(), by: z.number().int() })),
     totals: z.array(z.object({ categoryId: z.number().int(), docs: z.number().int(), words: z.number().int(), created: z.boolean() })),
   }),
-  loanLinks: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int() })),
-  /** Purchases the matcher used to mark a bill's payment as made. */
+  /** Loan payments this change tied. The defaults here and below read records from before they were kept. */
+  loanLinks: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int(), source: linkSource.default('rule') })),
+  /** Loan payments it untied. */
+  loanLinksRemoved: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int(), source: linkSource })).default([]),
+  /** Purchases this change marked a bill's payment with. */
   billPayments: z.array(z.number().int()),
+  /** Bill payments it untied, with the installment each one paid. */
+  billPaymentsRemoved: z
+    .array(z.object({ txnId: z.number().int(), installmentId: z.number().int(), paidAt: z.string().max(UNDO_MAX_TIME_CHARS) }))
+    .default([]),
+  /** Purchases whose parts it wrote. No parts means not split. */
+  splits: z
+    .array(z.object({ txnId: z.number().int(), before: z.array(splitPartSchema), after: z.array(splitPartSchema) }))
+    .default([]),
   /** The stores of the rows and rules this change touched. */
   stores: z.array(z.string()),
   /** The stores whose rules this change wrote. */
@@ -151,8 +180,9 @@ export type ChangeBefore =
       /** The words the guess could learn from here, and what it knew about them. */
       words: string[];
       training: TrainingSnapshot;
-      linkedIds: number[];
-      billPaidIds: number[];
+      loanLinks: UndoRecord['loanLinksRemoved'];
+      billPaid: UndoRecord['billPaymentsRemoved'];
+      splits: Map<number, SplitPartState[]>;
     };
 
 export type UndoResult = { ok: true; rows: number } | { ok: false; error: string };
@@ -193,10 +223,41 @@ function readRows(ids: readonly number[]): RowState[] {
   ).map(({ id, merchant, ...columns }) => ({ id, merchant, columns: { ...columns, split: split.has(id) } }));
 }
 
-function billPaidIds(ids: readonly number[]): number[] {
+function billPaid(ids: readonly number[]): UndoRecord['billPaymentsRemoved'] {
   return chunked(ids, (chunk) =>
-    getDb().select({ txnId: billInstallments.paidTxnId }).from(billInstallments).where(inArray(billInstallments.paidTxnId, chunk)).all(),
-  ).map((row) => row.txnId as number);
+    getDb()
+      .select({ txnId: billInstallments.paidTxnId, installmentId: billInstallments.id, paidAt: billInstallments.paidAt })
+      .from(billInstallments)
+      .where(inArray(billInstallments.paidTxnId, chunk))
+      .all(),
+  ).map((row) => ({ txnId: row.txnId as number, installmentId: row.installmentId, paidAt: row.paidAt ?? '' }));
+}
+
+function loanLinks(ids: readonly number[]): UndoRecord['loanLinksRemoved'] {
+  return [...loanLinksForTransactions([...ids]).values()].flat().map(({ txnId, itemId, source }) => ({ txnId, itemId, source }));
+}
+
+function splitParts(ids: readonly number[]): Map<number, SplitPartState[]> {
+  const out = new Map<number, SplitPartState[]>();
+  for (const [txnId, parts] of splitsForTransactions([...ids])) {
+    out.set(
+      txnId,
+      parts.map((part) => ({
+        categoryId: part.categoryId,
+        amountCents: part.amountCents,
+        note: part.note ?? null,
+        personSet: part.personSet === true,
+        attributedUserId: part.attributedUserId ?? null,
+      })),
+    );
+  }
+  return out;
+}
+
+const samePayment = (a: { txnId: number; itemId: number }) => (b: { txnId: number; itemId: number }) => a.txnId === b.txnId && a.itemId === b.itemId;
+
+function sameParts(a: readonly SplitPartState[], b: readonly SplitPartState[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 const COLUMNS = Object.keys(rowColumnsSchema.shape) as (keyof RowColumns)[];
@@ -219,7 +280,7 @@ function asPattern(merchant: string): string {
 /**
  * Read this before a change, hand it to recordChange after: the rows, every exact rule on their
  * bank texts and on their stores (and on `merchants`, for a change that names stores rather than
- * rows), the training behind their words, and which rows a loan or bill already claims. Past
+ * rows), the training behind their words, their parts, and the loan and bill payments they make. Past
  * UNDO_MAX_ROWS it reads nothing, and the change is listed without an undo.
  */
 export function captureBefore(
@@ -244,8 +305,9 @@ export function captureBefore(
     rules: exactRuleRows([...patterns], UNDO_RULE_KINDS),
     words,
     training: trainingSnapshot(words),
-    linkedIds: [...loanLinksForTransactions(ids).keys()],
-    billPaidIds: billPaidIds(ids),
+    loanLinks: loanLinks(ids),
+    billPaid: billPaid(ids),
+    splits: splitParts(ids),
   };
 }
 
@@ -288,17 +350,22 @@ export function recordChange(
   }
   for (const [id, prior] of priorRules) if (!afterRules.has(id)) rules.removed.push(prior);
 
-  const linkedBefore = new Set(before.linkedIds);
-  const loanLinks: UndoRecord['loanLinks'] = [];
-  for (const [txnId, links] of loanLinksForTransactions(before.ids)) {
-    if (linkedBefore.has(txnId)) continue;
-    for (const link of links) if (link.source === 'rule') loanLinks.push({ txnId, itemId: link.itemId });
-  }
-  const paidBefore = new Set(before.billPaidIds);
-  const billPayments = [...new Set(billPaidIds(before.ids))].filter((id) => !paidBefore.has(id));
+  const linksNow = loanLinks(before.ids);
+  const paidNow = billPaid(before.ids);
+  const partsNow = splitParts(before.ids);
+  const moved = {
+    loanLinks: linksNow.filter((link) => !before.loanLinks.some(samePayment(link))),
+    loanLinksRemoved: before.loanLinks.filter((link) => !linksNow.some(samePayment(link))),
+    billPayments: paidNow.filter((row) => !before.billPaid.some((prior) => prior.installmentId === row.installmentId)).map((row) => row.txnId),
+    billPaymentsRemoved: before.billPaid.filter((prior) => !paidNow.some((row) => row.installmentId === prior.installmentId)),
+    splits: before.ids.flatMap((txnId) => {
+      const [was, is] = [before.splits.get(txnId) ?? [], partsNow.get(txnId) ?? []];
+      return sameParts(was, is) ? [] : [{ txnId, before: was, after: is }];
+    }),
+  } satisfies Partial<UndoRecord>;
 
   const changedRules = [...rules.created, ...rules.removed, ...rules.modified.map((pair) => pair.after)];
-  if (rows.length === 0 && changedRules.length === 0 && loanLinks.length === 0 && billPayments.length === 0) return null;
+  if (rows.length === 0 && changedRules.length === 0 && Object.values(moved).every((list) => list.length === 0)) return null;
 
   const storesDecided = [...new Set(changedRules.map((rule) => storeKey(rule.pattern, context)))];
   const record: UndoRecord = {
@@ -306,17 +373,20 @@ export function recordChange(
     rows,
     rules,
     training: trainingDelta(before.training, trainingSnapshot(before.words)),
-    loanLinks,
-    billPayments,
+    ...moved,
     stores: [...new Set([...rows.map((row) => storeKey(row.merchant, context)), ...storesDecided])].filter((key) => key !== ''),
     storesDecided,
   };
   return insertChange(input, touchedIds(record), record);
 }
 
-/** The transactions an undo puts back: the moved rows and the rows that lose a payment match. */
+/** The transactions an undo puts back: the moved rows, and the rows whose payment or parts it moved. */
 function touchedIds(record: UndoRecord): number[] {
-  const ids = [...record.rows.map((row) => row.id), ...record.loanLinks.map((link) => link.txnId), ...record.billPayments];
+  const ids = [
+    ...record.rows.map((row) => row.id),
+    ...record.billPayments,
+    ...[...record.loanLinks, ...record.loanLinksRemoved, ...record.billPaymentsRemoved, ...record.splits].map((one) => one.txnId),
+  ];
   return [...new Set(ids)].sort((a, b) => a - b);
 }
 
@@ -454,14 +524,52 @@ function stillAsLeft(record: UndoRecord): boolean {
     }
   }
 
-  if (record.loanLinks.length > 0) {
-    const links = loanLinksForTransactions(record.loanLinks.map((link) => link.txnId));
-    for (const link of record.loanLinks) {
-      if (!(links.get(link.txnId) ?? []).some((row) => row.itemId === link.itemId && row.source === 'rule')) return false;
+  const links = loanLinks([...record.loanLinks, ...record.loanLinksRemoved].map((link) => link.txnId));
+  if (record.loanLinks.some((link) => !links.some((row) => samePayment(link)(row) && row.source === link.source))) return false;
+  if (record.loanLinksRemoved.some((link) => links.some(samePayment(link)))) return false;
+
+  const paid = new Set(billPaid(record.billPayments).map((row) => row.txnId));
+  if (record.billPayments.some((id) => !paid.has(id))) return false;
+
+  const parts = splitParts(record.splits.map((split) => split.txnId));
+  return record.splits.every((split) => sameParts(parts.get(split.txnId) ?? [], split.after));
+}
+
+/** Ties the payments a change untied. Each one refuses when the loan, the bill or its date has moved on. */
+function restorePayments(record: UndoRecord, now: Date): void {
+  const db = getDb();
+  for (const link of record.loanLinksRemoved) {
+    try {
+      if (!assignTransactionToLoan({ txnId: link.txnId, itemId: link.itemId, viewer: HOUSEHOLD_VIEWER, at: now }).linked) {
+        throw new UndoRefused(UNDO_STALE_ERROR);
+      }
+    } catch {
+      // Every reason it gives (the loan is gone, a bill has the payment now) is the same one here.
+      throw new UndoRefused(UNDO_STALE_ERROR);
     }
+    db.update(loanPayments)
+      .set({ source: link.source })
+      .where(and(eq(loanPayments.txnId, link.txnId), eq(loanPayments.itemId, link.itemId)))
+      .run();
   }
-  const paid = new Set(billPaidIds(record.billPayments));
-  return record.billPayments.every((id) => paid.has(id));
+  for (const payment of record.billPaymentsRemoved) {
+    const tied = db
+      .update(billInstallments)
+      .set({ paidAt: payment.paidAt, paidTxnId: payment.txnId, unlinkedAt: null })
+      .where(and(eq(billInstallments.id, payment.installmentId), isNull(billInstallments.paidAt)))
+      .run();
+    if (tied.changes === 0) throw new UndoRefused(UNDO_STALE_ERROR);
+  }
+}
+
+function restoreParts(record: UndoRecord, stamp: string): void {
+  const db = getDb();
+  for (const { txnId, before } of record.splits) {
+    db.delete(transactionSplits).where(eq(transactionSplits.txnId, txnId)).run();
+    if (before.length > 0) db.insert(transactionSplits).values(before.map((part) => ({ txnId, ...part, createdAt: stamp }))).run();
+    // The budget alerts look at updated_at to see that a figure moved.
+    db.update(transactions).set({ updatedAt: stamp }).where(eq(transactions.id, txnId)).run();
+  }
 }
 
 /** Puts one change back, inside the caller's transaction. Throws to refuse. */
@@ -481,14 +589,16 @@ function revert(change: ChangeRecord, viewer: Viewer, now: Date): { record: Undo
 
   const db = getDb();
   const stamp = nowIso(now);
-  // The matcher made these links with no viewer at all, so they come off the same way: a self-only
-  // person's payment can match a loan they cannot open, and leaving it linked would be half an undo.
+  // As the household, whoever undoes: a self-only person's payment can match a loan they cannot
+  // open, and leaving it linked would be half an undo.
   for (const link of record.loanLinks) {
     if (!unassignTransactionFromLoan({ txnId: link.txnId, itemId: link.itemId, viewer: HOUSEHOLD_VIEWER, at: now })) {
       throw new UndoRefused(UNDO_STALE_ERROR);
     }
   }
   reverseInstallmentLinksForTransactions(record.billPayments);
+  restorePayments(record, now);
+  restoreParts(record, stamp);
 
   for (const row of record.rows) {
     const { before, after } = row;
@@ -591,6 +701,15 @@ export function undoOne(input: { viewer: Viewer; changeId: number; now: Date; wi
  */
 export function undoChange(input: { viewer: Viewer; changeId: number; now: Date; withLater?: boolean }): UndoResult {
   const result = undoOne(input);
+  return result.ok ? { ok: true, rows: result.rows } : result;
+}
+
+/** Takes back all of these changes of the viewer's, or none: what one press did in more than one change. */
+export function undoChanges(input: { viewer: Viewer; changeIds: readonly number[]; now: Date }): UndoResult {
+  const ids = [...new Set(input.changeIds)];
+  const list = chunked(ids, (chunk) => getDb().select().from(changes).where(inArray(changes.id, chunk)).all());
+  if (list.length === 0 || list.length < ids.length) return { ok: false, error: UNDO_NOTHING_ERROR };
+  const result = undoAll(list, input.viewer, input.now);
   return result.ok ? { ok: true, rows: result.rows } : result;
 }
 
