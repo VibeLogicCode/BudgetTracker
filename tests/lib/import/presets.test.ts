@@ -96,7 +96,7 @@ describe('copy-on-write built-ins', () => {
     current = createSeededTestDb();
     const builtin = getProfileByName('TD Visa')!;
     expect(() => updateProfileMapping(builtin.id, { ...builtin.mapping!, dateFormat: 'YYYY-MM-DD' })).toThrowError(
-      /built-in/i,
+      /came with the app/,
     );
     expect(getProfile(builtin.id)?.mapping?.dateFormat).toBe('MM/DD/YYYY');
   });

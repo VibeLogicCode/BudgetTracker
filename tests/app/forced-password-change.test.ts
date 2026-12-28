@@ -40,7 +40,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }
 
 import ChangePasswordPage from '@/app/(auth)/change-password/page';
 import { forcedChangePasswordAction } from '@/app/(auth)/change-password/actions';
-import { saveFormatAction } from '@/app/(app)/import/actions';
+import { saveColumnsAction } from '@/app/(app)/import/actions';
 import { turnOffLocalAiAction } from '@/app/(app)/settings/local-ai/actions';
 import { changePasswordAction } from '@/app/(app)/settings/actions';
 import { POST as logoutPost } from '@/app/api/auth/logout/route';
@@ -142,7 +142,7 @@ describe('actions refuse a flagged person and write nothing', () => {
     await flaggedAdmin();
     const before = snapshot();
     const location = await redirectFrom(() =>
-      saveFormatAction({}, formData({ name: 'Maple card', mapping: '{}' })),
+      saveColumnsAction({}, formData({ accountId: '1', bank: 'Maple card', mapping: '{}' })),
     );
     expect(location).toBe('/change-password');
     expect(snapshot()).toEqual(before);

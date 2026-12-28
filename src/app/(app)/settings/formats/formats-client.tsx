@@ -2,10 +2,11 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { MappingEditor } from '@/components/MappingEditor';
+import { ColumnChooser } from '@/components/ColumnChooser';
 import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu';
 import { buttonClass } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { completeMapping, type ColumnDraft } from '@/lib/import/columns';
 import type { ImportMapping } from '@/lib/import/mapping';
 import type { ProfileRecord, ProfileUsage } from '@/lib/import/presets';
 import { PLACES } from '@/lib/places';
@@ -36,6 +37,9 @@ function whatDeletingDoes({ accounts: inUse, imports }: ProfileUsage): string {
   ].filter((part) => part !== null);
   return parts.length > 0 ? `${parts.join(', and ')}.` : 'Nothing uses it.';
 }
+
+/** Files are not kept, so a format is edited as a list of its columns. */
+const NO_FILE: string[][] = [];
 
 type OpenDialog = { kind: 'edit' | 'off' | 'delete'; format: BankFormat };
 
@@ -144,19 +148,19 @@ function EditFormat({
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
-  const [mapping, setMapping] = useState(saved);
+  const [draft, setDraft] = useState<ColumnDraft>(saved);
   return (
     <FormDialog
       dialogId="format-edit"
       title={`Edit ${format.name}`}
       description={format.isBuiltin ? 'This one came with the app, so your changes are saved as a copy.' : undefined}
       action={saveProfileMappingAction}
-      fields={{ profileId: format.id, mapping: JSON.stringify(mapping) }}
+      fields={{ profileId: format.id, mapping: JSON.stringify(completeMapping(draft) ?? draft) }}
       wide
       onClose={onClose}
       onDone={onDone}
     >
-      <MappingEditor mapping={mapping} onChange={setMapping} />
+      <ColumnChooser rows={NO_FILE} draft={draft} onChange={setDraft} />
     </FormDialog>
   );
 }

@@ -37,7 +37,7 @@ export function ImportResult({
 
   return (
     <section aria-labelledby="import-result" className="flex min-w-0 flex-col gap-4">
-      <h2 id="import-result" ref={headingRef} tabIndex={-1} className="text-xl font-bold text-ink">
+      <h2 id="import-result" ref={headingRef} tabIndex={-1} className="text-xl font-bold text-ink outline-none">
         {added === 0 ? 'Nothing new to add' : `${added.toLocaleString('en-CA')} added, ${(added - left).toLocaleString('en-CA')} filed for you`}
       </h2>
       {left === 0 ? null : (

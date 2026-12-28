@@ -12,8 +12,10 @@ import { linesAbove, readRows } from './read-rows';
 export interface MappingGuess {
   /** What was worked out. Null where the file can be read two ways: that is for a person to say. */
   mapping: ColumnDraft;
+  /** The headings themselves name the date, the store and the amount. */
+  named: boolean;
   /**
-   * The headings name the columns, every line reads, no date has two readings and the direction of
+   * They do, every line reads, no date has two readings and the direction of
    * money is settled. Only then may a file go on without anybody having looked.
    */
   sure: boolean;
@@ -95,7 +97,7 @@ function findHeadings(rows: readonly string[][]): { at: number; named: Named } |
   return best;
 }
 
-const cellsOf = (rows: readonly string[][], column: number): string[] => rows.map((row) => (row[column] ?? '').trim());
+export const cellsOf = (rows: readonly string[][], column: number): string[] => rows.map((row) => (row[column] ?? '').trim());
 
 export interface DateReadings {
   /** Every way of reading that fits the most values. More than one: day and month can be swapped. */
@@ -124,6 +126,10 @@ export function dateReadings(values: readonly string[]): DateReadings {
 const NOT_A_PURCHASE =
   /\b(payments?|pymt|pmt|paiements?|autopay|thank you|thanks|merci|payroll|salary|salaire|paie|deposits?|depots?|interest|interets?|refunds?|remboursements?|credits?|cash ?back|reversal|rebate|dividends?|transfers?|virements?|e ?transfer)\b/;
 
+export function isPurchase(row: readonly string[], descCols: readonly number[]): boolean {
+  return !NOT_A_PURCHASE.test(plain(descCols.map((column) => row[column] ?? '').join(' ')).replace(/[^a-z0-9]+/g, ' '));
+}
+
 interface Direction {
   sign: SignConvention | null;
   leans: SignConvention | null;
@@ -138,7 +144,7 @@ export function directionOf(rows: readonly string[][], amountCol: number, descCo
     const cents = parseAmountToCents(row[amountCol] ?? '');
     if (cents === null || cents === 0) continue;
     if (cents < 0) anyMinus = true;
-    if (NOT_A_PURCHASE.test(plain(descCols.map((column) => row[column] ?? '').join(' ')).replace(/[^a-z0-9]+/g, ' '))) continue;
+    if (!isPurchase(row, descCols)) continue;
     if (cents < 0) minus += 1;
     else plus += 1;
   }
@@ -291,7 +297,7 @@ export function guessMapping(rows: readonly string[][], { card = false }: { card
     leans = direction.leans;
   }
 
-  return { mapping: draft, sure: named && readsPlainly(draft, rows), leans };
+  return { mapping: draft, named, sure: named && readsPlainly(draft, rows), leans };
 }
 
 /** Every line reads, and money out is not written with a minus, which would arrive as money in. */

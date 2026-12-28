@@ -140,108 +140,17 @@ describe('buildPreview', () => {
     expect(preview.truncated).toBe(true);
   });
 
-  describe('dateFormatDetection', () => {
-    it('is unique for a file whose date column only fits one known format', () => {
-      // amex.csv's dates are "02 Mar 2026" etc — only 'DD-MMM-YYYY' parses them.
-      const { accountId, stagingId } = setup('amex.csv');
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'amex.csv', accountId, profileId: null, mapping: getBuiltinPreset('Amex Canada') });
-      expect(preview.dateFormatDetection.status).toBe('unique');
-      expect(preview.dateFormatDetection.detected).toBe('DD-MMM-YYYY');
-    });
-
-    it('resolves deterministically when the surviving formats can never disagree', () => {
-      // td-chequing.csv's dates are ISO ("2026-03-02"), which both 'YYYY-MM-DD' and
-      // 'YYYY/MM/DD' parse identically (see dates.ts) — a harmless tie, not a real
-      // ambiguity, so detection still names one winner instead of asking the user.
-      const { accountId, stagingId } = setup();
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'td.csv', accountId, profileId: null, mapping: getBuiltinPreset('TD Chequing/Debit') });
-      expect(preview.dateFormatDetection.status).toBe('resolved');
-      expect(preview.dateFormatDetection.detected).toBe('YYYY-MM-DD');
-      expect(preview.dateFormatDetection.candidates).toContain('YYYY/MM/DD');
-    });
-
-    it('is ambiguous for a real DD/MM vs MM/DD file and still honours the explicitly chosen dateFormat', () => {
-      current = createSeededTestDb();
-      const accountId = insertTestAccount(current.db);
-      const csv = Buffer.from(
-        ['03/04/2026,SHOP A,4.85,,0.00', '05/06/2026,SHOP B,10.00,,0.00'].join('\n'),
-        'utf8',
-      );
+  it('reads a date that could be two days the way the mapping says', () => {
+    current = createSeededTestDb();
+    const accountId = insertTestAccount(current.db);
+    const csv = Buffer.from(['03/04/2026,SHOP A,4.85,,0.00', '05/06/2026,SHOP B,10.00,,0.00'].join('\n'), 'utf8');
+    const read = (dateFormat: string) => {
+      const mapping: ImportMapping = { ...getBuiltinPreset('TD Chequing/Debit'), dateFormat };
       const stagingId = writeStagedFile(csv, STAGED_BY);
-      const mapping: ImportMapping = { ...getBuiltinPreset('TD Chequing/Debit'), dateFormat: 'MM/DD/YYYY' };
-
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'ambiguous.csv', accountId, profileId: null, mapping });
-      expect(preview.dateFormatDetection.status).toBe('ambiguous');
-      expect(preview.dateFormatDetection.detected).toBeNull();
-      expect(preview.dateFormatDetection.candidates).toEqual(expect.arrayContaining(['MM/DD/YYYY', 'DD/MM/YYYY']));
-      // The explicit mapping.dateFormat still won — rows parsed as MM/DD/YYYY, not
-      // overridden by detection disagreeing with it.
-      expect(preview.rows[0].date).toBe('2026-03-04');
-      expect(preview.rows[1].date).toBe('2026-05-06');
-    });
-
-    it('reports none, without throwing, when nothing in the date column parses', () => {
-      current = createSeededTestDb();
-      const accountId = insertTestAccount(current.db);
-      const csv = Buffer.from(['N/A,SHOP A,4.85,,0.00', 'N/A,SHOP B,10.00,,0.00'].join('\n'), 'utf8');
-      const stagingId = writeStagedFile(csv, STAGED_BY);
-
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'none.csv', accountId, profileId: null, mapping: getBuiltinPreset('TD Chequing/Debit') });
-      expect(preview.dateFormatDetection).toEqual({ status: 'none', detected: null, candidates: [] });
-      expect(preview.errorCount).toBe(2);
-    });
-
-    it('samples the raw date column even for rows the current dateFormat fails to parse', () => {
-      // The mapping below is wrong on purpose (ISO expected, file is MM/DD/YYYY), so every
-      // row lands in `errors` with reason 'unparseable date' — detection must still see the
-      // raw column via those error rows' cells, not just successfully parsed rows.
-      current = createSeededTestDb();
-      const accountId = insertTestAccount(current.db);
-      const csv = Buffer.from(['03/14/2026,SHOP A,4.85,,0.00', '01/05/2026,SHOP B,10.00,,0.00'].join('\n'), 'utf8');
-      const stagingId = writeStagedFile(csv, STAGED_BY);
-
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'wrong-format.csv', accountId, profileId: null, mapping: getBuiltinPreset('TD Chequing/Debit') });
-      expect(preview.errorCount).toBe(2);
-      expect(preview.dateFormatDetection.status).toBe('unique');
-      expect(preview.dateFormatDetection.detected).toBe('MM/DD/YYYY');
-    });
-  });
-
-  // Spec 2026-08-22, v1.6.0, Task 6 Carry 1: the preview is the only caller with real parsed
-  // rows/headers, so it (and only it) gets a true column picker instead of MappingEditor's
-  // plain numeric cardCol input. Always present, independent of mapping.cardCol's current
-  // value -- it is exactly what lets someone SET cardCol for the first time.
-  describe('columnOptions (Task 6 Carry 1 — the preview column picker)', () => {
-    it('labels every column "Column N" for a headerless mapping', () => {
-      const { accountId, stagingId } = setup();
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'td.csv', accountId, profileId: null, mapping: getBuiltinPreset('TD Chequing/Debit') });
-      // td-chequing.csv's real rows carry a 5th (running-balance) column the mapping never
-      // references by index -- columnOptions reports every column actually in the file, not
-      // just the ones a bank preset happens to use.
-      expect(preview.columnOptions).toEqual([
-        { index: 0, label: 'Column 0' },
-        { index: 1, label: 'Column 1' },
-        { index: 2, label: 'Column 2' },
-        { index: 3, label: 'Column 3' },
-        { index: 4, label: 'Column 4' },
-      ]);
-    });
-
-    it('labels every column with its real header text when the mapping has a header row', () => {
-      const { accountId, stagingId } = setup('amex.csv');
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'amex.csv', accountId, profileId: null, mapping: getBuiltinPreset('Amex Canada') });
-      expect(preview.columnOptions).toHaveLength(17);
-      expect(preview.columnOptions[0]).toEqual({ index: 0, label: 'Date' });
-      expect(preview.columnOptions[3]).toEqual({ index: 3, label: 'Card Member' });
-      expect(preview.columnOptions[4]).toEqual({ index: 4, label: 'Account #' });
-    });
-
-    it('is present even when the mapping has no cardCol at all', () => {
-      const { accountId, stagingId } = setup();
-      const preview = buildPreview({ userId: STAGED_BY, stagingId, filename: 'td.csv', accountId, profileId: null, mapping: getBuiltinPreset('TD Chequing/Debit') });
-      expect(preview.mapping.cardCol).toBeNull();
-      expect(preview.columnOptions.length).toBe(5);
-    });
+      return buildPreview({ userId: STAGED_BY, stagingId, filename: 'two-ways.csv', accountId, profileId: null, mapping }).rows.map((row) => row.date);
+    };
+    expect(read('MM/DD/YYYY')).toEqual(['2026-03-04', '2026-05-06']);
+    expect(read('DD/MM/YYYY')).toEqual(['2026-04-03', '2026-06-05']);
   });
 
   // MUST-6.1's byte-identical guarantee: a mapping with no cardholder column must produce a
@@ -449,10 +358,6 @@ NEWFILEUID:NONE
       });
 
       expect(preview.source).toBe('ofx');
-      // The two fields the client was inferring OFX from remain what they were -- source
-      // replaces the inference, it does not change the data.
-      expect(preview.dateFormatDetection.status).toBe('none');
-      expect(preview.columnOptions).toEqual([]);
     });
   });
 });

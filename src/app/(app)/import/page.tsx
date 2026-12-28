@@ -7,7 +7,7 @@ import { listCategories } from '@/lib/categories';
 import { todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { importHistoryPage } from '@/lib/import/commit';
-import { getBuiltinPreset, hasReadableMapping, listProfiles } from '@/lib/import/presets';
+import { hasReadableMapping, listProfiles } from '@/lib/import/presets';
 import { PLACES } from '@/lib/places';
 import { isSimplefinManaged } from '@/lib/simplefin/connection';
 import { AddPage } from './add-page';
@@ -27,7 +27,13 @@ export default async function ImportPage() {
     <AddPage
       accounts={accounts
         .filter((account) => !isSimplefinManaged(account.id))
-        .map((account) => ({ id: account.id, name: account.name, formatId: account.importProfileId }))}
+        .map((account) => ({
+          id: account.id,
+          name: account.name,
+          bank: account.institution || account.name,
+          card: account.type === 'credit',
+          formatId: account.importProfileId,
+        }))}
       synced={accounts.filter((account) => isSimplefinManaged(account.id)).map((account) => account.name)}
       isAdmin={user.role === 'admin'}
       // One whose columns cannot be read, or that was turned off, has nothing to offer here.
@@ -35,7 +41,6 @@ export default async function ImportPage() {
         .filter(hasReadableMapping)
         .filter((format) => format.isActive)
         .map((format) => ({ id: format.id, name: format.name, mapping: format.mapping }))}
-      starterMapping={getBuiltinPreset('Scotiabank Chequing/Debit')}
       people={listUsers()
         .filter((person) => person.isActive)
         .map((person) => ({ id: person.id, name: person.name }))}

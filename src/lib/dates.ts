@@ -21,7 +21,7 @@ export type DateFormat =
  * Date-format auto-detection filters this list in DATE_FORMATS order and keeps every format
  * that parses all sampled values, so this declaration order doubles as the tie-break order
  * when two or more surviving formats agree on every sample (see
- * src/lib/import/detect-date-format.ts) — the ISO/4-digit-year forms are listed ahead of
+ * dateReadings in src/lib/import/guess-mapping.ts) — the ISO/4-digit-year forms are listed ahead of
  * their slash/dash/2-digit-year siblings for that reason. 'D MMM YYYY' / 'DD MMM YYYY' are
  * deliberately absent: 'DD-MMM-YYYY' below already accepts a space separator and a 1-2
  * digit day (see its case in parseDateString), so they need no separate entry.

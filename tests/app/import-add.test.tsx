@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BatchCommitResult } from '@/app/api/import/batch/commit/route';
 import type { BatchDetectRow } from '@/app/api/import/batch/detect/route';
 import type { AddPageProps } from '@/app/(app)/import/add-page';
+import { completeMapping } from '@/lib/import/columns';
+import { guessMapping } from '@/lib/import/guess-mapping';
 import { STAGED_FILE_GONE_SENTENCE, STAGED_FILE_MISSING } from '@/lib/import/held-file';
 import type { ImportMapping } from '@/lib/import/mapping';
 import type { PreviewResult, PreviewRow, PreviewSetAsideRow } from '@/lib/import/preview';
@@ -12,7 +14,6 @@ import { PLACES } from '@/lib/places';
 /** One screen: choose files, answer what nobody could tell, import, and see what is left. */
 const refresh = vi.hoisted(() => vi.fn());
 const actions = vi.hoisted(() => ({
-  saveFormatAction: vi.fn(),
   saveColumnsAction: vi.fn(),
   setCardPersonAction: vi.fn(),
   loadImportHistoryAction: vi.fn(),
@@ -43,8 +44,9 @@ const OTHER: ImportMapping = { ...MAPPING, dateFormat: 'YYYY-MM-DD' };
 
 const props = (over: Partial<AddPageProps> = {}): AddPageProps => ({
   accounts: [
-    { id: 10, name: 'Visa', formatId: 1 },
-    { id: 11, name: 'Mastercard', formatId: null },
+    { id: 10, name: 'Visa', bank: 'Maple Bank', card: true, formatId: 1 },
+    { id: 11, name: 'Mastercard', bank: 'Birch Bank', card: true, formatId: null },
+    { id: 12, name: 'Savings', bank: 'Birch Bank', card: false, formatId: null },
   ],
   synced: [],
   isAdmin: true,
@@ -52,7 +54,6 @@ const props = (over: Partial<AddPageProps> = {}): AddPageProps => ({
     { id: 1, name: 'Maple Visa', mapping: MAPPING },
     { id: 2, name: 'Corner Bank', mapping: OTHER },
   ],
-  starterMapping: MAPPING,
   people: [
     { id: 1, name: 'Alex' },
     { id: 2, name: 'Sam' },
@@ -123,8 +124,6 @@ const preview = (over: Partial<PreviewResult> = {}): PreviewResult => ({
   truncated: false,
   setAside: [],
   source: 'csv',
-  dateFormatDetection: { status: 'unique', detected: 'MM/DD/YYYY', candidates: ['MM/DD/YYYY'] },
-  columnOptions: [],
   ...over,
 });
 const imported = (over: Partial<BatchCommitResult> = {}): BatchCommitResult => ({
@@ -215,6 +214,8 @@ describe('choosing files', () => {
     expect(screen.getByRole('button', { name: 'Import 100 transactions' })).toBeTruthy();
     // What was asked for is above where it was asked, so focus goes to it.
     expect(document.activeElement?.textContent).toBe('2 files');
+    // It is a heading, not a control, so it draws no ring.
+    expect(document.activeElement?.className).toContain('outline-none');
   });
 
   it('adds a second choice to the first, and lets the same file be chosen again', async () => {
@@ -253,7 +254,7 @@ describe('choosing files', () => {
 
 describe('the account', () => {
   it('is only a name when there is one', async () => {
-    await withFiles([detected()], { accounts: [{ id: 10, name: 'Visa', formatId: 1 }] });
+    await withFiles([detected()], { accounts: [{ id: 10, name: 'Visa', bank: 'Maple Bank', card: true, formatId: 1 }] });
     expect(screen.queryByRole('combobox', { name: /Account for/ })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Import statements' })).getByText('Visa')).toBeTruthy();
   });
@@ -286,13 +287,7 @@ describe('the account', () => {
   });
 
   it('keeps only the last of two quick changes', async () => {
-    await withFiles([detected()], {
-      accounts: [
-        { id: 10, name: 'Visa', formatId: 1 },
-        { id: 11, name: 'Mastercard', formatId: null },
-        { id: 12, name: 'Savings', formatId: null },
-      ],
-    });
+    await withFiles([detected()]);
     let slow: (value: { body: unknown }) => void = () => {};
     on(PREVIEW, () => new Promise((resolve) => (slow = resolve)), { body: preview({ accountId: 12, totalRows: 7 }) });
     const select = screen.getByRole('combobox', { name: 'Account for visa-nov.csv' }) as HTMLSelectElement;
@@ -321,29 +316,157 @@ describe('the account', () => {
 
 describe('the columns', () => {
   const columns = /Columns look wrong\?/;
+  const chooser = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
+  const PLAIN = [
+    ['Date', 'Description', 'Amount'],
+    ['2026-12-27', 'BIRCH PAYROLL', '900.00'],
+    ['2026-12-28', 'BLUE DOOR CAFE', '-12.40'],
+  ];
+  /** The first of March, or the third of January. */
+  const TWO_WAYS = [
+    ['Date', 'Description', 'Amount'],
+    ['01/03/2026', 'BIRCH PAYROLL', '900.00'],
+    ['01/04/2026', 'BLUE DOOR CAFE', '-12.40'],
+  ];
+  /** A file from a bank nobody has imported from, as the server describes it. */
+  const newBank = (rows: string[][], over: Partial<BatchDetectRow> = {}) =>
+    detected({
+      filename: 'birch-dec.csv',
+      account: { id: 12, name: 'Savings' },
+      profile: null,
+      profileConfidence: 'none',
+      counts: null,
+      readBy: [],
+      guess: { card: guessMapping(rows, { card: true }), other: guessMapping(rows, { card: false }) },
+      ...over,
+    });
 
   it('stay out of the way until somebody says they look wrong', async () => {
     await withFiles([detected()]);
-    expect(screen.queryByLabelText('Date column')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
     on(RAW, { body: { rows: [['11/03/2026', 'MAPLE GROCER', '-42.17']] } });
     await click(columns);
-    expect(sentTo(RAW)).toEqual([{ stagingId: 'S1' }]);
-    expect(screen.getByLabelText('Date column')).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '2' })).toBeTruthy();
+    expect(sentTo(RAW)).toEqual([{ stagingId: 'S1', encoding: 'auto', limit: 500 }]);
+    expect(chooser('What Column 1 holds').selectedOptions[0].textContent).toBe('Date');
     expect(screen.getByRole('cell', { name: 'MAPLE GROCER' })).toBeTruthy();
+    // A format in use has its name already.
+    expect(screen.queryByLabelText('Name of the bank')).toBeNull();
+  });
+
+  it('of a plain file are read without asking, and show one purchase to check', async () => {
+    const row = previewRow({ rawDescription: 'BLUE DOOR CAFE', amountCents: -1240, date: '2026-12-28' });
+    on(PREVIEW, { body: preview({ profileId: null, mapping: completeMapping(guessMapping(PLAIN, { card: false }).mapping)!, rows: [row], totalRows: 2 }) });
+    await withFiles([newBank(PLAIN)]);
+    expect(sentTo(PREVIEW)).toEqual([
+      { stagingId: 'S1', filename: 'birch-dec.csv', accountId: 12, mapping: expect.objectContaining({ dateCol: 0, descCols: [1], amountCol: 2, dateFormat: 'YYYY-MM-DD' }) },
+    ]);
+    expect(screen.getByText('First purchase: BLUE DOOR CAFE, −$12.40, Dec 28')).toBeTruthy();
+    expect(screen.getByRole('button', { name: columns })).toBeTruthy();
+
+    on(COMMIT, { body: { results: [imported()], waiting: NONE } });
+    await click('Import 2 transactions');
+    const [file] = sentTo(COMMIT)[0].files as Record<string, unknown>[];
+    expect(file).toMatchObject({ accountId: 12, mapping: { dateFormat: 'YYYY-MM-DD' } });
+    expect(file).not.toHaveProperty('profileId');
+    expect(file).not.toHaveProperty('bank');
+  });
+
+  it('of a new bank ask only what is unclear, and then the file can be imported', async () => {
+    await withFiles([newBank(TWO_WAYS)]);
+    expect(screen.queryByRole('button', { name: /^Import/ })).toBeNull();
+    on(RAW, { body: { rows: TWO_WAYS } });
+    await click(/^Choose the columns/);
+    expect((screen.getByLabelText('Name of the bank') as HTMLInputElement).value).toBe('Birch Bank');
+    expect(screen.queryByRole('group', { name: 'Purchases are shown as' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Use these columns' }).className).toContain('btn--primary');
+
+    await click('Use these columns');
+    expect(screen.getByRole('alert').textContent).toBe('Say which day 01/03/2026 is.');
+    expect(sentTo(PREVIEW)).toEqual([]);
+
+    await click('January 3');
+    on(PREVIEW, { body: preview({ profileId: null, totalRows: 2 }) });
+    await click('Use these columns');
+    expect(sentTo(PREVIEW)).toEqual([
+      { stagingId: 'S1', filename: 'birch-dec.csv', accountId: 12, mapping: expect.objectContaining({ dateFormat: 'MM/DD/YYYY', signConvention: 'negative_is_spend' }) },
+    ]);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Import 2 transactions' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(document.querySelectorAll('.btn--primary:not([hidden] *)')).toHaveLength(1);
+  });
+
+  it('need the name of the bank, and say so', async () => {
+    await withFiles([newBank(TWO_WAYS)]);
+    on(RAW, { body: { rows: TWO_WAYS } });
+    await click(/^Choose the columns/);
+    await click('January 3');
+    const bank = screen.getByLabelText('Name of the bank');
+    fireEvent.change(bank, { target: { value: ' ' } });
+    await click('Use these columns');
+    expect(screen.getByRole('alert').textContent).toBe('Type the name of the bank.');
+    expect(document.activeElement).toBe(bank);
+
+    fireEvent.change(bank, { target: { value: 'Cedar Bank' } });
+    on(PREVIEW, { body: preview({ profileId: null, totalRows: 2 }) });
+    await click('Use these columns');
+    on(COMMIT, { body: { results: [imported()], waiting: NONE } });
+    await click('Import 2 transactions');
+    expect(sentTo(COMMIT)[0]).toMatchObject({ files: [{ bank: 'Cedar Bank' }] });
+  });
+
+  it('answered for one file hold for the others of the same account and layout', async () => {
+    await withFiles([newBank(TWO_WAYS), newBank(TWO_WAYS, { stagingId: 'S2', filename: 'birch-nov.csv' }), newBank(TWO_WAYS, { stagingId: 'S3', filename: 'visa-nov.csv', account: null })]);
+    on(RAW, { body: { rows: TWO_WAYS } });
+    await click('Choose the columns birch-dec.csv');
+    await click('January 3');
+    on(PREVIEW, { body: preview({ profileId: null, totalRows: 2 }) });
+    await click('Use these columns');
+    expect(sentTo(PREVIEW).map((body) => body.stagingId)).toEqual(['S1', 'S2']);
+    expect(screen.getByRole('button', { name: 'Import 4 transactions' })).toBeTruthy();
+
+    // The third joins them once its account is known.
+    await act(async () => {
+      fireEvent.change(screen.getByRole('combobox', { name: 'Account for visa-nov.csv' }), { target: { value: '12' } });
+    });
+    expect(sentTo(PREVIEW)[2]).toMatchObject({ stagingId: 'S3', accountId: 12, mapping: { dateFormat: 'MM/DD/YYYY' } });
+  });
+
+  it('can be taken from a format that is already saved', async () => {
+    await withFiles([newBank(TWO_WAYS)]);
+    on(RAW, { body: { rows: TWO_WAYS } });
+    await click(/^Choose the columns/);
+    const saved = screen.getByLabelText('Use a saved format');
+    fireEvent.change(saved, { target: { value: '1' } });
+    expect(screen.queryByLabelText('Name of the bank')).toBeNull();
+    // The same control still stands there, so focus and More stay as they were.
+    expect(screen.getByLabelText('Use a saved format')).toBe(saved);
+    on(PREVIEW, { body: preview({ totalRows: 2 }) });
+    await click('Use these columns');
+    expect(sentTo(PREVIEW)).toEqual([{ stagingId: 'S1', filename: 'birch-dec.csv', accountId: 12, profileId: 1, mapping: MAPPING }]);
+  });
+
+  it('read the file again when somebody changes its text encoding', async () => {
+    await withFiles([detected()]);
+    on(RAW, { body: { rows: [['11/03/2026', 'CAF?', '-4.00']] } }, { body: { rows: [['11/03/2026', 'CAFÉ', '-4.00']] } });
+    await click(columns);
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Text encoding'), { target: { value: 'windows-1252' } });
+    });
+    expect(sentTo(RAW)[1]).toMatchObject({ encoding: 'windows-1252' });
+    expect(screen.getByRole('cell', { name: 'CAFÉ' })).toBeTruthy();
   });
 
   it('are used for this file and sent with the import, which is what remembers them', async () => {
     await withFiles([detected()]);
-    on(RAW, { body: { rows: [] } });
+    on(RAW, { body: { rows: [['11/03/2026', 'MAPLE GROCER', '-42.17', 'CARD 1001']] } });
     await click(columns);
-    const edited = { ...MAPPING, dateCol: 3 };
-    fireEvent.change(screen.getByLabelText('Date column'), { target: { value: '3' } });
+    const edited = { ...MAPPING, cardCol: 3 };
+    fireEvent.change(chooser('What Column 4 holds'), { target: { value: 'person' } });
     on(PREVIEW, { body: preview({ mapping: edited, totalRows: 62 }) });
     await click('Use these columns');
 
     expect(sentTo(PREVIEW)).toEqual([{ stagingId: 'S1', filename: 'visa-nov.csv', accountId: 10, profileId: 1, mapping: edited }]);
-    expect(screen.queryByLabelText('Date column')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
     expect(document.activeElement?.textContent).toMatch(columns);
     expect(actions.saveColumnsAction).not.toHaveBeenCalled();
 
@@ -354,43 +477,32 @@ describe('the columns', () => {
 
   it('stay open, with the last good reading kept, when no row reads with them', async () => {
     await withFiles([detected()]);
-    on(RAW, { body: { rows: [] } });
+    on(RAW, { body: { rows: [['11/03/2026', 'MAPLE GROCER', '-42.17']] } });
     await click(columns);
     on(PREVIEW, { body: preview({ rows: [], totalRows: 62, errorCount: 62 }) });
     await click('Use these columns');
     expect(screen.getByRole('alert').textContent).toBe('No row could be read with these columns.');
-    expect(screen.getByLabelText('Date column')).toBeTruthy();
+    expect(chooser('What Column 1 holds')).toBeTruthy();
+  });
+
+  it('say so when the file cannot be opened', async () => {
+    await withFiles([detected()]);
+    on(RAW, { status: 410, body: { error: 'gone', code: STAGED_FILE_MISSING } });
+    await click(columns);
+    expect(screen.getByRole('alert').textContent).toBe(STAGED_FILE_GONE_SENTENCE);
+    expect(screen.queryByRole('button', { name: 'Use these columns' })).toBeNull();
+    await click('Close');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('are kept for the account at once when the file has nothing left to import', async () => {
     await withFiles([detected()]);
-    on(RAW, { body: { rows: [] } });
+    on(RAW, { body: { rows: [['11/03/2026', 'MAPLE GROCER', '-42.17']] } });
     await click(columns);
     on(PREVIEW, { body: preview({ totalRows: 62, duplicateCount: 62 }) });
     await click('Use these columns');
     const form = actions.saveColumnsAction.mock.calls[0][1] as FormData;
     expect(Object.fromEntries(form)).toEqual({ profileId: '1', accountId: '10', mapping: JSON.stringify(MAPPING) });
-  });
-
-  it('of a new bank are saved under a name, then the file is read', async () => {
-    await withFiles([detected({ account: { id: 11, name: 'Mastercard' }, profile: null, profileConfidence: 'none', counts: null })]);
-    expect(screen.getByText('This bank is new here. Say which column is which.')).toBeTruthy();
-    on(RAW, { body: { rows: [['Date', 'What', 'Amount'], ['2026-11-03', 'MAPLE GROCER', '-42.17']] } });
-    await click(/^Choose the columns/);
-
-    actions.saveFormatAction.mockResolvedValueOnce({ error: 'There is already a format called “Birch”.' });
-    fireEvent.change(screen.getByLabelText('Name of the bank'), { target: { value: 'Birch' } });
-    await click('Use these columns');
-    expect(screen.getByRole('alert').textContent).toMatch(/already a format/);
-
-    actions.saveFormatAction.mockResolvedValueOnce({ format: { id: 9, name: 'Birch Bank' } });
-    fireEvent.change(screen.getByLabelText('Name of the bank'), { target: { value: 'Birch Bank' } });
-    on(PREVIEW, { body: preview({ profileId: 9, totalRows: 4 }) });
-    await click('Use these columns');
-
-    expect(Object.fromEntries(actions.saveFormatAction.mock.lastCall![1] as FormData)).toEqual({ name: 'Birch Bank', mapping: JSON.stringify(MAPPING) });
-    expect(sentTo(PREVIEW)).toEqual([{ stagingId: 'S1', filename: 'visa-nov.csv', accountId: 11, profileId: 9, mapping: MAPPING }]);
-    expect(screen.getByRole('button', { name: 'Import 4 transactions' })).toBeTruthy();
   });
 
   it('are never asked about for an OFX file, which names its own', async () => {
@@ -435,7 +547,7 @@ describe('a file opened up', () => {
 
   it('opens by itself when the format was a guess', async () => {
     on(PREVIEW, { body: preview() });
-    await withFiles([detected({ status: 'needs-you', profileConfidence: 'likely' })]);
+    await withFiles([detected({ status: 'needs-you', account: { id: 11, name: 'Mastercard' }, profileConfidence: 'likely' })]);
     expect(screen.getByText('Read as Maple Visa. Check the rows before you import.')).toBeTruthy();
     expect(screen.getByText('MAPLE GROCER')).toBeTruthy();
   });

@@ -42,7 +42,7 @@ describe('deleteProfileAction', () => {
     setup();
     const builtin = getProfileByName('TD Visa')!;
     const result = await deleteProfileAction({}, formData({ profileId: String(builtin.id) }));
-    expect(result.error).toMatch(/built-in/i);
+    expect(result.error).toMatch(/came with the app/);
     expect(listProfiles()).toHaveLength(BUILTIN_PRESET_NAMES.length);
   });
 

@@ -4,16 +4,16 @@ import { useId, useRef, useState, type RefObject } from 'react';
 import { buttonClass } from '@/components/ui/Button';
 import { DisclosureButton } from '@/components/ui/Disclosure';
 import { selectClass } from '@/components/ui/form';
-import type { ImportMapping } from '@/lib/import/mapping';
-import { ColumnEditor } from './column-editor';
+import { exampleLine } from '@/components/ColumnChooser';
+import { exampleRow } from '@/lib/import/column-questions';
+import { ColumnEditor, type ChosenColumns } from './column-editor';
 import { FileDetails } from './file-details';
 import { canRead, count, countsLine, fileState, type AccountOption, type FormatOption, type ImportFile, type PersonOption } from './files';
 
 interface FileActions {
   onAccount: (file: ImportFile, accountId: number | null) => void;
   /** Answers with what went wrong, or null when the file was read with these columns. */
-  onColumns: (file: ImportFile, formatId: number, mapping: ImportMapping) => Promise<string | null>;
-  onFormat: (format: FormatOption) => void;
+  onColumns: (file: ImportFile, columns: ChosenColumns) => Promise<string | null>;
   onRead: (file: ImportFile) => void;
   onPatch: (key: string, change: Partial<ImportFile>) => void;
   onRemove: (key: string) => void;
@@ -22,8 +22,8 @@ interface FileActions {
 interface Choices {
   accounts: AccountOption[];
   formats: FormatOption[];
-  starterMapping: ImportMapping;
   people: PersonOption[];
+  today: string;
 }
 
 export function FileList({
@@ -31,14 +31,15 @@ export function FileList({
   headingRef,
   ...rest
 }: { files: ImportFile[]; headingRef: RefObject<HTMLHeadingElement | null> } & Choices & FileActions) {
+  const noneReady = files.every((file) => fileState(file) !== 'ready');
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <h2 ref={headingRef} tabIndex={-1} className="text-lg font-bold text-ink">
+      <h2 ref={headingRef} tabIndex={-1} className="text-lg font-bold text-ink outline-none">
         {count(files.length, 'file', 'files')}
       </h2>
       <ul className="border-y border-line">
         {files.map((file) => (
-          <FileRow key={file.key} file={file} {...rest} />
+          <FileRow key={file.key} file={file} noneReady={noneReady} {...rest} />
         ))}
       </ul>
     </div>
@@ -55,7 +56,8 @@ function lineFor(file: ImportFile): string {
     case 'account':
       return 'Choose the account it belongs to.';
     case 'columns':
-      return file.counts === null ? 'This bank is new here. Say which column is which.' : 'No row could be read with these columns.';
+      if (file.counts !== null) return 'No row could be read with these columns.';
+      return file.found.guess?.other.named ? 'One thing in this file is not clear.' : 'This bank is new here. Say which column is which.';
     case 'unread':
       return 'This file has not been read yet.';
     case 'nothing':
@@ -71,19 +73,26 @@ const STATUS: Partial<Record<ReturnType<typeof fileState>, { label: string; tone
   skipped: { label: 'Skipped', tone: 'text-muted' },
 };
 
+/** For columns nobody has used before: one line that is wrong when they are. */
+function exampleFor(file: ImportFile, today: string): string | null {
+  if (file.isOfx || file.formatId !== null || file.busy) return null;
+  const row = exampleRow(file.preview?.rows ?? []);
+  return row === undefined ? null : exampleLine(row, today);
+}
+
 function FileRow({
   file,
+  noneReady,
   accounts,
   formats,
-  starterMapping,
   people,
+  today,
   onAccount,
   onColumns,
-  onFormat,
   onRead,
   onPatch,
   onRemove,
-}: { file: ImportFile } & Choices & FileActions) {
+}: { file: ImportFile; noneReady: boolean } & Choices & FileActions) {
   const id = useId();
   const [open, setOpen] = useState(file.guessed);
   const [editing, setEditing] = useState(false);
@@ -91,7 +100,9 @@ function FileRow({
   const state = fileState(file);
   const status = STATUS[state];
   const skipped = state === 'skipped';
-  const newBank = !file.isOfx && file.mapping === null;
+  const account = accounts.find((one) => one.id === file.accountId);
+  const newBank = file.mapping === null;
+  const example = exampleFor(file, today);
 
   function toggle() {
     if (!open && file.preview === null && canRead(file)) onRead(file);
@@ -116,6 +127,7 @@ function FileRow({
           <p role="status" className="text-sm text-muted">
             {lineFor(file)}
           </p>
+          {example === null ? null : <p className="text-sm wrap-anywhere text-muted">{example}</p>}
         </div>
         {skipped ? null : <AccountChoice file={file} accounts={accounts} onAccount={onAccount} />}
         {status === undefined ? null : <span className={`text-sm font-medium ${status.tone}`}>{status.label}</span>}
@@ -132,7 +144,7 @@ function FileRow({
         </button>
       ) : null}
 
-      {skipped || file.isOfx ? null : (
+      {skipped || file.isOfx || account === undefined ? null : (
         <button
           ref={columnsButton}
           type="button"
@@ -148,13 +160,14 @@ function FileRow({
       <div id={`${id}-columns`} hidden={!editing || skipped}>
         {editing && file.stagingId !== null ? (
           <ColumnEditor
-            stagingId={file.stagingId}
-            formatId={file.formatId}
-            mapping={file.mapping}
+            // Another account may have another bank, and a card another way of showing purchases.
+            key={file.accountId}
+            file={file}
+            account={account}
             formats={formats}
-            starterMapping={starterMapping}
-            onFormat={onFormat}
-            onUse={(formatId, mapping) => onColumns(file, formatId, mapping)}
+            today={today}
+            main={noneReady}
+            onUse={(columns) => onColumns(file, columns)}
             onDone={() => {
               setEditing(false);
               columnsButton.current?.focus();

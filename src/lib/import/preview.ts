@@ -4,12 +4,11 @@ import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { buildContext, categorizeTransaction } from '@/lib/categorize/engine';
 import { listAccountCardPeople } from './card-people';
 import { classifyNewRows, type ClassifyRow, type RowClassification } from './cross-source';
-import { detectDateFormat, type DateFormatDetection } from './detect-date-format';
 import { computeRowHashes, findExistingByExternalIds, findExistingByHashes, type HashedRow } from './dedup';
 import { normalizeCardValue, type ImportMapping } from './mapping';
 import { looksLikeOfx, parseOfx } from './ofx';
 import type { DuplicateCandidate, ImportOrigin } from './origin';
-import { parseCsv, previewRawRows, type CandidateRow, type ParseResult, type RowError } from './parse';
+import { parseCsv, type RowError } from './parse';
 import { readStagedFile } from './staging';
 import type { DetectedEncoding } from './decode';
 
@@ -84,12 +83,6 @@ export interface PreviewRow {
   setAsideKind: SetAsideKind | null;
 }
 
-export interface ColumnOption {
-  index: number;
-  /** Header text when mapping.hasHeader is true; a plain "Column N" placeholder otherwise. */
-  label: string;
-}
-
 export interface CardValueSummary {
   /** Already normalizeCardValue()'d. */
   value: string;
@@ -121,32 +114,8 @@ export interface PreviewResult {
    * promise what the commit will not do.
    */
   setAside: PreviewSetAsideRow[];
-  /**
-   * Which reader produced this preview. v1.13.1 (item BP, ruling P18): the client had no way to
-   * ask, so it rendered the CSV mapping editor over an OFX file -- whose controls preview and
-   * commit both ignore (ruling R9) -- and MappingEditor turned dateFormatDetection.status
-   * 'none' into a "could not recognize this column's date format" warning about dates that
-   * parsed perfectly. Inferring it from columnOptions.length and that status would encode two
-   * unrelated implementation details into a UI condition; one field says it outright.
-   */
+  /** Which reader produced this preview. An OFX file names its own columns, so a mapping means nothing to it. */
   source: 'csv' | 'ofx';
-  /**
-   * What the date column looks like independent of mapping.dateFormat — informational only.
-   * mapping.dateFormat, above, is always what actually
-   * parsed `rows`/`errors`; detection never overrides an explicit choice, it only tells the
-   * caller whether that choice was the only reasonable one, a safe tie, or genuinely
-   * ambiguous so the mapping UI can ask.
-   */
-  dateFormatDetection: DateFormatDetection;
-  /**
-   * Every column in the file's first row, labeled with its header text when mapping.hasHeader
-   * is true (else a plain "Column N" placeholder) — powers the preview screen's cardholder
-   * column picker (spec 2026-08-22, v1.6.0 Task 6, Carry 1). Always present, independent of
-   * mapping.cardCol's current value, because it is exactly what lets someone SET cardCol for
-   * the first time; it carries no card-value or person data of its own, so it is not part of
-   * MUST-6.1's byte-identical guarantee below.
-   */
-  columnOptions: ColumnOption[];
   /**
    * MUST-6.1 (v1.6.0). Present only when mapping.cardCol is non-null: every distinct
    * normalizeCardValue() found among the file's valid (non-error) rows, with how many rows
@@ -287,13 +256,6 @@ export function buildPreview(input: {
     skipped: csv?.skipped ?? 0,
     truncated: hashed.length > PREVIEW_ROW_LIMIT,
     source: ofx ? 'ofx' : 'csv',
-    // Both informational-only, and both meaningless for OFX: its dates are always the fixed
-    // OFX YYYYMMDD shape (parseOfx's own toIsoDate), never mapping.dateFormat, and its cells are
-    // [DTPOSTED, NAME, TRNAMT, FITID] rather than the file's real CSV columns, so re-reading the
-    // buffer as CSV to label "columns" for a picker that OFX has no use for would be actively
-    // misleading rather than merely unused.
-    dateFormatDetection: csv ? detectDateFormat(rawDateColumn(csv, input.mapping.dateCol)) : { candidates: [], status: 'none', detected: null },
-    columnOptions: csv ? buildColumnOptions(buf, input.mapping) : [],
   };
 
   // Ruling R9: an OFX import has no cardholder column -- mapping.cardCol belongs to whatever CSV
@@ -303,22 +265,6 @@ export function buildPreview(input: {
   }
 
   return result;
-}
-
-/**
- * Task 6 Carry 1: real column labels for the preview's cardholder-column picker. Reads the
- * file's own first physical row again (cheap relative to the MAX_FILE_BYTES/MAX_ROWS caps
- * already enforced by the parseCsv call above, which this can never exceed since it reads
- * the same already-validated buffer) rather than reusing `parsed`, because parseCsv already
- * discards header rows (`dataRows = allRows.slice(skipCount)`) — exactly the row whose text
- * this needs when mapping.hasHeader is true.
- */
-function buildColumnOptions(buf: Buffer, mapping: ImportMapping): ColumnOption[] {
-  const firstRow = previewRawRows(buf, mapping.encoding, 1).rows[0] ?? [];
-  return firstRow.map((cell, index) => ({
-    index,
-    label: mapping.hasHeader && cell.trim().length > 0 ? cell.trim() : `Column ${index}`,
-  }));
 }
 
 /**
@@ -350,21 +296,4 @@ function buildCardValueSummaries(accountId: number, cardCol: number, rows: Hashe
         assignedUserName: assignment?.userName ?? null,
       };
     });
-}
-
-/**
- * Raw (pre-dateFormat) date-column strings, in original row order, from every row the
- * parser produced — both `rows` (dateFormat matched) and `errors` (whatever the reason,
- * including 'unparseable date'). Deliberately reads straight off each row's `cells`
- * rather than the already-parsed `date`/`rawDate` fields, so a currently-wrong
- * mapping.dateFormat doesn't hide the column's real values from detection — every error row
- * still carries its own cells verbatim.
- */
-function rawDateColumn(parsed: ParseResult, dateCol: number): string[] {
-  const combined: Array<{ rowIndex: number; cells: string[] }> = [
-    ...parsed.rows.map((row: CandidateRow) => ({ rowIndex: row.rowIndex, cells: row.cells })),
-    ...parsed.errors.map((row: RowError) => ({ rowIndex: row.rowIndex, cells: row.cells })),
-  ];
-  combined.sort((a, b) => a.rowIndex - b.rowIndex);
-  return combined.map((row) => row.cells[dateCol] ?? '');
 }

@@ -14,21 +14,23 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Notice } from '@/components/ui/Notice';
 import type { ImportHistoryRow } from '@/lib/import/commit';
 import { fileCounts } from '@/lib/import/file-counts';
-import type { ImportMapping } from '@/lib/import/mapping';
 import type { PreviewResult } from '@/lib/import/preview';
 import { PLACES } from '@/lib/places';
 import { saveColumnsAction } from './actions';
+import type { ChosenColumns } from './column-editor';
 import { FileList } from './file-list';
 import {
   FILES_AT_ONCE,
   arriving,
   canRead,
+  columnsSent,
   commitEntry,
   count,
   fileState,
   fromDetected,
   mergeOutcomes,
-  rememberedFormat,
+  sameShape,
+  settleColumns,
   type AccountOption,
   type FormatOption,
   type ImportFile,
@@ -39,7 +41,7 @@ import { ImportHistory } from './history';
 import { ImportResult } from './import-result';
 import { answered, postJson } from './post-json';
 
-export type FileChange = Partial<Pick<ImportFile, 'accountId' | 'formatId' | 'mapping'>>;
+export type FileChange = Partial<Pick<ImportFile, 'accountId' | 'formatId' | 'mapping' | 'guessed' | 'byHand' | 'bank'>>;
 
 export interface AddPageProps {
   accounts: AccountOption[];
@@ -48,27 +50,28 @@ export interface AddPageProps {
   /** Whether this person may add an account. */
   isAdmin: boolean;
   formats: FormatOption[];
-  starterMapping: ImportMapping;
   people: PersonOption[];
   history: { rows: ImportHistoryRow[]; hasMore: boolean };
   tz: string;
   typing: Omit<QuickAddProps, 'onAdded' | 'onCancel'>;
 }
 
+/** What somebody said about one file's columns, for another laid out the same. */
+function saidOf({ formatId, mapping, bank }: ImportFile): FileChange {
+  return { formatId, mapping, bank, guessed: false, byHand: true };
+}
+
 function nameList(names: readonly string[]): string {
   return new Intl.ListFormat('en-CA').format(names);
 }
 
-export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, starterMapping, people, history, tz, typing }: AddPageProps) {
+export function AddPage({ accounts, synced, isAdmin, formats, people, history, tz, typing }: AddPageProps) {
   const router = useRouter();
   const [files, setFiles] = useState<ImportFile[]>([]);
   const [reading, setReading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<ImportOutcome | null>(null);
-  /** Formats saved on this visit, until the page brings its own list again. */
-  const [added, setAdded] = useState<FormatOption[]>([]);
-  const formats = [...savedFormats, ...added.filter((format) => !savedFormats.some((saved) => saved.id === format.id))];
 
   const nextKey = useRef(0);
   /** The latest reading of each file, and what to go back to when it fails. */
@@ -106,7 +109,7 @@ export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, star
       stagingId: next.stagingId,
       filename: next.filename,
       accountId: next.accountId,
-      ...(next.isOfx ? {} : { profileId: next.formatId, mapping: next.mapping }),
+      ...columnsSent(next),
     });
     // A later change is already being read; its answer is the one that counts.
     if (turns.current.get(file.key)?.turn !== turn) return { file: next };
@@ -149,12 +152,15 @@ export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, star
   }
 
   function chooseAccount(file: ImportFile, accountId: number | null) {
-    const format = file.isOfx || file.mapping !== null ? undefined : rememberedFormat(accountId, accounts, formats);
-    void read(file, { accountId, ...(format === undefined ? {} : { formatId: format.id, mapping: format.mapping }) });
+    if (file.isOfx || file.byHand) return void read(file, { accountId });
+    const settled = settleColumns(file.found, accounts.find((account) => account.id === accountId), formats);
+    // Ten statements of one new bank are one question.
+    const alike = settled.mapping === null ? files.find((other) => other.byHand && other.accountId === accountId && sameShape(other, file)) : undefined;
+    void read(file, { accountId, ...(alike === undefined ? settled : saidOf(alike)) });
   }
 
-  async function chooseColumns(file: ImportFile, formatId: number, mapping: ImportMapping): Promise<string | null> {
-    const answer = await read(file, { formatId, mapping });
+  async function chooseColumns(file: ImportFile, columns: ChosenColumns): Promise<string | null> {
+    const answer = await read(file, { ...columns, guessed: false, byHand: true });
     if ('error' in answer) return answer.error;
     const { accountId } = answer.file;
     const state = fileState(answer.file);
@@ -162,10 +168,15 @@ export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, star
     // An import remembers the columns it used. This file has nothing left to import, so they are kept now.
     if (accountId !== null && state === 'nothing') {
       const form = new FormData();
-      form.set('profileId', String(formatId));
+      if (columns.formatId !== null) form.set('profileId', String(columns.formatId));
+      else if (columns.bank !== null) form.set('bank', columns.bank);
       form.set('accountId', String(accountId));
-      form.set('mapping', JSON.stringify(mapping));
+      form.set('mapping', JSON.stringify(columns.mapping));
       await saveColumnsAction({}, form).catch(() => undefined);
+    }
+    for (const other of files) {
+      const waits = other.key !== file.key && other.accountId === accountId && other.mapping === null && fileState(other) === 'columns';
+      if (waits && sameShape(other, file)) void read(other, saidOf(answer.file));
     }
     return null;
   }
@@ -218,7 +229,7 @@ export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, star
 
   return (
     <div className="flex min-w-0 max-w-3xl flex-col gap-9">
-      <h1 ref={pageHeading} tabIndex={-1} className="text-2xl font-semibold tracking-tight text-ink sm:text-display">{PLACES.import.label}</h1>
+      <h1 ref={pageHeading} tabIndex={-1} className="text-2xl font-semibold tracking-tight text-ink outline-none sm:text-display">{PLACES.import.label}</h1>
 
       {outcome === null ? null : <ImportResult outcome={outcome} headingRef={resultHeading} quiet={ready.length > 0} />}
 
@@ -230,12 +241,11 @@ export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, star
               files={files}
               accounts={accounts}
               formats={formats}
-              starterMapping={starterMapping}
               people={people}
+              today={typing.today}
               headingRef={listHeading}
               onAccount={chooseAccount}
               onColumns={chooseColumns}
-              onFormat={(format) => setAdded((current) => [...current.filter((one) => one.id !== format.id), format])}
               onRead={(file) => void read(file, {})}
               onPatch={patch}
               onRemove={(key) => {
@@ -243,7 +253,7 @@ export function AddPage({ accounts, synced, isAdmin, formats: savedFormats, star
                 setFiles((current) => current.filter((file) => file.key !== key));
               }}
             />
-            {ready.length + asking === 0 && !busy ? null : (
+            {ready.length === 0 && (asking > 0 || !busy) ? null : (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <button
                   type="button"

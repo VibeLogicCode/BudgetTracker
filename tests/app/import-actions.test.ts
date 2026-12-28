@@ -26,7 +26,7 @@ vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
 
-import { loadImportHistoryAction, saveColumnsAction, saveFormatAction, setCardPersonAction } from '@/app/(app)/import/actions';
+import { loadImportHistoryAction, saveColumnsAction, setCardPersonAction } from '@/app/(app)/import/actions';
 import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { getAccount } from '@/lib/accounts';
@@ -64,35 +64,47 @@ function formData(fields: Record<string, string>): FormData {
 
 const starter = () => getBuiltinPreset('Scotiabank Chequing/Debit');
 
-describe('saveFormatAction: the columns of a bank nobody has imported from', () => {
-  it('saves them under one name and says which format now holds them', async () => {
-    const result = await saveFormatAction({}, formData({ name: 'Corner Bank', mapping: JSON.stringify(starter()) }));
+describe('saveColumnsAction: the columns of a bank nobody has imported from', () => {
+  const post = (fields: Record<string, string>) => saveColumnsAction({}, formData({ mapping: JSON.stringify(starter()), ...fields }));
+
+  it('saves them under the account’s bank, and the account uses them from now on', async () => {
+    const accountId = insertTestAccount(current!.db, { name: 'Chequing', institution: 'Corner Bank' });
+    const result = await post({ accountId: String(accountId) });
 
     const saved = getProfileByName('Corner Bank');
     expect(result).toEqual({ format: { id: saved!.id, name: 'Corner Bank' } });
     expect(saved).toMatchObject({ institution: 'Corner Bank', isBuiltin: false });
     expect(saved!.mapping).toEqual(starter());
+    expect(getAccount(accountId)?.importProfileId).toBe(saved!.id);
   });
 
-  it('refuses a name that is taken, an empty name and columns that cannot work, saving nothing', async () => {
+  it('takes the name somebody typed, and one that is taken is told apart by the account', async () => {
+    const accountId = insertTestAccount(current!.db, { name: 'Chequing', institution: 'Corner Bank' });
+    expect((await post({ accountId: String(accountId), bank: 'Birch Bank' })).format?.name).toBe('Birch Bank');
+    expect((await post({ accountId: String(accountId), bank: 'TD Chequing/Debit' })).format?.name).toBe('TD Chequing/Debit (Chequing)');
+    expect(getProfileByName('TD Chequing/Debit')?.isBuiltin).toBe(true);
+  });
+
+  it('refuses an empty name, columns that cannot work and an account that is gone, saving nothing', async () => {
+    const accountId = String(insertTestAccount(current!.db));
     const before = listProfiles().length;
-    const taken = await saveFormatAction({}, formData({ name: 'TD Chequing/Debit', mapping: JSON.stringify(starter()) }));
-    expect(taken.error).toBe('There is already a format called “TD Chequing/Debit”.');
-    expect((await saveFormatAction({}, formData({ name: ' ', mapping: JSON.stringify(starter()) }))).error).toBe('Give the format a name.');
-    expect((await saveFormatAction({}, formData({ name: 'Broken', mapping: JSON.stringify({ ...starter(), descCols: [] }) }))).error).toBeTruthy();
-    expect((await saveFormatAction({}, formData({ name: 'Broken', mapping: '{not json' }))).error).toBe('Those columns could not be read.');
+    expect((await post({ accountId, bank: ' ' })).error).toBe('Type the name of the bank.');
+    expect((await post({ accountId, mapping: JSON.stringify({ ...starter(), descCols: [] }) })).error).toBeTruthy();
+    expect((await post({ accountId, mapping: '{not json' })).error).toBe('Those columns could not be read.');
+    expect((await post({ accountId: '999' })).error).toBe('That account no longer exists.');
     expect(listProfiles()).toHaveLength(before);
   });
 
   it('refuses another site and a member who sees only their own', async () => {
+    const accountId = String(insertTestAccount(current!.db));
     const before = listProfiles().length;
     requestHeaders = new Headers({ origin: 'http://evil.example', host: 'nas.local:3000' });
-    expect((await saveFormatAction({}, formData({ name: 'Corner Bank', mapping: JSON.stringify(starter()) }))).error).toBe(CROSS_ORIGIN_ERROR);
+    expect((await post({ accountId })).error).toBe(CROSS_ORIGIN_ERROR);
 
     requestHeaders = new Headers({ origin: 'http://nas.local:3000', host: 'nas.local:3000' });
     FAKE_USER.role = 'member';
     FAKE_USER.visibility = 'self';
-    expect((await saveFormatAction({}, formData({ name: 'Corner Bank', mapping: JSON.stringify(starter()) }))).error).toBe(SELF_ONLY_ERROR);
+    expect((await post({ accountId })).error).toBe(SELF_ONLY_ERROR);
     expect(listProfiles()).toHaveLength(before);
   });
 });
@@ -230,6 +242,16 @@ describe('saveColumnsAction: corrected columns kept without importing', () => {
     expect(listProfiles()).toHaveLength(before);
     expect(getProfile(id)?.mapping?.dateFormat).toBe('YYYY-MM-DD');
     expect(getAccount(accountId)?.importProfileId).toBe(id);
+  });
+
+  it('leaves the format alone when another account reads its files with it', async () => {
+    const own = createProfile({ name: 'Corner Bank', institution: 'Corner Bank', mapping: starter() });
+    insertTestAccount(current!.db, { name: 'Chequing', importProfileId: own });
+    const card = insertTestAccount(current!.db, { name: 'Card', importProfileId: own });
+    const edited = { ...starter(), signConvention: 'positive_is_spend' as const };
+
+    expect((await post(own, card, edited)).format?.name).toBe('Corner Bank (Card)');
+    expect(getProfile(own)?.mapping).toEqual(starter());
   });
 
   it('copies nothing when nothing changed, and still remembers the format for the account', async () => {

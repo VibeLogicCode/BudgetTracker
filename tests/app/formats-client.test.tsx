@@ -3,7 +3,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { deleteProfileAction, saveProfileMappingAction, setProfileActiveAction } from '@/app/(app)/settings/formats/actions';
 import { FormatsClient, type BankFormat } from '@/app/(app)/settings/formats/formats-client';
-import { getBuiltinPreset } from '@/lib/import/presets';
+import { BUILTIN_PRESETS, getBuiltinPreset } from '@/lib/import/presets';
 import { PLACES } from '@/lib/places';
 
 vi.mock('@/app/(app)/settings/formats/actions', () => ({
@@ -121,11 +121,42 @@ describe('Bank file formats', () => {
     pick('Edit…');
     const dialog = screen.getByRole('dialog', { name: /Edit Corner Bank Chequing/ });
     expect(dialog.textContent).toContain('saved as a copy');
-    fireEvent.change(within(dialog).getByLabelText('Date column'), { target: { value: '4' } });
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Column 5' }), { target: { value: 'date' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(saveProfileMappingAction).toHaveBeenCalled());
     const sent = sentTo(saveProfileMappingAction);
     expect(sent.profileId).toBe('8');
     expect(JSON.parse(String(sent.mapping))).toEqual({ ...getBuiltinPreset('TD Visa'), dateCol: 4 });
+  });
+
+  it('counts columns from 1 and asks in the words of Add transactions', () => {
+    render(<FormatsClient formats={[format()]} />);
+    openMenu();
+    pick('Edit…');
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByRole('combobox', { name: 'Column 0' })).toBeNull();
+    const first = within(dialog).getByRole('combobox', { name: 'Column 1' }) as HTMLSelectElement;
+    expect([...first.options].map((option) => option.textContent)).toEqual(['Date', 'Store', 'Amount', 'Money out', 'Money in', 'Balance', 'Person', 'Not used']);
+  });
+
+  it.each(Object.values(BUILTIN_PRESETS).map(({ name, mapping }) => [name, mapping] as const))('opens and saves %s without changing it', async (_name, mapping) => {
+    render(<FormatsClient formats={[format({ mapping })]} />);
+    openMenu();
+    pick('Edit…');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saveProfileMappingAction).toHaveBeenCalled());
+    expect(JSON.parse(String(sentTo(saveProfileMappingAction).mapping))).toEqual(mapping);
+  });
+
+  it('is refused by the server, not lost, when a column it needs is taken away', async () => {
+    vi.mocked(saveProfileMappingAction).mockResolvedValueOnce({ error: 'Those columns do not make a complete format. Check each one.' });
+    render(<FormatsClient formats={[format()]} />);
+    openMenu();
+    pick('Edit…');
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Column 1' }), { target: { value: 'none' } });
+    expect(within(dialog).getByText('Choose which column holds the date.')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(within(dialog).getByText(/do not make a complete format/)).toBeTruthy());
   });
 });

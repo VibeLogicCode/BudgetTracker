@@ -181,7 +181,7 @@ export function ImportHistory({
       {shown.length === 0 ? (
         <p className="text-sm text-muted">Nothing has been imported yet.</p>
       ) : (
-        <ul ref={list} tabIndex={-1} aria-label="Past imports" className="border-y border-line">
+        <ul ref={list} tabIndex={-1} aria-label="Past imports" className="border-y border-line outline-none">
           {foldQuietUpdates(shown).map((item) => {
             if (item.kind === 'row') return renderRow(item.row);
             const newest = item.rows[0];
