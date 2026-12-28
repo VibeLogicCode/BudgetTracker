@@ -478,6 +478,15 @@ describe('findRedundantRules', () => {
       ]);
     });
 
+    it("never offers a person's rule up because a pack covers it: a pack decides later, and settles no mixed store", () => {
+      const pack = fixture({ id: 1, pattern: 'WALMART', matchType: 'contains', categoryId: 5, packSource: 'canadian-merchants' });
+      const own = fixture({ id: 2, pattern: 'WALMART SUPERCENTER', matchType: 'contains', categoryId: 5, createdBy: 1 });
+      const edited = fixture({ id: 3, pattern: 'WALMART.CA', matchType: 'exact', categoryId: 5, lastModifiedBy: 1 });
+      expect(findRedundantRules([pack, own, edited])).toEqual([]);
+      // The other way round the pack's rule never decides anything.
+      expect(findRedundantRules([{ ...pack, pattern: 'WALMART SUPERCENTER TORONTO' }, own])).toEqual([expect.objectContaining({ ruleId: 1, coveredByRuleId: 2 })]);
+    });
+
     it('does not flag an exact rule the contains pattern does not actually cover', () => {
       const contains = fixture({ id: 1, pattern: 'SHELL', matchType: 'contains', categoryId: 5 });
       const exact = fixture({ id: 2, pattern: 'WALMART SUPERCENTER TORONTO', matchType: 'exact', categoryId: 5 });

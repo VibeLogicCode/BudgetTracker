@@ -2,7 +2,8 @@ import { wordBoundaryTokens } from './normalize';
 
 /**
  * Stores that sell a bit of everything, so one category is never right for all of it. They ask on
- * every purchase until a person says what a store does next time (an exact rule, which comes first).
+ * every purchase until a person says what a store does next time, or has a rule of their own that
+ * covers it. A preset or imported pack's rule never settles one.
  *
  * Spellings are compared by whole words, the way banks print them, so RONA never claims RONALD'S
  * and LOWES never claims FLOWERS. `whole` compares the entire text, for a name short enough to be

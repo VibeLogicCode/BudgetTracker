@@ -4,6 +4,7 @@ import { isBounded, amountWithinBounds, boundsWidth } from './amount-bounds';
 import {
   deleteRule,
   exactRuleOwner,
+  isHouseholdRule,
   matchRule,
   patternMatches,
   ruleCategoryArchived,
@@ -100,8 +101,8 @@ interface StoreRules {
   byPattern: Map<string, MerchantRuleRecord[]>;
   /** Every store rule, on or off, by the store its text belongs to. */
   byKey: Map<string, MerchantRuleRecord[]>;
-  /** A person's category rules on an amount window that cover more than one text. */
-  windows: MerchantRuleRecord[];
+  /** The household's own category rules that cover more than one text. */
+  broad: MerchantRuleRecord[];
 }
 
 const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
@@ -109,16 +110,14 @@ const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
 function storeRulesIn(ctx: CategorizeContext): StoreRules {
   let found = ruleCache.get(ctx.rules);
   if (found === undefined) {
-    found = { byPattern: new Map(), byKey: new Map(), windows: [] };
+    found = { byPattern: new Map(), byKey: new Map(), broad: [] };
     const put = (map: Map<string, MerchantRuleRecord[]>, key: string, rule: MerchantRuleRecord) => {
       const list = map.get(key);
       if (list === undefined) map.set(key, [rule]);
       else list.push(rule);
     };
     for (const rule of ctx.rules) {
-      if (rule.ruleKind === 'category' && rule.matchType !== 'exact' && rule.packSource === null && isBounded(rule) && canFire(rule)) {
-        found.windows.push(rule);
-      }
+      if (rule.ruleKind === 'category' && rule.matchType !== 'exact' && isHouseholdRule(rule) && canFire(rule)) found.broad.push(rule);
       if (!isStoreRule(rule)) continue;
       if (canFire(rule)) put(found.byPattern, rule.pattern, rule);
       const key = storeKey(rule.pattern, ctx);
@@ -156,7 +155,7 @@ export function storeRuleFor(
   ctx: CategorizeContext,
 ): MerchantRuleRecord | null {
   if (normalizedMerchant === '') return null;
-  const { byPattern, windows } = storeRulesIn(ctx);
+  const { byPattern, broad } = storeRulesIn(ctx);
   const key = storeKey(normalizedMerchant, ctx);
   const own = byPattern.get(normalizedMerchant) ?? [];
   const rules = key === normalizedMerchant ? own : [...own, ...(byPattern.get(key) ?? [])];
@@ -172,7 +171,7 @@ export function storeRuleFor(
   if (exact === null && plain === null) return null;
   return (
     tightest(
-      windows.filter((rule) => holds(rule) && patternMatches(rule.pattern, rule.matchType, normalizedMerchant)),
+      broad.filter((rule) => isBounded(rule) && holds(rule) && patternMatches(rule.pattern, rule.matchType, normalizedMerchant)),
       exact,
     ) ?? plain
   );
@@ -186,12 +185,25 @@ export function askRuleFor(normalizedMerchant: string, amountCents: number | nul
 }
 
 /**
- * Does this purchase ask, with no category and no guess? A person's own rule answers first, then an
- * Always ask rule that covers more than one text, then the list of mixed stores.
+ * The category rule of the household's that files this purchase, or null: the store's own, else a
+ * broader one somebody wrote, unless the purchase is set to ask. A pack's rule is never the answer.
+ */
+export function householdRuleFor(normalizedMerchant: string, amountCents: number | null, ctx: CategorizeContext): MerchantRuleRecord | null {
+  if (askRuleFor(normalizedMerchant, amountCents, ctx) !== null) return null;
+  return (
+    storeRuleFor(normalizedMerchant, amountCents, ctx) ??
+    matchRule(normalizedMerchant, 'category', storeRulesIn(ctx).broad, amountCents)
+  );
+}
+
+/**
+ * Does this purchase ask, with no category and no guess? The household's rules answer first (the
+ * store's own, an Always ask over more than one text, a broader category rule), then the list of
+ * mixed stores. A pack's rule comes after that list, so it never keeps a mixed store from asking.
  */
 export function purchaseAsks(normalizedMerchant: string, amountCents: number | null, ctx: CategorizeContext): boolean {
   if (askRuleFor(normalizedMerchant, amountCents, ctx) !== null) return true;
-  if (storeRuleFor(normalizedMerchant, amountCents, ctx) !== null) return false;
+  if (householdRuleFor(normalizedMerchant, amountCents, ctx) !== null) return false;
   return isMixedPurchase(normalizedMerchant, storeKey(normalizedMerchant, ctx));
 }
 

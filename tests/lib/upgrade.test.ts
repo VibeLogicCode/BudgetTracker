@@ -85,6 +85,22 @@ describe('runUpgradeSteps', () => {
     expect(keepFiling({ viewer: alex, storeKey: 'LAKE OUTFITTERS', at: NOW }).ok).toBe(true);
   });
 
+  it("a store on the list that the household's own broad rule files asks only when it was filed two ways", () => {
+    const { alex, add, rule, category } = start();
+    const [shopping, gifts, groceries] = [category('Shopping'), category('Gifts'), category('Groceries')];
+    rule('AMZN', 'contains', 'rename', { renameTo: 'Amazon' });
+    rule('AMZN', 'contains', 'category', { categoryId: shopping });
+    rule('WALMART', 'contains', 'category', { categoryId: groceries });
+    // More often Gifts than what the rule says, and the rule is still where it filed until now.
+    for (const categoryId of [gifts, gifts, shopping]) add('AMZN MKTP CA', -900, { categoryId, source: 'manual' });
+    for (let i = 0; i < 3; i += 1) add('WALMART.CA', -900, { categoryId: groceries, source: 'manual' });
+    runUpgradeSteps(NOW);
+    expect(switchedStores(alex)).toEqual([{ key: 'AMAZON', name: 'Amazon', fromCategoryId: shopping }]);
+    const memory = storeMemory(['AMZN MKTP CA', 'WALMART.CA']);
+    expect(memory.get('AMZN MKTP CA')?.nextTime).toEqual({ mode: 'ask' });
+    expect(memory.get('WALMART.CA')?.nextTime).toEqual({ mode: 'file', categoryId: groceries });
+  });
+
   it('does not count a purchase an amount rule files, a transfer, a split, a guess or an archived category', () => {
     const { t, alex, add, rule, category } = start();
     const [groceries, gifts, utilities, coffee] = ['Groceries', 'Gifts', 'Utilities', 'Coffee'].map((name) => category(name)) as [number, number, number, number];

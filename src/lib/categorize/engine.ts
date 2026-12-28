@@ -29,7 +29,7 @@ import {
   type MerchantRuleRecord,
   type RuleKind,
 } from './rules';
-import { askRuleFor, isStoreRule, purchaseAsks, storeIsSettled, storeKey, storeRuleFor, writeStoreRule } from './stores';
+import { askRuleFor, householdRuleFor, isStoreRule, purchaseAsks, storeIsSettled, storeKey, writeStoreRule } from './stores';
 
 /**
  * Card-payment patterns ONLY (spec section 4).
@@ -152,9 +152,11 @@ export function detectTransfer(normalizedMerchant: string, ctx: CategorizeContex
 }
 
 /**
- * Who files a purchase, in this order: a transfer rule or card-payment text; the household's own
- * rule for the store; an Always ask rule that covers more than one text; the list of stores that
- * sell a bit of everything; the broader category rules, a preset pack's included; the guess.
+ * Who files a purchase, in this order: a transfer rule or card-payment text; the rule on the store
+ * itself; an Always ask rule that covers more than one text; the broader category rules somebody in
+ * the household wrote; the list of stores that sell a bit of everything; a pack's category rules;
+ * the guess. purchaseAsks and householdRuleFor (stores.ts) hold every step a person decided, so
+ * Review and "Next time" give the same answer as this function.
  *
  * The store's own rule comes before a broad Always ask because it is the more exact answer, and it
  * is what "Next time" writes: a store set to file under a category has to file there.
@@ -169,7 +171,7 @@ export function categorizeTransaction(txn: EngineTxn, ctx: CategorizeContext): C
   }
 
   const rule =
-    storeRuleFor(txn.normalizedMerchant, txn.amountCents, ctx) ??
+    householdRuleFor(txn.normalizedMerchant, txn.amountCents, ctx) ??
     matchRule(txn.normalizedMerchant, 'category', ctx.rules, txn.amountCents);
   // v1.31.0 R-02: matchRule can no longer HAND BACK a category rule with no category -- it skips
   // one at the choke point (ruleOutcomeMissing, rules.ts), so a shorter rule that can actually

@@ -398,6 +398,15 @@ export function ruleCategoryArchived(rule: Pick<MerchantRuleRecord, 'ruleKind' |
 }
 
 /**
+ * Does somebody in the household stand behind this rule? Written by a person, or a pack's and
+ * edited by one since: an edit clears the preset pack's stamp and records who made it. A rule from
+ * an imported file, or one the preset pack stopped listing, has no stamp and names nobody.
+ */
+export function isHouseholdRule(rule: Pick<MerchantRuleRecord, 'packSource' | 'createdBy' | 'lastModifiedBy'>): boolean {
+  return rule.packSource === null && (rule.createdBy !== null || rule.lastModifiedBy !== null);
+}
+
+/**
  * 2026-09-13 (migration 0024). `amountCents` is the transaction's own signed amount, or null when
  * the caller has none to offer.
  *
@@ -1059,6 +1068,9 @@ export function findRedundantRules(rules: MerchantRuleRecord[]): RedundantRule[]
       if (broad.disabledAt !== null || broad.ruleKind !== narrow.ruleKind) continue;
       if (!coverageEligible(narrow.matchType, broad.matchType)) continue;
       if (!boundsCoverageEligible(narrow, broad)) continue;
+      // A pack's category rule decides after the household's and after the mixed stores, so without
+      // the household's rule the store could file elsewhere or ask.
+      if (narrow.ruleKind === 'category' && isHouseholdRule(narrow) && !isHouseholdRule(broad)) continue;
       // The real matcher, not a second hand-rolled string test -- see this function's own
       // docblock for why treating narrow.pattern as "the text" is a sound proof of full coverage
       // for exactly the cells the coverage matrix marks YES, and only those.

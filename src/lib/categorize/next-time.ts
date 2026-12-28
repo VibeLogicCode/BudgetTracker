@@ -10,6 +10,7 @@ import { isBounded } from './amount-bounds';
 import { buildContext, type CategorizeContext } from './engine';
 import { deleteRule, ruleOwnedError, setStoreRuleState, upsertRuleFromCorrection } from './rules';
 import {
+  householdRuleFor,
   isMixedStore,
   purchaseAsks,
   rulesOfStore,
@@ -23,7 +24,9 @@ import {
 
 /**
  * What a store does next time: file under one category, or ask. One exact rule on the store's key
- * holds it, so every spelling the bank prints gives the same answer (stores.ts).
+ * holds it, so every spelling the bank prints gives the same answer (stores.ts). Without one, a
+ * broader rule somebody in the household wrote is the answer. `unset` is a store nobody in the
+ * house has decided about; a pack's rule or the guess may still fill its category in.
  */
 export type NextTime = { mode: 'file'; categoryId: number } | { mode: 'ask' } | { mode: 'unset' };
 
@@ -75,7 +78,7 @@ export function storeMemory(normalizedMerchants: string[], ctx: CategorizeContex
 function nextTimeOf(text: string, key: string, ctx: CategorizeContext): NextTime {
   if (text === '') return { mode: 'unset' };
   if (purchaseAsks(text, null, ctx)) return { mode: 'ask' };
-  const rule = storeRuleFor(text, null, ctx);
+  const rule = householdRuleFor(text, null, ctx);
   if (rule !== null && rule.categoryId !== null) return { mode: 'file', categoryId: rule.categoryId };
   // A text the mixed list leaves out (Costco Gas) still belongs to a store that asks.
   return isMixedStore(key) ? { mode: 'ask' } : { mode: 'unset' };

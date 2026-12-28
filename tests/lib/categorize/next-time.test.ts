@@ -78,10 +78,24 @@ describe('what a store does next time', () => {
     expect(nextTimeOf('COSTCO WHOLESALE 0412')).toEqual({ mode: 'file', categoryId: groceries });
   });
 
-  it('a store nobody decided about is unset, even when a broader rule files it', () => {
-    const { rule, category } = start();
-    rule('BISTRO', 'word', 'category', { categoryId: category('Restaurants') });
+  it("a store nobody decided about is unset when a pack files it, and a person's broader rule is an answer", () => {
+    const { rule, memories, category } = start();
+    rule('CORNER', 'word', 'category', { categoryId: category('Restaurants'), pack: true });
     expect(nextTimeOf('CORNER BISTRO')).toEqual({ mode: 'unset' });
+    rule('BISTRO', 'word', 'category', { categoryId: category('Coffee') });
+    expect(nextTimeOf('CORNER BISTRO')).toEqual({ mode: 'file', categoryId: category('Coffee') });
+    expect(memories()).toEqual([]);
+  });
+
+  it("asking wins over the person's own broader rule, and filing again gives it back", () => {
+    const { alex, rule, category } = start();
+    const [shopping, groceries] = [category('Shopping'), category('Groceries')];
+    rule('AMAZON', 'contains', 'category', { categoryId: shopping });
+    expect(nextTimeOf('AMAZON.CA')).toEqual({ mode: 'file', categoryId: shopping });
+    setNextTime({ viewer: alex, normalizedMerchant: 'AMAZON.CA', nextTime: { mode: 'ask' }, at: AT });
+    expect(nextTimeOf('AMAZON.CA')).toEqual({ mode: 'ask' });
+    setNextTime({ viewer: alex, normalizedMerchant: 'AMAZON.CA', nextTime: { mode: 'file', categoryId: groceries }, at: AT });
+    expect(nextTimeOf('AMAZON.CA')).toEqual({ mode: 'file', categoryId: groceries });
   });
 
   it("refuses a member over another person's rule, and lets an admin write it", () => {

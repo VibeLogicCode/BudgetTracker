@@ -6,7 +6,7 @@ import { nowIso } from '@/lib/clock';
 import { buildContext, type CategorizeContext } from '@/lib/categorize/engine';
 import { switchToAsk } from '@/lib/categorize/next-time';
 import { isBounded } from '@/lib/categorize/amount-bounds';
-import { purchaseAsks, rulesOfStore, storeKey, storeRuleFor } from '@/lib/categorize/stores';
+import { householdRuleFor, isMixedPurchase, purchaseAsks, rulesOfStore, storeKey, storeRuleFor } from '@/lib/categorize/stores';
 import { addMonths, currentMonth, monthOf, monthRange } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { getSetting, setSetting } from '@/lib/settings';
@@ -85,7 +85,7 @@ function makeMixedHabitsAsk(now: Date): void {
 
   const ctx = buildContext();
   const archived = archivedCategoryIds();
-  const habits = new Map<string, Map<number, { count: number; latest: string }>>();
+  const habits = new Map<string, { counts: Map<number, { count: number; latest: string }>; texts: Set<string> }>();
   for (const row of filed) {
     const key = storeKey(row.merchant, ctx);
     const categoryId = row.categoryId as number;
@@ -93,29 +93,34 @@ function makeMixedHabitsAsk(now: Date): void {
     // An amount rule already says why this one is filed elsewhere, so it is no sign of a mixed store.
     const rule = storeRuleFor(row.merchant, row.amountCents, ctx);
     if (rule !== null && isBounded(rule) && rule.categoryId === categoryId) continue;
-    const counts = habits.get(key) ?? new Map<number, { count: number; latest: string }>();
-    counts.set(categoryId, { count: (counts.get(categoryId)?.count ?? 0) + 1, latest: row.date });
-    habits.set(key, counts);
+    const habit = habits.get(key) ?? { counts: new Map<number, { count: number; latest: string }>(), texts: new Set<string>() };
+    habit.counts.set(categoryId, { count: (habit.counts.get(categoryId)?.count ?? 0) + 1, latest: row.date });
+    habit.texts.add(row.merchant);
+    habits.set(key, habit);
   }
 
-  for (const [key, counts] of habits) {
+  for (const [key, { counts, texts }] of habits) {
     if (counts.size < 2) continue;
     // Read again each time: the last switch may have changed a rule this store shares.
     const fresh = buildContext();
-    if (purchaseAsks(key, null, fresh)) continue;
-    switchToAsk({ key, fromCategoryId: filesUnder(key, counts, archived, fresh), at: now }, fresh);
+    // The store asks by its name, yet a broad rule of the household's may file one of its spellings.
+    const filesAnyway = [...texts].some((text) => isMixedPurchase(text, key) && !purchaseAsks(text, null, fresh));
+    if (purchaseAsks(key, null, fresh) && !filesAnyway) continue;
+    switchToAsk({ key, fromCategoryId: filesUnder(key, texts, counts, archived, fresh), at: now }, fresh);
   }
 }
 
-/** The category the store's own rule files under, else the one used most, the latest on a tie. */
+/** The category the household's rule files the store under, else the one used most, the latest on a tie. */
 function filesUnder(
   key: string,
+  texts: ReadonlySet<string>,
   counts: ReadonlyMap<number, { count: number; latest: string }>,
   archived: ReadonlySet<number>,
   ctx: CategorizeContext,
 ): number {
   const spelling = rulesOfStore(key, ctx).find((rule) => !isBounded(rule) && rule.disabledAt === null && rule.categoryId !== null);
-  const own = storeRuleFor(key, null, ctx)?.categoryId ?? spelling?.categoryId ?? null;
+  const broad = [...texts].map((text) => householdRuleFor(text, null, ctx)).find((rule) => rule !== null);
+  const own = storeRuleFor(key, null, ctx)?.categoryId ?? spelling?.categoryId ?? broad?.categoryId ?? null;
   if (own !== null && !archived.has(own)) return own;
   const [most] = [...counts].sort(([a, x], [b, y]) => y.count - x.count || y.latest.localeCompare(x.latest) || a - b);
   return (most as [number, unknown])[0];

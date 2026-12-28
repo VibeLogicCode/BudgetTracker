@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { household, type Household } from '../../helpers/ledger';
+import { archiveCategory } from '@/lib/categories';
 import { train } from '@/lib/categorize/bayes';
 import { buildContext, categorizeTransaction, clearCategory, confirmCategory, runEngine, setTransferFlag } from '@/lib/categorize/engine';
+import { storeMemory } from '@/lib/categorize/next-time';
 import { tokenize } from '@/lib/categorize/normalize';
+import { setRuleDisabledFlag } from '@/lib/categorize/rules';
+import { purchaseAsks } from '@/lib/categorize/stores';
 import { fileReview, reviewStores } from '@/lib/review';
+import { importRulesPack } from '@/lib/packs';
 import { linkAccount, saveClaimedConnection } from '@/lib/simplefin/connection';
 import { runSync } from '@/lib/simplefin/sync';
 
@@ -148,28 +153,101 @@ describe('a store nobody has seen is shown once', () => {
 });
 
 describe('who files a purchase, in order', () => {
-  it("transfer, the store's rule, a broad Always ask, the stores that sell everything, broader rules, the guess", () => {
+  /** What the engine does, and the two other places that say it: they may never disagree. */
+  const answers = (text: string) => {
+    const { categoryId, isTransfer } = outcome(text);
+    const asks = purchaseAsks(text, -1250, buildContext());
+    const nextTime = storeMemory([text]).get(text)?.nextTime;
+    return { files: categoryId, isTransfer, asks, nextTime };
+  };
+
+  it('a store that sells everything, from the last step to the first', () => {
     const { rule, category } = start();
-    const [groceries, shopping, restaurants] = [category('Groceries'), category('Shopping'), category('Restaurants')];
-    for (let i = 0; i < 6; i += 1) train(tokenize('COSTCO WHOLESALE'), shopping);
-    for (let i = 0; i < 6; i += 1) train(tokenize('CORNER BISTRO'), restaurants);
-    // The guess.
-    expect(outcome('BISTRO CORNER')).toMatchObject({ source: 'bayes', categoryId: restaurants });
-    // A store that sells everything gets no guess, and no broader rule files it either.
-    rule('WHOLESALE', 'contains', 'category', { categoryId: groceries });
-    expect(outcome('LAKE WHOLESALE')).toMatchObject({ source: 'rule', categoryId: groceries });
-    expect(outcome('COSTCO WHOLESALE')).toMatchObject({ source: 'none', categoryId: null, isTransfer: false });
-    // A broad Always ask comes before a broader rule.
-    rule('LAKE', 'contains', 'always_ask');
-    expect(outcome('LAKE WHOLESALE')).toMatchObject({ source: 'none', categoryId: null });
-    // The store's own rule comes before both.
-    rule('LAKE WHOLESALE', 'exact', 'category', { categoryId: shopping });
-    rule('COSTCO WHOLESALE', 'exact', 'category', { categoryId: groceries });
-    expect(outcome('LAKE WHOLESALE')).toMatchObject({ source: 'rule', categoryId: shopping });
-    expect(outcome('COSTCO WHOLESALE')).toMatchObject({ source: 'rule', categoryId: groceries });
+    const [groceries, shopping, general, gifts] = ['Groceries', 'Shopping', 'General', 'Gifts'].map((name) => category(name)) as [number, number, number, number];
+    const files = (categoryId: number) => ({ files: categoryId, isTransfer: false, asks: false, nextTime: { mode: 'file', categoryId } });
+    const asks = { files: null, isTransfer: false, asks: true, nextTime: { mode: 'ask' } };
+    for (let i = 0; i < 6; i += 1) train(tokenize('AMAZON.CA'), gifts);
+    expect(answers('AMAZON.CA')).toEqual(asks);
+    // A pack's broad rule never settles it.
+    rule('AMAZON', 'contains', 'category', { categoryId: groceries, pack: true });
+    expect(answers('AMAZON.CA')).toEqual(asks);
+    // The same words from a person do.
+    rule('AMAZON', 'contains', 'category', { categoryId: shopping });
+    expect(answers('AMAZON.CA')).toEqual(files(shopping));
+    // Always ask over more than one text comes before any broader category rule.
+    rule('AMAZ', 'contains', 'always_ask');
+    expect(answers('AMAZON.CA')).toEqual(asks);
+    // The store's own rule comes before that.
+    rule('AMAZON.CA', 'exact', 'category', { categoryId: general });
+    expect(answers('AMAZON.CA')).toEqual(files(general));
+    // "Ask me" on the store beats every rule that files it.
+    rule('AMAZON.CA', 'exact', 'always_ask');
+    expect(answers('AMAZON.CA')).toEqual(asks);
     // A transfer comes before everything.
-    rule('LAKE WHOLESALE', 'exact', 'transfer');
-    expect(outcome('LAKE WHOLESALE')).toMatchObject({ isTransfer: true, categoryId: null });
+    rule('AMAZON.CA', 'exact', 'transfer');
+    expect(outcome('AMAZON.CA')).toMatchObject({ isTransfer: true, categoryId: null });
+  });
+
+  it('any other store: the guess, a pack, the household, whichever text is longer', () => {
+    const { rule, category } = start();
+    const [restaurants, coffee, groceries] = ['Restaurants', 'Coffee', 'Groceries'].map((name) => category(name)) as [number, number, number];
+    const unset = { mode: 'unset' };
+    for (let i = 0; i < 6; i += 1) {
+      train(tokenize('CORNER BISTRO'), restaurants);
+      train(tokenize('GREENLEAF GROCERY'), groceries);
+    }
+    expect(outcome('CORNER BISTRO')).toMatchObject({ source: 'bayes', categoryId: restaurants });
+    expect(answers('CORNER BISTRO')).toMatchObject({ asks: false, nextTime: unset });
+    // A pack files it, exact text or not, and nobody in the house has said anything yet.
+    rule('CORNER BIST', 'contains', 'category', { categoryId: groceries, pack: true });
+    expect(answers('CORNER BISTRO')).toEqual({ files: groceries, isTransfer: false, asks: false, nextTime: unset });
+    rule('CORNER BISTRO', 'exact', 'category', { categoryId: groceries, pack: true });
+    expect(answers('CORNER BISTRO')).toEqual({ files: groceries, isTransfer: false, asks: false, nextTime: unset });
+    // The household's shorter rule still comes first.
+    rule('BIST', 'contains', 'category', { categoryId: coffee });
+    expect(answers('CORNER BISTRO')).toEqual({ files: coffee, isTransfer: false, asks: false, nextTime: { mode: 'file', categoryId: coffee } });
+  });
+
+  it("a person's broad rule with an amount window settles only the purchases it holds", () => {
+    const { rule, category } = start();
+    rule('AMAZON', 'contains', 'category', { categoryId: category('Subscriptions'), min: 1000, max: 1200 });
+    expect(outcome('AMAZON.CA', -1100)).toMatchObject({ source: 'rule', categoryId: category('Subscriptions') });
+    expect(outcome('AMAZON.CA', -5000)).toMatchObject({ source: 'none', categoryId: null });
+    expect(answers('AMAZON.CA')).toMatchObject({ asks: true, nextTime: { mode: 'ask' } });
+  });
+
+  it("a person's broad rule that is off or points at an archived category settles nothing", () => {
+    const { rule, category } = start();
+    const id = rule('AMAZON', 'contains', 'category', { categoryId: category('Shopping') });
+    setRuleDisabledFlag(id, true);
+    expect(answers('AMAZON.CA')).toMatchObject({ files: null, asks: true });
+    setRuleDisabledFlag(id, false);
+    expect(answers('AMAZON.CA')).toMatchObject({ files: category('Shopping'), asks: false });
+    archiveCategory(category('Shopping'), true);
+    expect(answers('AMAZON.CA')).toMatchObject({ files: null, asks: true });
+  });
+
+  it("a store nobody has seen, caught by the household's own broad rule, is still shown once as new", () => {
+    const { alex, rule, importRows, row, category } = start();
+    const shopping = category('Shopping');
+    rule('AMAZON', 'contains', 'category', { categoryId: shopping });
+    const ids = importRows(['AMAZON.CA', 'AMAZON.CA']);
+    expect(ids.map((id) => row(id))).toEqual([
+      expect.objectContaining({ categoryId: shopping, source: 'rule', newStore: 1 }),
+      expect.objectContaining({ categoryId: shopping, source: 'rule', newStore: 1 }),
+    ]);
+    const { check, ask } = reviewStores(alex);
+    expect(ask).toEqual([]);
+    expect(check).toEqual([
+      expect.objectContaining({
+        why: 'new',
+        categoryId: shopping,
+        matchedText: 'AMAZON',
+        memory: expect.objectContaining({ nextTime: { mode: 'file', categoryId: shopping } }),
+      }),
+    ]);
+    fileReview({ viewer: alex, items: [{ rowIds: ids, categoryId: shopping, nextTime: 'keep' }], at: AT });
+    expect(row(importRows(['AMAZON.CA'])[0] as number)).toMatchObject({ categoryId: shopping, source: 'rule', newStore: 0 });
   });
 
   it("an amount window stays an exception to the store's plain rule, broad or exact, and asking silences it", () => {
@@ -183,5 +261,60 @@ describe('who files a purchase, in order', () => {
     expect(outcome('MAPLE INSURANCE', -14000).categoryId).toBe(groceries);
     rule('MAPLE INSURANCE', 'exact', 'always_ask');
     expect(outcome('MAPLE INSURANCE', -14000)).toMatchObject({ categoryId: null, source: 'none' });
+  });
+});
+
+describe('whose rule it is: contains AMAZON on a store that sells everything', () => {
+  const filesUnder = () => outcome('AMAZON.CA').categoryId;
+  const file = (category: string) => ({
+    format: 'budget-tracker-rules',
+    version: 1,
+    exported_at: '2026-03-01T00:00:00.000Z',
+    categories: [],
+    rules: [{ pattern: 'AMAZON', match_type: 'contains', rule_kind: 'category', category, category_parent: null, rename_to: null }],
+  });
+
+  it("a person's, written in Settings, files", () => {
+    const { rule, category } = start();
+    rule('AMAZON', 'contains', 'category', { categoryId: category('Shopping') });
+    expect(filesUnder()).toBe(category('Shopping'));
+  });
+
+  it("the preset pack's does not, on, or switched off and on again", () => {
+    const { rule, category } = start();
+    const id = rule('AMAZON', 'contains', 'category', { categoryId: category('Shopping'), pack: true });
+    expect(filesUnder()).toBeNull();
+    setRuleDisabledFlag(id, true);
+    setRuleDisabledFlag(id, false);
+    expect(filesUnder()).toBeNull();
+  });
+
+  it('one from an imported file does not', () => {
+    const { category, rules } = start();
+    importRulesPack(file('Shopping'));
+    expect(rules()).toEqual([expect.objectContaining({ category_id: category('Shopping'), created_by: null, pack_source: null })]);
+    expect(filesUnder()).toBeNull();
+  });
+
+  it('a pack rule somebody edited since is the household’s, whichever pack it came from', () => {
+    const { rule, category } = start();
+    rule('AMAZON', 'contains', 'category', { categoryId: category('Shopping'), pack: true });
+    rule('AMAZON', 'contains', 'category', { categoryId: category('Groceries') });
+    expect(filesUnder()).toBe(category('Groceries'));
+    h?.t.cleanup();
+
+    const again = start();
+    importRulesPack(file('Shopping'));
+    again.rule('AMAZON', 'contains', 'category', { categoryId: again.category('Groceries') });
+    expect(filesUnder()).toBe(again.category('Groceries'));
+  });
+
+  it('a rule the pack dropped in an update is still nobody’s', () => {
+    const { t, rule, category } = start();
+    const id = rule('AMAZON', 'contains', 'category', { categoryId: category('Shopping'), pack: true });
+    t.sqlite
+      .prepare("update merchant_rules set pack_source = null, pack_version = null, installed_at = null, pack_origin_key = 'AMAZON|contains|category' where id = ?")
+      .run(id);
+    expect(filesUnder()).toBeNull();
   });
 });

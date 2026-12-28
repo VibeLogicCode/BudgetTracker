@@ -62,9 +62,10 @@ export function household() {
     pattern: string,
     matchType: MatchType,
     ruleKind: RuleKind,
-    over: { categoryId?: number; renameTo?: string; by?: Viewer | null; min?: number; max?: number; at?: Date } = {},
+    over: { categoryId?: number; renameTo?: string; by?: Viewer | null; pack?: boolean; min?: number; max?: number; at?: Date } = {},
   ): number => {
-    const by = over.by === undefined ? alex : over.by;
+    // A preset pack's rule carries its stamp and names nobody.
+    const by = over.pack === true ? null : over.by === undefined ? alex : over.by;
     const written = upsertRuleFromCorrection({
       pattern,
       matchType,
@@ -75,6 +76,7 @@ export function household() {
       amountMaxCents: over.max ?? null,
       createdBy: by?.id ?? null,
       actorRole: by?.role ?? 'admin',
+      pack: over.pack === true ? { source: 'canadian-merchants', version: 4, installedAt: CREATED } : null,
       at: over.at ?? new Date(CREATED),
     });
     if (!written.ok) throw new Error('fixture');
