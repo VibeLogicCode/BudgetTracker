@@ -3361,6 +3361,26 @@ export function loanDetail(itemId: number, today: string, viewer: Viewer): LoanD
 
 // ---------------------------------------------------------------- read model (debt over time)
 
+/**
+ * The months debtOverTime knows loans from: `first`, when the earliest tracked balance starts, and
+ * `all`, when every tracked loan is in. Before `all` a total leaves something out, so a caller must
+ * not compare across it: a mortgage typed in this month is not a fall in net worth. Null when no loan
+ * has a balance.
+ */
+export function loanHistoryMonths(): { first: string; all: string } | null {
+  const loans = getDb()
+    .select({ createdAt: warrantyItems.createdAt, anchorAt: warrantyItems.balanceUpdatedAt })
+    .from(warrantyItems)
+    .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
+    .where(and(eq(warrantyItemTypes.kind, 'loan'), isNotNull(warrantyItems.currentBalanceCents), isNotNull(warrantyItems.balanceUpdatedAt)))
+    .all();
+  if (loans.length === 0) return null;
+  const starts = loans
+    .map((loan) => (loan.createdAt > (loan.anchorAt as string) ? loan.createdAt : (loan.anchorAt as string)).slice(0, 7))
+    .sort();
+  return { first: starts[0]!, all: starts[starts.length - 1]! };
+}
+
 export interface DebtPoint {
   month: string;
   owedCents: number | null;

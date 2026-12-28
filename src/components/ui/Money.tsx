@@ -10,6 +10,9 @@ import { formatCents } from '@/lib/money';
  * `plain` is for magnitudes rather than signed amounts: "spent this month" is
  * a positive number that means money left, so painting it green would be a
  * lie. Those keep the tabular figures and drop the colour.
+ *
+ * A negative takes a real minus sign here, on screen. formatCents keeps the hyphen: files are read by
+ * other programs.
  */
 export function Money({
   cents,
@@ -23,5 +26,5 @@ export function Money({
   className?: string;
 }) {
   const tone = plain ? '' : cents < 0 ? 'money-neg' : cents > 0 ? 'money-pos' : '';
-  return <span className={`money ${tone} ${className}`}>{formatCents(cents, { showSign })}</span>;
+  return <span className={`money ${tone} ${className}`}>{formatCents(cents, { showSign }).replace('-', '−')}</span>;
 }

@@ -3,7 +3,7 @@ import { NetWorthChart } from '@/components/charts/lazy';
 import { Money } from '@/components/ui/Money';
 import type { Viewer } from '@/lib/auth/viewer';
 import { monthLabel } from '@/lib/dates';
-import { debtOverTime, listLoanRows } from '@/lib/loans';
+import { debtOverTime, listLoanRows, loanHistoryMonths } from '@/lib/loans';
 import { formatCents } from '@/lib/money';
 import { netWorthOverTime, type NetWorthPoint } from '@/lib/networth';
 import { STALE_SNAPSHOT_DAYS } from '@/lib/networth-constants';
@@ -26,13 +26,26 @@ export function accountsNote(missing: number, stale: number): string | null {
   return `${parts.join(', and ')}. Update ${missing + stale === 1 ? 'it' : 'them'} in Settings, under Accounts.`;
 }
 
-function headline(points: NetWorthPoint[]): string {
-  const first = points[0]!;
+/**
+ * How net worth moved, measured only over months that count the same things as the newest one. A loan
+ * or an account whose balance starts partway is missing from every month before it, and the step where
+ * it arrives is not money lost.
+ */
+export function headline(points: NetWorthPoint[], loansFrom: string | null): string {
   const last = points[points.length - 1]!;
+  let from = points.length - 1;
+  while (from > 0) {
+    const before = points[from - 1]!;
+    if (before.accountsMissing !== last.accountsMissing || (loansFrom !== null && before.month < loansFrom)) break;
+    from -= 1;
+  }
+  const first = points[from]!;
   const moved = last.netCents - first.netCents;
-  if (points.length === 1 || moved === 0) return `Net worth is ${formatCents(last.netCents)}.`;
-  return `Net worth is ${moved > 0 ? 'up' : 'down'} ${formatCents(Math.abs(moved))} since ${monthLabel(first.month)}.`;
+  if (first === last || moved === 0) return `Net worth is ${figure(last.netCents)}.`;
+  return `Net worth is ${figure(last.netCents)}, ${moved > 0 ? 'up' : 'down'} ${figure(Math.abs(moved))} since ${monthLabel(first.month)}.`;
 }
+
+const figure = (cents: number) => formatCents(cents).replace('-', '−');
 
 /** The household's, whatever person is picked above: balances belong to accounts. Never for a self-only member. */
 export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
@@ -45,12 +58,14 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
   const latest = points[points.length - 1] ?? null;
   const note = latest === null ? null : accountsNote(latest.accountsMissing, latest.accountsStale);
 
+  const known = loanHistoryMonths();
   const net = new Map(points.map((point) => [point.month, point]));
   const owed = new Map(debt.map((point) => [point.month, point]));
   const months = [...new Set([...debt.map((p) => p.month), ...points.map((p) => p.month)])]
     .sort()
     .reverse()
-    .filter((month) => net.has(month) || (hasLoans && ((owed.get(month)?.owedCents ?? null) !== null || (owed.get(month)?.lentCents ?? null) !== null)));
+    .filter((month) => net.has(month) || (known !== null && month >= known.first));
+  const onLoans = (month: string, cents: number | null | undefined) => (known === null || month < known.first ? null : cents);
 
   const amount = (cents: number | null | undefined) =>
     cents === null || cents === undefined ? <span className="text-muted">—</span> : <Money cents={cents} plain />;
@@ -71,7 +86,7 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
       ) : (
         <>
           <p className="text-sm text-ink">
-            {headline(points)} We own {formatCents(latest.assetsCents)} and owe {formatCents(latest.debtsCents)}.
+            {headline(points, known?.all ?? null)} We own {figure(latest.assetsCents)} and owe {figure(latest.debtsCents)}.
           </p>
           <div aria-hidden="true">
             <NetWorthChart data={points} />
@@ -102,14 +117,14 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
                 <td className={TD_NUM}>{amount(net.get(month)?.netCents)}</td>
                 <td className={TD_NUM}>{amount(net.get(month)?.assetsCents)}</td>
                 <td className={TD_NUM}>{amount(net.get(month)?.debtsCents)}</td>
-                {hasLoans ? <td className={TD_NUM}>{amount(owed.get(month)?.owedCents)}</td> : null}
-                {hasLent ? <td className={TD_NUM}>{amount(owed.get(month)?.lentCents)}</td> : null}
+                {hasLoans ? <td className={TD_NUM}>{amount(onLoans(month, owed.get(month)?.owedCents))}</td> : null}
+                {hasLent ? <td className={TD_NUM}>{amount(onLoans(month, owed.get(month)?.lentCents))}</td> : null}
               </tr>
             ))}
           />
-          {hasLoans ? (
+          {known !== null && known.all > (months[months.length - 1] ?? '') ? (
             <p className="text-xs text-muted">
-              A loan’s line starts at its first recorded balance and is worked back from the payments linked since.
+              Loans count in full from {monthLabel(known.all)}, when the last balance was recorded here. Earlier months leave some out.
             </p>
           ) : null}
         </>

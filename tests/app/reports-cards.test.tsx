@@ -103,7 +103,7 @@ describe('Net worth and debt', () => {
     recordBalanceSnapshot({ accountId, date: '2026-12-15', balanceCents: 100_000, source: 'manual' });
     recordBalanceSnapshot({ accountId, date: '2027-01-15', balanceCents: 130_000, source: 'manual' });
     const { container } = render(<Worth today={today} viewer={viewer} />);
-    expect(container.textContent).toContain('Net worth is up $300.00 since December 2026.');
+    expect(container.textContent).toContain('up $300.00 since December 2026.');
     expect(container.textContent).toContain('We own $1,300.00 and owe $0.00.');
     expect(screen.getByRole('table', { name: 'Net worth and debt, month by month' }).textContent).toContain('$1,000.00');
     expect(screen.queryByText('Owed on loans')).toBeNull();
@@ -123,6 +123,30 @@ describe('Net worth and debt', () => {
       .run(alex.id, type.id, today, today, today);
     render(<Worth today={today} viewer={viewer} />);
     expect(screen.getByRole('columnheader', { name: 'Lent out' })).toBeTruthy();
+  });
+
+  it('does not call a loan that was typed in this month a fall in net worth', async () => {
+    const { alex, viewer } = await seed();
+    const accountId = createAccount({ name: 'Savings', type: 'savings', ownerUserId: alex.id });
+    const thisMonth = today.slice(0, 7);
+    recordBalanceSnapshot({ accountId, date: '2026-12-15', balanceCents: 100_000, source: 'manual' });
+    recordBalanceSnapshot({ accountId, date: `${thisMonth}-01`, balanceCents: 130_000, source: 'manual' });
+    const type = t!.sqlite
+      .prepare(`insert into warranty_item_types (name, is_subscription, kind, created_at) values ('Mortgage', 0, 'loan', ?) returning id`)
+      .get(today) as { id: number };
+    t!.sqlite
+      .prepare(
+        `insert into warranty_items
+           (name, purchase_date, is_lifetime, owner_user_id, type_id, current_balance_cents, balance_updated_at, loan_direction, created_at, updated_at)
+         values ('House', '2024-01-15', 0, ?, ?, 30000000, ?, 'owed', ?, ?)`,
+      )
+      .run(alex.id, type.id, today, today, today);
+    const { container } = render(<Worth today={today} viewer={viewer} />);
+    expect(container.textContent).toContain('Net worth is −$298,700.00. We own $1,300.00 and owe $300,000.00.');
+    expect(container.textContent).not.toContain('down');
+    expect(container.textContent).toMatch(/Loans count in full from/);
+    const december = screen.getByRole('rowheader', { name: 'Dec 2026' }).closest('tr')!;
+    expect(december.querySelector('td:last-child')!.textContent).toBe('—');
   });
 
   it('notes missing and stale accounts, in the singular and plural', () => {
