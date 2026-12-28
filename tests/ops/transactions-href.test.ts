@@ -49,8 +49,7 @@ function stripComments(source: string): string {
  * SHAPE: an INVERTED ALLOWLIST, the same design as tests/ops/spend-where.test.ts, and for the same
  * measured reason. A flat ban would fail today on eight files, and most of them are legitimate --
  * the review-queue mode switch (`?review=1`) carries no figure and has no scope to drop, the
- * transactions page rebuilds its OWN querystring from its own state, and the import audit contract
- * carries `source`/`group` parameters transactionsHref does not model. So every occurrence outside
+ * transactions page rebuilds its OWN querystring from its own state. So every occurrence outside
  * transaction-links.ts must be named here WITH THE REASON READ OFF THE CODE, and a new one has to
  * be justified the same way or built through transactionsHref.
  *
@@ -72,11 +71,6 @@ function stripComments(source: string): string {
  *     question is asserted in tests/lib/transaction-links.test.ts, not here.
  */
 const ALLOWED_HAND_BUILT: Record<string, string> = {
-  'src/app/(app)/import/import-client.tsx':
-    "two: the '/transactions?review=1' mode switch, and the fixed audit contract " +
-    "'/transactions?import=<id>&source=rule&group=category' -- source and group are parameters " +
-    'transactionsHref deliberately does not model (see its TransactionsLinkTarget union), and the ' +
-    'contract is asserted verbatim by tests/lib/import/rules-audit.test.ts',
   'src/app/(app)/review/page.tsx':
     "a one-line redirect('/transactions?review=1'): /review IS the review queue under another URL, " +
     'and a redirect target is not a figure link',

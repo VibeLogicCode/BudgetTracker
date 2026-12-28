@@ -59,14 +59,14 @@ export async function POST(request: Request): Promise<Response> {
     // No profile is acceptable only when the staged file itself reads as OFX/QFX.
     try {
       if (!looksLikeOfx(parsed.data.filename, readStagedFile(parsed.data.stagingId, user.id))) {
-        return Response.json({ error: 'Choose an import profile for this file.' }, { status: 400 });
+        return Response.json({ error: 'Choose a format for this file.' }, { status: 400 });
       }
     } catch (error) {
       if (error instanceof StagingError) return Response.json({ error: error.message, code: error.code }, { status: 410 });
       throw error;
     }
   } else {
-    if (!getProfile(profileId)) return Response.json({ error: 'Unknown import profile' }, { status: 404 });
+    if (!getProfile(profileId)) return Response.json({ error: 'That format no longer exists.' }, { status: 404 });
     if (mapping === undefined) return Response.json({ error: 'Invalid request' }, { status: 400 });
   }
 

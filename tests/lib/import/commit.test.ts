@@ -449,7 +449,7 @@ describe('commitImport — card values linked to nobody yet (v1.59.0)', () => {
       { value: 'CARD 3003', rowCount: 1 },
     ]);
     expect(result.unlinkedCardSummary).toBe(
-      'Not linked to anyone yet: CARD 2002 (2 rows), CARD 3003 (1 row). Link them under Cardholder assignments before the next import.',
+      'No person is set for CARD 2002 (2 rows), CARD 3003 (1 row). Say who uses it before the next import.',
     );
   });
 

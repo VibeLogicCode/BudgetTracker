@@ -105,7 +105,7 @@ describe('per-card attribution: preview -> assign -> commit -> undo -> re-import
     // -9999 is the one value with no person linked; the blank row has no value to link.
     expect(result.unlinkedCardValues).toEqual([{ value: '-9999', rowCount: 1 }]);
     expect(result.unlinkedCardSummary).toBe(
-      'Not linked to anyone yet: -9999 (1 row). Link them under Cardholder assignments before the next import.',
+      'No person is set for -9999 (1 row). Say who uses it before the next import.',
     );
 
     // Per-row attributed_user_id, checked by row content so a coincidental count match can't

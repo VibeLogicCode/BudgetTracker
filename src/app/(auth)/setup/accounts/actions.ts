@@ -6,6 +6,7 @@ import { errorText, z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
 import { requireAdmin } from '@/lib/auth/session';
 import { createAccount } from '@/lib/accounts';
+import { PLACES } from '@/lib/places';
 
 export interface SetupAccountsState {
   error?: string;
@@ -17,17 +18,12 @@ const rowsSchema = z.array(
   z.object({
     name: z.string().trim().min(1, 'Give every account a name, or remove the empty row').max(80),
     type: z.enum(['chequing', 'credit', 'cash']),
-    // '' = Joint/household, which is what a family's main chequing account is.
-    owner: z.string().refine((value) => value === '' || /^\d+$/.test(value), 'Pick an owner, or Joint.'),
+    /** '' is Shared, which is what a family's main account is. */
+    owner: z.string().refine((value) => value === '' || /^\d+$/.test(value), 'Pick a person, or Shared.'),
   }),
 );
 
-/**
- * Optional wizard step (spec section 6: "create admin -> seed categories ->
- * optionally create accounts"). Skipping is a plain link to /dashboard; the
- * same accounts can be added later under Settings -> Bank accounts, which uses
- * the same lib functions.
- */
+/** The accounts a household starts with, then on to its first statements. */
 export async function saveSetupAccountsAction(_prev: SetupAccountsState, formData: FormData): Promise<SetupAccountsState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
@@ -50,8 +46,7 @@ export async function saveSetupAccountsAction(_prev: SetupAccountsState, formDat
         name: row.name,
         institution: '',
         type: row.type,
-        // Only the admin exists at this point in the wizard, so any non-Joint
-        // row belongs to them; anything else is a forged id and falls back to Joint.
+        // Nobody else exists yet, so any other id is made up and the account is Shared.
         ownerUserId: ownerUserId === admin.id ? ownerUserId : null,
       });
     } catch (error) {
@@ -59,5 +54,5 @@ export async function saveSetupAccountsAction(_prev: SetupAccountsState, formDat
     }
   }
 
-  redirect('/dashboard');
+  redirect(parsed.data.length === 0 ? PLACES.home.href : PLACES.import.href);
 }

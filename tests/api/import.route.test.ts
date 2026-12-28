@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { POST as previewRoute } from '@/app/api/import/preview/route';
 import { POST as commitRoute } from '@/app/api/import/commit/route';
-import { POST as batchCommitRoute } from '@/app/api/import/batch/commit/route';
+import { POST as batchCommitRoute, type BatchCommitAnswer } from '@/app/api/import/batch/commit/route';
 import { POST as undoRoute } from '@/app/api/import/undo/route';
 import { createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import { createAccount } from '@/lib/accounts';
@@ -581,6 +581,17 @@ describe('import routes - OFX without a profile', () => {
     ).toBeNull();
   });
 
+  it('batch: says what waits in Review by why, and it adds up to what each file left there', async () => {
+    const stagingId = writeStagedFile(Buffer.from(OFX_STATEMENT), aliceId);
+    const response = await batchCommitRoute(
+      jsonRequest('http://nas.local:3000/api/import/batch/commit', { files: [{ stagingId, filename: 'march.qfx', accountId }] }),
+    );
+    const { results, waiting } = (await response.json()) as BatchCommitAnswer;
+    expect(Object.keys(waiting).sort()).toEqual(['asks', 'new', 'none', 'suggested']);
+    expect(waiting.asks + waiting.new + waiting.none + waiting.suggested).toBe(results[0]!.needsReview);
+    expect(results[0]).toMatchObject({ balanceNote: null, engineFailed: false, loanMatchFailed: false });
+  });
+
   it('batch: still refuses a CSV, or a CSV named .qfx, with no profile', async () => {
     const csv = writeStagedFile(fixture('td-chequing.csv'), aliceId);
     const fake = writeStagedFile(fixture('td-chequing.csv'), aliceId);
@@ -595,8 +606,8 @@ describe('import routes - OFX without a profile', () => {
     expect(response.status).toBe(200);
     const { results } = (await response.json()) as { results: { ok: boolean; error?: string }[] };
     expect(results).toEqual([
-      expect.objectContaining({ ok: false, error: 'Choose an import profile for this file.' }),
-      expect.objectContaining({ ok: false, error: 'Choose an import profile for this file.' }),
+      expect.objectContaining({ ok: false, error: 'Choose a format for this file.' }),
+      expect.objectContaining({ ok: false, error: 'Choose a format for this file.' }),
     ]);
     expect((current!.sqlite.prepare('select count(*) as c from imports').get() as { c: number }).c).toBe(0);
   });

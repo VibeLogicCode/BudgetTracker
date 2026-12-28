@@ -233,7 +233,7 @@ describe('the same purchase by two roads (v1.61.0)', () => {
     const stagingId = writeStagedFile(csv, alex);
 
     const counts = fileCounts(buildPreview({ userId: alex, stagingId, filename: 'march.csv', accountId, profileId, mapping: TD() }));
-    expect(counts).toEqual({ totalRows: 2, duplicateCount: 0, errorCount: 0, setAsideCount: 1, willImport: 1 });
+    expect(counts).toEqual({ totalRows: 2, duplicateCount: 0, errorCount: 0, setAsideCount: 1, possibleCount: 1, willImport: 1 });
 
     const result = commitStagedImport({ stagingId, filename: 'march.csv', accountId, profileId, mapping: TD(), userId: alex });
     expect(result).toMatchObject({ rowsAdded: counts.willImport, rowsHeld: 1 });

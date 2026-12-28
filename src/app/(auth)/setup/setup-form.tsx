@@ -13,8 +13,8 @@ export function SetupForm() {
   const [state, action] = useActionState(setupAction, initialState);
   return (
     <AuthCard
-      title="Create the first account"
-      description="This account is the administrator. Categories and the four built-in bank import profiles are created at the same time."
+      title="Set up your sign-in"
+      description="You look after this app. Everyone else at home can be added later."
       footer="Step 1 of 2"
     >
       <form action={action} className="flex flex-col gap-4">
@@ -40,7 +40,7 @@ export function SetupForm() {
         </Field>
 
         <SubmitButton size="lg" className="mt-1 w-full">
-          Create account
+          Continue
         </SubmitButton>
       </form>
     </AuthCard>

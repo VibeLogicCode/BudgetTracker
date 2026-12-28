@@ -22,6 +22,7 @@ vi.mock('next/navigation', () => ({
 
 import { saveSetupAccountsAction } from '@/app/(auth)/setup/accounts/actions';
 import { listAccounts } from '@/lib/accounts';
+import { PLACES } from '@/lib/places';
 
 let current: TestDb | null = null;
 
@@ -45,7 +46,7 @@ function payload(rows: unknown): FormData {
 }
 
 describe('saveSetupAccountsAction (optional first-run accounts step)', () => {
-  it('creates every row and sends the admin to the dashboard', async () => {
+  it('creates every account and goes on to the first statements', async () => {
     await expect(
       saveSetupAccountsAction({}, payload([
         { name: 'Joint Chequing', type: 'chequing', owner: '' },
@@ -53,28 +54,28 @@ describe('saveSetupAccountsAction (optional first-run accounts step)', () => {
       ])),
     ).rejects.toThrow(/NEXT_REDIRECT/);
 
-    expect(redirected).toEqual(['/dashboard']);
+    expect(redirected).toEqual([PLACES.import.href]);
     expect(listAccounts({}, currentUser).map((a) => a.name)).toEqual(['Joint Chequing', 'Joint Visa']);
     expect(listAccounts({}, currentUser).every((a) => a.ownerUserId === null)).toBe(true);
   });
 
-  it('records the admin as owner when they pick themselves', async () => {
+  it('records the person when they pick themselves', async () => {
     await expect(
       saveSetupAccountsAction({}, payload([{ name: 'My Visa', type: 'credit', owner: String(currentUser.id) }])),
     ).rejects.toThrow(/NEXT_REDIRECT/);
     expect(listAccounts({}, currentUser)[0].ownerUserId).toBe(currentUser.id);
   });
 
-  it('falls back to Joint for an owner id that is not the admin (nobody else exists yet)', async () => {
+  it('falls back to Shared for anybody else, since nobody else exists yet', async () => {
     await expect(
       saveSetupAccountsAction({}, payload([{ name: 'Forged', type: 'chequing', owner: '9999' }])),
     ).rejects.toThrow(/NEXT_REDIRECT/);
     expect(listAccounts({}, currentUser)[0].ownerUserId).toBeNull();
   });
 
-  it('skipping (an empty list) creates nothing and still moves on', async () => {
+  it('with none, creates nothing and goes Home, which asks for one', async () => {
     await expect(saveSetupAccountsAction({}, payload([]))).rejects.toThrow(/NEXT_REDIRECT/);
-    expect(redirected).toEqual(['/dashboard']);
+    expect(redirected).toEqual([PLACES.home.href]);
     expect(listAccounts({}, currentUser)).toHaveLength(0);
   });
 

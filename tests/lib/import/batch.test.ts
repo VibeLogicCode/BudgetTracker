@@ -208,6 +208,7 @@ describe('fileCounts', () => {
       duplicateCount: 6,
       errorCount: 0,
       setAsideCount: 0,
+      possibleCount: 0,
       willImport: 1,
     });
   });
@@ -223,11 +224,12 @@ describe('fileCounts', () => {
       duplicateCount: 2,
       errorCount: 1,
       setAsideCount: 4,
+      possibleCount: 1,
       willImport: 3,
     });
   });
 
-  /** The commit button's own arithmetic (import-client.tsx): total minus duplicates. */
+  /** The Import button's own arithmetic: total minus duplicates. */
   it('counts an errored row as one that will not arrive', () => {
     expect(fileCounts({ totalRows: 10, duplicateCount: 2, errorCount: 3 }).willImport).toBe(5);
   });

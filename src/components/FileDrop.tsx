@@ -268,7 +268,10 @@ export function FileDrop({
           className="sr-only"
           onChange={(event) => {
             if (multiple) {
-              takeMany(Array.from(event.target.files ?? []));
+              const files = Array.from(event.target.files ?? []);
+              // Emptied, or choosing the same file again after taking it off a list does nothing.
+              event.target.value = '';
+              takeMany(files);
               return;
             }
             const file = event.target.files?.[0];
@@ -287,14 +290,14 @@ export function FileDrop({
         >
           {label}
         </label>
-        <p className="text-xs text-muted">or drop it here</p>
+        <p className="text-xs text-muted">{multiple ? 'or drop them here' : 'or drop it here'}</p>
         {chosen === null || !showChosenName ? null : (
           <p className="text-sm text-ink" data-testid="file-drop-chosen">
             {chosen}
           </p>
         )}
         {refusal === null ? null : (
-          <p role="status" className="text-sm text-danger-text">
+          <p role="status" className="text-sm text-negative">
             {refusal}
           </p>
         )}

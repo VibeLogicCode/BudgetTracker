@@ -311,3 +311,24 @@ describe('detectImportAccount: a row deleted since the import (v1.61.0)', () => 
     expect(verdict.status).toBe('already-imported');
   });
 });
+
+describe('detectImportAccount: a household with one account', () => {
+  it('chooses it when nothing in the file says anything, and still says it is a guess', () => {
+    current = createSeededTestDb();
+    const only = insertTestAccount(current.db, { name: 'Visa' });
+    const result = detectImportAccount({
+      rows: fixtureRows('td-chequing.csv'),
+      filename: 'statement.csv',
+      profileId: null,
+      accounts: [{ id: only, name: 'Visa', importProfileId: null }],
+    });
+    expect(result).toMatchObject({ account: { id: only, name: 'Visa' }, confidence: 'likely', reason: 'Visa is the only account.' });
+  });
+
+  it('chooses nothing between two', () => {
+    current = createSeededTestDb();
+    const accounts = ['Visa', 'Chequing'].map((name) => ({ id: insertTestAccount(current!.db, { name }), name, importProfileId: null }));
+    const result = detectImportAccount({ rows: fixtureRows('td-chequing.csv'), filename: 'statement.csv', profileId: null, accounts });
+    expect(result.account).toBeNull();
+  });
+});

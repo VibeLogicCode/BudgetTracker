@@ -2,7 +2,9 @@ import { detectImportAccount, type AccountDetection, type AccountCandidate } fro
 import { detectImportProfile, type ProfileDetection, type ProfileCandidate } from './detect-profile';
 import { looksLikeOfx, parseOfx } from './ofx';
 import { parseCsv } from './parse';
-import { deleteStagedFile, readStagedFile, writeStagedFile } from './staging';
+import { deleteStagedFile, writeStagedFile } from './staging';
+
+export { fileCounts, type FileCounts } from './file-counts';
 
 /**
  * The most bytes one batch drop may stage, every file counted at the size it is staged at (a zip's
@@ -116,60 +118,8 @@ export function classifyDetection(detection: FileDetection): FileClassification 
   return { status: 'ready', reason: detection.account.reason };
 }
 
-/** What a file will actually do, in the same words the preview screen uses. */
-export interface FileCounts {
-  totalRows: number;
-  duplicateCount: number;
-  errorCount: number;
-  /**
-   * v1.61.0. Rows with no exact duplicate that the batch commit will still not insert: possible
-   * duplicates it holds in Needs review, and rows a person deleted or left out before.
-   */
-  setAsideCount: number;
-  /** Rows that will actually arrive. The number the household is really asking for. */
-  willImport: number;
-}
-
 /**
- * 2026-09-15, reported after v1.44.1: the first page needed a summary, as in the latest
- * preview screen, showing how many duplicates there were and what would be imported.
- *
- * The list said "7 rows", which reads as a promise to add seven. It was going to add ONE -- six of
- * the seven were already in the account -- and the only number that mattered was the one number
- * not on the screen.
- *
- * `willImport` is deliberately the SAME arithmetic the commit button already does
- * (import-client.tsx: `preview.totalRows - preview.duplicateCount`), with errored rows taken off
- * as well since those never arrive either. The inputs come from `buildPreview`, the very call the
- * preview screen makes -- a count derived any other way could disagree with the screen two clicks
- * later, and a household with no way to tell which was right would be correct to trust neither.
- *
- * v1.61.0 fix round: every row in `preview.setAside` is taken off too. buildPreview lists them by
- * classifyNewRows, the call commitImport makes, and "Import all ready" posts no Leave out choices,
- * so commitImport inserts none of them: a possible duplicate is held, and a row deleted, left out
- * or already waiting stays out. Absent on a preview built before v1.61.0, which listed none.
- */
-export function fileCounts(preview: {
-  totalRows: number;
-  duplicateCount: number;
-  errorCount: number;
-  setAside?: readonly unknown[];
-}): FileCounts {
-  const setAsideCount = preview.setAside?.length ?? 0;
-  return {
-    totalRows: preview.totalRows,
-    duplicateCount: preview.duplicateCount,
-    errorCount: preview.errorCount,
-    setAsideCount,
-    willImport: Math.max(0, preview.totalRows - preview.duplicateCount - setAsideCount - preview.errorCount),
-  };
-}
-
-/**
- * RULING B9: ONE DETECTION PATH. This is the body that used to sit inline in
- * src/app/api/import/detect/route.ts between writeStagedFile and its Response.json, moved here so
- * the single-file route and the batch route call the same code. A second copy would drift from
- * the first, and the drift would stay invisible until the two screens disagreed about one file.
+ * RULING B9: ONE DETECTION PATH, shared by the single-file route and the batch route.
  *
  * It stages, reads and detects. It decides nothing and writes no transaction -- both detections
  * are pre-selections for two <select>s the household can still change, exactly as before.
@@ -190,23 +140,6 @@ export function detectStagedFile(input: {
     deleteStagedFile(stagingId, input.userId);
     throw error;
   }
-}
-
-/**
- * v1.55.2. The same detection for a file that is ALREADY staged -- the import page reopening one
- * by id after "Add a bank" saved a profile for it. Ruling B9 still holds: this reads the held
- * bytes and runs detectBytes, the one body both entry points share, so the reopened file is judged
- * exactly as it would be if it were dropped again. Throws StagingError when the bytes are gone.
- */
-export function detectHeldFile(input: {
-  stagingId: string;
-  filename: string;
-  profiles: ProfileCandidate[];
-  accounts: AccountCandidate[];
-  /** The viewer: a file someone else staged reads as missing. */
-  userId: number;
-}): FileDetection {
-  return detectBytes({ ...input, buf: readStagedFile(input.stagingId, input.userId) });
 }
 
 function detectBytes(input: {

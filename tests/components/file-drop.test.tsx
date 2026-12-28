@@ -228,6 +228,19 @@ describe('FileDrop in multiple mode', () => {
     expect(onFiles.mock.calls[0]![0]).toHaveLength(2);
   });
 
+  it('says it takes several, and lets the same file be chosen again', () => {
+    const onFiles = vi.fn();
+    const { container } = render(<FileDrop name="file" accept=".csv" label="Choose files" multiple onFiles={onFiles} />);
+    expect(screen.getByText('or drop them here')).toBeTruthy();
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const emptied = vi.fn();
+    Object.defineProperty(input, 'value', { set: emptied, get: () => '' });
+    fireEvent.change(input, { target: { files: [csv('jan.csv')] } });
+    // A browser fires no change for the file already in the input, so it is emptied each time.
+    expect(emptied).toHaveBeenCalledWith('');
+    expect(onFiles).toHaveBeenCalledTimes(1);
+  });
+
   /** Regression: every other caller in the app is single, and must stay refused. */
   it('still refuses two files when multiple is not set', () => {
     const onFile = vi.fn();

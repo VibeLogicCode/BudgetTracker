@@ -148,11 +148,11 @@ export interface CommitResult {
   heldIds: number[];
 }
 
-/** `Not linked to anyone yet: CARD 2002 (2 rows), CARD 3003 (1 row). Link them under ...` */
+/** `No person is set for CARD 2002 (2 rows), CARD 3003 (1 row). Say who ...` */
 function unlinkedCardSentence(values: { value: string; rowCount: number }[]): string | null {
   if (values.length === 0) return null;
   const list = values.map(({ value, rowCount }) => `${value} (${rowCount} ${rowCount === 1 ? 'row' : 'rows'})`).join(', ');
-  return `Not linked to anyone yet: ${list}. Link them under Cardholder assignments before the next import.`;
+  return `No person is set for ${list}. Say who uses it before the next import.`;
 }
 
 export function commitImport(input: CommitInput): CommitResult {

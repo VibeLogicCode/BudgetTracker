@@ -5,10 +5,10 @@ import Link from 'next/link';
 import { FormError } from '@/components/FormError';
 import { SubmitButton } from '@/components/SubmitButton';
 import { AuthCard } from '@/components/auth/AuthCard';
-import { CloseIcon } from '@/components/icons';
 import { Field, inputClass, selectClass } from '@/components/ui/form';
 import { saveSetupAccountsAction, type SetupAccountsState } from './actions';
 import { buttonClass } from '@/components/ui/Button';
+import { PLACES } from '@/lib/places';
 
 interface Row {
   name: string;
@@ -27,20 +27,14 @@ export function AccountsStep({ admin }: { admin: { id: number; name: string } })
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
 
-  // Blank rows are dropped rather than rejected: the last row is usually a
-  // half-finished afterthought, and this step is optional anyway.
+  // A blank row is dropped, not refused: the last one is usually an afterthought.
   const filled = rows.filter((row) => row.name.trim().length > 0);
 
   return (
     <AuthCard
-      title="Add your bank accounts"
+      title="Add your accounts"
       width="lg"
-      description={
-        <>
-          Optional, and you can do it later under <strong className="font-semibold text-ink">Settings → Bank accounts</strong>.
-          Every CSV import lands in one of these, so it is the one thing worth doing now. One row per bank account.
-        </>
-      }
+      description="One line for each account or card you get a statement for. Next you add the statements."
       footer="Step 2 of 2"
     >
       <form action={action} className="flex flex-col gap-5">
@@ -52,13 +46,13 @@ export function AccountsStep({ admin }: { admin: { id: number; name: string } })
           {rows.map((row, index) => (
             <div
               key={index}
-              className="flex flex-wrap items-end gap-3 rounded-md border border-line bg-surface-2/50 p-3"
+              className="flex flex-wrap items-end gap-3 border-t border-line pt-3 first:border-t-0 first:pt-0"
             >
-              <Field label="Name" className="min-w-[10rem] flex-1">
+              <Field label="Name" className="min-w-40 flex-1">
                 <input
                   value={row.name}
                   onChange={(event) => update(index, { name: event.target.value })}
-                  placeholder="Joint Chequing"
+                  placeholder="Main chequing"
                   aria-label={`Account ${index + 1} name`}
                   className={inputClass}
                 />
@@ -75,14 +69,14 @@ export function AccountsStep({ admin }: { admin: { id: number; name: string } })
                   <option value="cash">Cash</option>
                 </select>
               </Field>
-              <Field label="Owner">
+              <Field label="Person">
                 <select
                   value={row.owner}
                   onChange={(event) => update(index, { owner: event.target.value })}
-                  aria-label={`Account ${index + 1} owner`}
+                  aria-label={`Account ${index + 1} person`}
                   className={selectClass}
                 >
-                  <option value="">Joint</option>
+                  <option value="">Shared</option>
                   <option value={admin.id}>{admin.name}</option>
                 </select>
               </Field>
@@ -90,10 +84,9 @@ export function AccountsStep({ admin }: { admin: { id: number; name: string } })
                 <button
                   type="button"
                   onClick={() => setRows((current) => current.filter((_, i) => i !== index))}
-                  className={buttonClass('ghost', 'md', 'p-2')}
-                  aria-label={`Remove account ${index + 1}`}
+                  className={buttonClass('text')}
                 >
-                  <CloseIcon className="h-4 w-4" />
+                  Remove<span className="sr-only"> account {index + 1}</span>
                 </button>
               ) : null}
             </div>
@@ -103,16 +96,16 @@ export function AccountsStep({ admin }: { admin: { id: number; name: string } })
         <button
           type="button"
           onClick={() => setRows((current) => [...current, { ...emptyRow }])}
-          className={buttonClass('secondary', 'sm', 'w-fit')}
+          className={buttonClass('secondary', 'sm', 'min-h-11 w-fit sm:min-h-0')}
         >
           Add another
         </button>
 
         <div className="flex flex-wrap items-center gap-4 border-t border-line pt-5">
           <SubmitButton size="lg">
-            {filled.length === 0 ? 'Continue' : `Create ${filled.length} account${filled.length === 1 ? '' : 's'}`}
+            {filled.length === 0 ? 'Continue' : `Add ${filled.length} ${filled.length === 1 ? 'account' : 'accounts'}`}
           </SubmitButton>
-          <Link href="/dashboard" className="text-sm text-muted underline underline-offset-2 hover:text-ink">
+          <Link href={PLACES.home.href} className={buttonClass('text')}>
             Skip for now
           </Link>
         </div>

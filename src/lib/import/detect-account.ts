@@ -115,6 +115,12 @@ function decide(input: {
     }
   }
 
+  // 4. The only account there is.
+  const [only] = input.accounts;
+  if (only !== undefined && input.accounts.length === 1) {
+    return { account: { id: only.id, name: only.name }, confidence: 'likely', reason: `${only.name} is the only account.`, scores };
+  }
+
   return {
     account: null,
     confidence: 'none',

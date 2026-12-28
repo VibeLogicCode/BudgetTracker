@@ -8,6 +8,8 @@ import { getProfile } from '@/lib/import/presets';
 import { commitStagedImport, rowDecisionsSchema } from '@/lib/import/flow';
 import { looksLikeOfx } from '@/lib/import/ofx';
 import { StagingError, readStagedFile } from '@/lib/import/staging';
+import { waitingFrom, type WaitingCounts } from '@/lib/import/waiting';
+import { discrepancyMessage } from '@/lib/discrepancy-message';
 import { ImportLimitError, MAX_FILE_BYTES } from '@/lib/import/parse';
 import { MAX_BATCH_FILES } from '../detect/route';
 
@@ -36,7 +38,7 @@ const entrySchema = z.object({
   mapping: importMappingSchema.optional(),
   // v1.61.0. Accepted in the same shape as the single-file route, but the batch screen posts
   // none: nobody looked at these rows, so each possible duplicate is held in Needs review rather
-  // than counted (owner decision 1).
+  // than counted.
   rowDecisions: rowDecisionsSchema.optional(),
 });
 
@@ -58,8 +60,19 @@ export interface BatchCommitResult {
   /** v1.59.0. Present when ok: CommitFlowResult's two attribution sentences, each null when silent. */
   attributionSummary?: string | null;
   unlinkedCardSummary?: string | null;
+  /** Present when ok: the balance on the statement and these rows disagree, said in a sentence. */
+  balanceNote?: string | null;
+  /** The rows are in, but nothing was filed, or loan payments were not matched. */
+  engineFailed?: boolean;
+  loanMatchFailed?: boolean;
   /** Present when it failed, in the household's words rather than the exception's. */
   error?: string;
+}
+
+export interface BatchCommitAnswer {
+  results: BatchCommitResult[];
+  /** Of everything these files added, what waits in Review, by why. */
+  waiting: WaitingCounts;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -106,11 +119,11 @@ export async function POST(request: Request): Promise<Response> {
         continue;
       }
       if (!isOfx) {
-        results.push({ ...base, ok: false, error: 'Choose an import profile for this file.' });
+        results.push({ ...base, ok: false, error: 'Choose a format for this file.' });
         continue;
       }
     } else if (!getProfile(entry.profileId) || entry.mapping === undefined) {
-      results.push({ ...base, ok: false, error: 'That import mapping no longer exists.' });
+      results.push({ ...base, ok: false, error: 'That format no longer exists.' });
       continue;
     }
     try {
@@ -135,6 +148,9 @@ export async function POST(request: Request): Promise<Response> {
         needsReview: result.needsReview,
         attributionSummary: result.attributionSummary,
         unlinkedCardSummary: result.unlinkedCardSummary,
+        balanceNote: result.discrepancy === null ? null : discrepancyMessage(result.discrepancy),
+        engineFailed: result.engineFailed,
+        loanMatchFailed: result.loanMatchFailed,
       });
     } catch (error) {
       if (error instanceof ImportLimitError || error instanceof StagingError) {
@@ -147,5 +163,7 @@ export async function POST(request: Request): Promise<Response> {
     }
   }
 
-  return Response.json({ results });
+  // Counted once every file is in: a store in two of them is one store in Review.
+  const importIds = results.flatMap((result) => (result.importId === undefined ? [] : [result.importId]));
+  return Response.json({ results, waiting: waitingFrom(importIds, user) } satisfies BatchCommitAnswer);
 }

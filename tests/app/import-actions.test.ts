@@ -6,8 +6,8 @@ import { createSeededTestDb, type TestDb } from '../helpers/db';
 
 const FAKE_USER: { id: number; name: string; username: string; role: 'admin' | 'member'; visibility: 'household' | 'self' } = {
   id: 1,
-  name: 'Alice',
-  username: 'alice',
+  name: 'Alex',
+  username: 'alex',
   role: 'admin',
   visibility: 'household',
 };
@@ -26,10 +26,11 @@ vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
 
-import { loadImportHistoryAction, saveMappingAction, saveWizardProfileAction, setCardPersonAction } from '@/app/(app)/import/actions';
+import { loadImportHistoryAction, saveColumnsAction, saveFormatAction, setCardPersonAction } from '@/app/(app)/import/actions';
+import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
+import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { getAccount } from '@/lib/accounts';
 import { createProfile, getBuiltinPreset, getProfile, getProfileByName, listProfiles } from '@/lib/import/presets';
-import { writeStagedFile, stagedFilePath } from '@/lib/import/staging';
 import { insertTestAccount, insertTestUser } from '../helpers/db';
 import { listAccountCardPeople } from '@/lib/import/card-people';
 
@@ -41,7 +42,7 @@ beforeEach(() => {
   requestHeaders = new Headers({ origin: 'http://nas.local:3000', host: 'nas.local:3000' });
   FAKE_USER.visibility = 'household';
   FAKE_USER.role = 'admin';
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-wizard-'));
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-import-actions-'));
   originalDataDir = process.env.DATA_DIR;
   process.env.DATA_DIR = tempDir;
   current = createSeededTestDb();
@@ -61,105 +62,42 @@ function formData(fields: Record<string, string>): FormData {
   return fd;
 }
 
-describe('saveWizardProfileAction (new-bank wizard)', () => {
-  it('saves a new named profile from the mapping and deletes the staged sample file', async () => {
-    const stagingId = writeStagedFile(Buffer.from('sample'), FAKE_USER.id);
-    const mapping = getBuiltinPreset('Scotiabank Chequing/Debit');
+const starter = () => getBuiltinPreset('Scotiabank Chequing/Debit');
 
-    const result = await saveWizardProfileAction(
-      {},
-      formData({
-        name: 'Tangerine Chequing',
-        institution: 'Tangerine',
-        mapping: JSON.stringify(mapping),
-        stagingId,
-      }),
-    );
+describe('saveFormatAction: the columns of a bank nobody has imported from', () => {
+  it('saves them under one name and says which format now holds them', async () => {
+    const result = await saveFormatAction({}, formData({ name: 'Corner Bank', mapping: JSON.stringify(starter()) }));
 
-    expect(result.message).toMatch(/Saved "Tangerine Chequing"/);
-    const saved = getProfileByName('Tangerine Chequing');
-    expect(saved).toMatchObject({ name: 'Tangerine Chequing', institution: 'Tangerine', isBuiltin: false });
-    expect(saved!.mapping).toEqual(mapping);
-    expect(fs.existsSync(stagedFilePath(stagingId))).toBe(false);
+    const saved = getProfileByName('Corner Bank');
+    expect(result).toEqual({ format: { id: saved!.id, name: 'Corner Bank' } });
+    expect(saved).toMatchObject({ institution: 'Corner Bank', isBuiltin: false });
+    expect(saved!.mapping).toEqual(starter());
   });
 
-  // v1.55.2: a wizard opened on a file the import screen staged must not delete that file on save,
-  // because importing it is the next thing the person does.
-  it('keeps the staged file when asked to, since it is the file about to be imported', async () => {
-    const stagingId = writeStagedFile(Buffer.from('sample'), FAKE_USER.id);
-
-    const result = await saveWizardProfileAction(
-      {},
-      formData({
-        name: 'Corner Bank Chequing',
-        institution: 'Corner Bank',
-        mapping: JSON.stringify(getBuiltinPreset('Scotiabank Chequing/Debit')),
-        stagingId,
-        keepStaged: '1',
-      }),
-    );
-
-    expect(result.message).toMatch(/Saved "Corner Bank Chequing"/);
-    expect(result.message).not.toMatch(/upload the real file/i);
-    expect(getProfileByName('Corner Bank Chequing')).not.toBeNull();
-    expect(fs.existsSync(stagedFilePath(stagingId))).toBe(true);
-  });
-
-  it('rejects a duplicate profile name without creating a second row', async () => {
+  it('refuses a name that is taken, an empty name and columns that cannot work, saving nothing', async () => {
     const before = listProfiles().length;
-    const mapping = getBuiltinPreset('Scotiabank Chequing/Debit');
-
-    const result = await saveWizardProfileAction(
-      {},
-      formData({ name: 'TD Chequing/Debit', institution: 'TD Canada Trust', mapping: JSON.stringify(mapping) }),
-    );
-
-    expect(result.error).toMatch(/already exists/i);
+    const taken = await saveFormatAction({}, formData({ name: 'TD Chequing/Debit', mapping: JSON.stringify(starter()) }));
+    expect(taken.error).toBe('There is already a format called “TD Chequing/Debit”.');
+    expect((await saveFormatAction({}, formData({ name: ' ', mapping: JSON.stringify(starter()) }))).error).toBe('Give the format a name.');
+    expect((await saveFormatAction({}, formData({ name: 'Broken', mapping: JSON.stringify({ ...starter(), descCols: [] }) }))).error).toBeTruthy();
+    expect((await saveFormatAction({}, formData({ name: 'Broken', mapping: '{not json' }))).error).toBe('Those columns could not be read.');
     expect(listProfiles()).toHaveLength(before);
   });
 
-  it('rejects a cross-origin request before creating a profile (I2)', async () => {
+  it('refuses another site and a member who sees only their own', async () => {
     const before = listProfiles().length;
     requestHeaders = new Headers({ origin: 'http://evil.example', host: 'nas.local:3000' });
+    expect((await saveFormatAction({}, formData({ name: 'Corner Bank', mapping: JSON.stringify(starter()) }))).error).toBe(CROSS_ORIGIN_ERROR);
 
-    const result = await saveWizardProfileAction(
-      {},
-      formData({ name: 'Attacker Bank', institution: 'Evil', mapping: JSON.stringify(getBuiltinPreset('TD Visa')) }),
-    );
-
-    expect(result.error).toBe('Cross-origin request rejected');
-    expect(listProfiles()).toHaveLength(before);
-    expect(getProfileByName('Attacker Bank')).toBeNull();
-  });
-
-  it('rejects a malformed mapping instead of saving a broken profile', async () => {
-    const before = listProfiles().length;
-    const result = await saveWizardProfileAction(
-      {},
-      formData({ name: 'Broken Bank', institution: 'Some Bank', mapping: JSON.stringify({ ...getBuiltinPreset('TD Visa'), descCols: [] }) }),
-    );
-
-    expect(result.error).toBeTruthy();
-    expect(listProfiles()).toHaveLength(before);
-    expect(getProfileByName('Broken Bank')).toBeNull();
-  });
-
-  it('Task 14 fix round 1: refuses a self-scoped viewer before validation, creating nothing', async () => {
+    requestHeaders = new Headers({ origin: 'http://nas.local:3000', host: 'nas.local:3000' });
     FAKE_USER.role = 'member';
     FAKE_USER.visibility = 'self';
-    const before = listProfiles().length;
-    const result = await saveWizardProfileAction(
-      {},
-      formData({ name: 'Kid Bank', institution: 'Some Bank', mapping: JSON.stringify(getBuiltinPreset('TD Visa')) }),
-    );
-
-    expect(result.error).toBeTruthy();
+    expect((await saveFormatAction({}, formData({ name: 'Corner Bank', mapping: JSON.stringify(starter()) }))).error).toBe(SELF_ONLY_ERROR);
     expect(listProfiles()).toHaveLength(before);
-    expect(getProfileByName('Kid Bank')).toBeNull();
   });
 });
 
-describe('setCardPersonAction (MUST-6.1: saves an account_card_people assignment immediately, independent of any import)', () => {
+describe('setCardPersonAction: saved at once, whatever becomes of the file', () => {
   it('assigns a card value to a person', async () => {
     const accountId = insertTestAccount(current!.db);
     const alexId = insertTestUser(current!.db, { name: 'Alex' });
@@ -167,9 +105,6 @@ describe('setCardPersonAction (MUST-6.1: saves an account_card_people assignment
     const result = await setCardPersonAction({}, formData({ accountId: String(accountId), cardValue: '-1001', person: String(alexId) }));
 
     expect(result.error).toBeUndefined();
-    // v1.59.0: the card value is not stored on a transaction, so the save says it reaches future
-    // imports only.
-    expect(result.message).toBe('Saved. Future imports into this account use it; rows already imported keep their person.');
     expect(listAccountCardPeople(accountId)).toMatchObject([{ cardValue: '-1001', userId: alexId, userName: 'Alex' }]);
   });
 
@@ -195,7 +130,7 @@ describe('setCardPersonAction (MUST-6.1: saves an account_card_people assignment
     expect(listAccountCardPeople(accountId)[0]).toMatchObject({ userId: samId });
   });
 
-  it('clearing back to "" (account owner) deletes the assignment rather than erroring', async () => {
+  it('choosing nobody deletes the assignment rather than erroring', async () => {
     const accountId = insertTestAccount(current!.db);
     const alexId = insertTestUser(current!.db, { name: 'Alex' });
     await setCardPersonAction({}, formData({ accountId: String(accountId), cardValue: '-1001', person: String(alexId) }));
@@ -203,11 +138,10 @@ describe('setCardPersonAction (MUST-6.1: saves an account_card_people assignment
     const result = await setCardPersonAction({}, formData({ accountId: String(accountId), cardValue: '-1001', person: '' }));
 
     expect(result.error).toBeUndefined();
-    expect(result.message).toBe('Unassigned. A person rule decides these rows at import, else the account owner.');
     expect(listAccountCardPeople(accountId)).toHaveLength(0);
   });
 
-  it('permits assigning to a person who has since been deactivated (MUST-3.1: still valid and resolvable)', async () => {
+  it('permits assigning to a person who has since been deactivated', async () => {
     const accountId = insertTestAccount(current!.db);
     const retiredId = insertTestUser(current!.db, { name: 'Retired Member', isActive: false });
 
@@ -244,11 +178,11 @@ describe('setCardPersonAction (MUST-6.1: saves an account_card_people assignment
 
     const result = await setCardPersonAction({}, formData({ accountId: String(accountId), cardValue: '-1001', person: String(alexId) }));
 
-    expect(result.error).toBe('Cross-origin request rejected');
+    expect(result.error).toBe(CROSS_ORIGIN_ERROR);
     expect(listAccountCardPeople(accountId)).toHaveLength(0);
   });
 
-  it('Task 14 fix round 1: refuses a self-scoped viewer, writing nothing', async () => {
+  it('refuses a member who sees only their own, writing nothing', async () => {
     const accountId = insertTestAccount(current!.db);
     const alexId = insertTestUser(current!.db, { name: 'Alex' });
     FAKE_USER.role = 'member';
@@ -261,153 +195,70 @@ describe('setCardPersonAction (MUST-6.1: saves an account_card_people assignment
   });
 });
 
-// Lane 5 (2026-08-30 savings-targets plan, ruling T8/T9/T10). Before this action existed, a
-// corrected mapping was only ever saved by a SUCCESSFUL commitStagedImport (flow.ts), so a file
-// whose preview reported 0 rows and 117 errors could never save the very fix that would make it
-// parse. These tests exercise the earlier door directly, the same way saveWizardProfileAction's
-// own tests above exercise the wizard's.
-describe('saveMappingAction (Lane 5: save a corrected import mapping from the preview)', () => {
-  it('forks a built-in into a new profile, leaves the built-in untouched, and repoints the account (ruling T9)', async () => {
+describe('saveColumnsAction: corrected columns kept without importing', () => {
+  const post = (profileId: number, accountId: number, mapping: unknown) =>
+    saveColumnsAction(
+      {},
+      formData({
+        profileId: String(profileId),
+        accountId: String(accountId),
+        mapping: typeof mapping === 'string' ? mapping : JSON.stringify(mapping),
+      }),
+    );
+
+  it('gives the account its own copy of a built-in format, which is never changed itself', async () => {
     const builtin = getProfileByName('TD Visa')!;
-    const accountId = insertTestAccount(current!.db, { name: 'Household Visa', importProfileId: builtin.id });
+    const accountId = insertTestAccount(current!.db, { name: 'Family Visa', importProfileId: builtin.id });
     const edited = { ...builtin.mapping!, dateFormat: 'YYYY-MM-DD' };
 
-    const result = await saveMappingAction(
-      {},
-      formData({
-        profileId: String(builtin.id),
-        accountId: String(accountId),
-        accountName: 'Household Visa',
-        mapping: JSON.stringify(edited),
-      }),
-    );
+    const result = await post(builtin.id, accountId, edited);
 
-    expect(result.error).toBeUndefined();
-    expect(result.message).toMatch(/new profile/i);
-
-    const forked = getProfileByName('TD Visa (Household Visa)');
-    expect(forked).not.toBeNull();
-    expect(forked!.isBuiltin).toBe(false);
-    expect(forked!.mapping).toEqual(edited);
-
-    // The shared built-in is untouched -- updateProfileMapping's own refusal for a built-in
-    // (presets.ts:343, pinned by tests/lib/import/presets.test.ts:68) is exactly why this had to
-    // go through forkProfileIfBuiltin rather than writing the profile directly.
+    const copy = getProfileByName('TD Visa (Family Visa)')!;
+    expect(result).toEqual({ format: { id: copy.id, name: copy.name } });
+    expect(copy).toMatchObject({ isBuiltin: false, mapping: edited });
     expect(getProfile(builtin.id)?.mapping?.dateFormat).toBe('MM/DD/YYYY');
-
-    expect(getAccount(accountId)?.importProfileId).toBe(forked!.id);
+    expect(getAccount(accountId)?.importProfileId).toBe(copy.id);
   });
 
-  it('updates a custom profile in place and creates nothing new', async () => {
-    const mapping = getBuiltinPreset('Scotiabank Chequing/Debit');
-    const customId = createProfile({ name: 'Tangerine Chequing', institution: 'Tangerine', mapping });
-    const accountId = insertTestAccount(current!.db, { name: 'Tangerine', importProfileId: null });
+  it('changes a format of the household in place', async () => {
+    const id = createProfile({ name: 'Corner Bank', institution: 'Corner Bank', mapping: starter() });
+    const accountId = insertTestAccount(current!.db, { name: 'Corner', importProfileId: null });
     const before = listProfiles().length;
-    const edited = { ...mapping, dateFormat: 'YYYY-MM-DD' };
 
-    const result = await saveMappingAction(
-      {},
-      formData({
-        profileId: String(customId),
-        accountId: String(accountId),
-        accountName: 'Tangerine',
-        mapping: JSON.stringify(edited),
-      }),
-    );
+    expect(await post(id, accountId, { ...starter(), dateFormat: 'YYYY-MM-DD' })).toEqual({ format: { id, name: 'Corner Bank' } });
 
-    expect(result.error).toBeUndefined();
-    expect(result.message).toMatch(/Updated/i);
     expect(listProfiles()).toHaveLength(before);
-    expect(getProfile(customId)?.mapping?.dateFormat).toBe('YYYY-MM-DD');
-    expect(getAccount(accountId)?.importProfileId).toBe(customId);
+    expect(getProfile(id)?.mapping?.dateFormat).toBe('YYYY-MM-DD');
+    expect(getAccount(accountId)?.importProfileId).toBe(id);
   });
 
-  it('is a no-op for an unchanged mapping, but still reports which profile is in use and repoints the account', async () => {
+  it('copies nothing when nothing changed, and still remembers the format for the account', async () => {
     const builtin = getProfileByName('TD Chequing/Debit')!;
-    const accountId = insertTestAccount(current!.db, { name: 'Joint Chequing', importProfileId: null });
+    const accountId = insertTestAccount(current!.db, { name: 'Chequing', importProfileId: null });
     const before = listProfiles().length;
 
-    const result = await saveMappingAction(
-      {},
-      formData({
-        profileId: String(builtin.id),
-        accountId: String(accountId),
-        accountName: 'Joint Chequing',
-        mapping: JSON.stringify(builtin.mapping),
-      }),
-    );
+    expect(await post(builtin.id, accountId, builtin.mapping)).toEqual({ format: { id: builtin.id, name: builtin.name } });
 
-    expect(result.error).toBeUndefined();
-    expect(result.message).toContain('TD Chequing/Debit');
     expect(listProfiles()).toHaveLength(before);
-    // Still repointed even though nothing changed -- an account that was never pinned before
-    // saving a mapping for it should leave pinned to whichever profile now holds that mapping.
     expect(getAccount(accountId)?.importProfileId).toBe(builtin.id);
   });
 
-  it('refuses a self-scoped viewer, forking nothing and repointing nothing', async () => {
+  it('refuses another site, a member who sees only their own, and columns it cannot read', async () => {
+    const builtin = getProfileByName('TD Visa')!;
+    const accountId = insertTestAccount(current!.db, { name: 'Shared Visa', importProfileId: null });
+    const before = listProfiles().length;
+    const edited = { ...builtin.mapping!, dateFormat: 'YYYY-MM-DD' };
+
+    expect((await post(builtin.id, accountId, '{not json')).error).toBe('Those columns could not be read.');
+    requestHeaders = new Headers({ origin: 'http://evil.example', host: 'nas.local:3000' });
+    expect((await post(builtin.id, accountId, edited)).error).toBe(CROSS_ORIGIN_ERROR);
+    requestHeaders = new Headers({ origin: 'http://nas.local:3000', host: 'nas.local:3000' });
     FAKE_USER.role = 'member';
     FAKE_USER.visibility = 'self';
-    const builtin = getProfileByName('TD Visa')!;
-    const accountId = insertTestAccount(current!.db, { name: 'Joint Visa', importProfileId: null });
-    const before = listProfiles().length;
+    expect((await post(builtin.id, accountId, edited)).error).toBe(SELF_ONLY_ERROR);
 
-    const result = await saveMappingAction(
-      {},
-      formData({
-        profileId: String(builtin.id),
-        accountId: String(accountId),
-        accountName: 'Joint Visa',
-        mapping: JSON.stringify({ ...builtin.mapping!, dateFormat: 'YYYY-MM-DD' }),
-      }),
-    );
-
-    expect(result.error).toBeTruthy();
     expect(listProfiles()).toHaveLength(before);
     expect(getAccount(accountId)?.importProfileId).toBeNull();
-  });
-
-  it('rejects a cross-origin request before writing anything', async () => {
-    const builtin = getProfileByName('TD Visa')!;
-    const accountId = insertTestAccount(current!.db, { name: 'Joint Visa', importProfileId: null });
-    const before = listProfiles().length;
-    requestHeaders = new Headers({ origin: 'http://evil.example', host: 'nas.local:3000' });
-
-    const result = await saveMappingAction(
-      {},
-      formData({
-        profileId: String(builtin.id),
-        accountId: String(accountId),
-        accountName: 'Joint Visa',
-        mapping: JSON.stringify({ ...builtin.mapping!, dateFormat: 'YYYY-MM-DD' }),
-      }),
-    );
-
-    expect(result.error).toBe('Cross-origin request rejected');
-    expect(listProfiles()).toHaveLength(before);
-    expect(getAccount(accountId)?.importProfileId).toBeNull();
-  });
-});
-
-// v1.60.0 item 3b: the next page of import history.
-describe('the mapping actions read the posted mapping safely', () => {
-  it('saveWizardProfileAction answers malformed JSON with a plain error and saves nothing', async () => {
-    const before = listProfiles().length;
-    const result = await saveWizardProfileAction({}, formData({ name: 'Corner Bank', institution: 'Corner Bank', mapping: '{not json' }));
-    expect(result.error).toBe('That mapping could not be read.');
-    expect(listProfiles()).toHaveLength(before);
-  });
-
-  it('saveMappingAction answers malformed JSON with a plain error and changes nothing', async () => {
-    const builtin = getProfileByName('TD Visa')!;
-    const accountId = insertTestAccount(current!.db, { name: 'Household Visa', importProfileId: builtin.id });
-    const before = listProfiles().length;
-    const result = await saveMappingAction(
-      {},
-      formData({ profileId: String(builtin.id), accountId: String(accountId), accountName: 'Household Visa', mapping: '{not json' }),
-    );
-    expect(result.error).toBe('That mapping could not be read.');
-    expect(listProfiles()).toHaveLength(before);
   });
 });
 

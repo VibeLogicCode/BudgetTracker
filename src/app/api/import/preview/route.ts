@@ -132,7 +132,7 @@ export async function POST(request: Request): Promise<Response> {
     // No profile is acceptable only for a file that reads as OFX/QFX; a CSV without one is refused.
     try {
       if (!looksLikeOfx(parsed.data.filename, readStagedFile(parsed.data.stagingId, user.id))) {
-        return Response.json({ error: 'Choose an import profile for this file.' }, { status: 400 });
+        return Response.json({ error: 'Choose a format for this file.' }, { status: 400 });
       }
     } catch (error) {
       if (error instanceof StagingError) return Response.json({ error: error.message, code: error.code }, { status: stagingErrorStatus(error) });
@@ -141,7 +141,7 @@ export async function POST(request: Request): Promise<Response> {
     mapping = OFX_PLACEHOLDER_MAPPING;
   } else {
     const profile = getProfile(parsed.data.profileId);
-    if (!profile) return Response.json({ error: 'Unknown import profile' }, { status: 404 });
+    if (!profile) return Response.json({ error: 'That format no longer exists.' }, { status: 404 });
     profileId = parsed.data.profileId;
     mapping = parsed.data.mapping ?? profile.mapping;
   }
@@ -150,7 +150,7 @@ export async function POST(request: Request): Promise<Response> {
     // ProfileRecord.mappingError) — the import page never offers a profile like that, so this
     // is a stale/direct-API-call edge case, not the normal flow. Fail the request cleanly
     // instead of handing buildPreview a null mapping.
-    return Response.json({ error: "This profile's mapping could not be read. Choose a different profile." }, { status: 400 });
+    return Response.json({ error: 'That format could not be read. Choose another.' }, { status: 400 });
   }
 
   try {
