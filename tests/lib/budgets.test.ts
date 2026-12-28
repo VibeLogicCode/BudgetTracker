@@ -5,8 +5,10 @@ import { budgetFigureSeries, budgetLines, budgetProgress, budgetTotals, category
 import { archiveCategory } from '@/lib/categories';
 import { nowIso } from '@/lib/clock';
 import { assignTransactionToLoan } from '@/lib/loans';
-import type { Viewer } from '@/lib/auth/viewer';
-import { filterFromQuery } from '@/app/(app)/transactions/filter-params';
+import { ownerScope, type Viewer } from '@/lib/auth/viewer';
+import { queryOf } from '@/app/(app)/transactions/address';
+import { readFilter } from '@/app/(app)/transactions/filter-params';
+import { resolveRange } from '@/lib/date-range';
 import { monthEnd, monthStart } from '@/lib/dates';
 import { transactionsHref } from '@/lib/transaction-links';
 import { listTransactions } from '@/lib/transactions';
@@ -366,7 +368,9 @@ describe('the Not categorized yet card and its Categorize link list the same row
   const MONTH = '2026-03';
   function destination(person: number | null, viewer: Viewer) {
     const href = transactionsHref({ range: { from: monthStart(MONTH), to: monthEnd(MONTH) }, person }, { kind: 'uncategorized-spending' });
-    const filter = filterFromQuery(href.slice(href.indexOf('?') + 1), viewer);
+    const query = queryOf(Object.fromEntries(new URLSearchParams(href.slice(href.indexOf('?') + 1))));
+    const range = resolveRange({ preset: query.range, from: query.from, to: query.to, today: monthEnd(MONTH), fallback: null });
+    const filter = readFilter(query, range, ownerScope(viewer));
     return listTransactions({ ...filter, pageSize: 200 }, viewer);
   }
 

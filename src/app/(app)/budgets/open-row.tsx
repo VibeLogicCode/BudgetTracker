@@ -1,30 +1,13 @@
 'use client';
 
-import Link from 'next/link';
-import { buttonClass } from '@/components/ui/Button';
-import { DetailPanel } from '@/components/ui/DetailPanel';
-import { transactionsHref } from '@/lib/transaction-links';
+import { useSay } from '../bills/said';
+import { TransactionPanel } from '../transactions/transaction-panel';
 import type { OpenPurchase } from './purchases';
 
-/** One purchase, beside the budget it counts against. */
+/** One purchase and everything that can be changed about it, beside the budget it counts against. */
 export function OpenRow({ row, onClose, onChanged }: { row: OpenPurchase; onClose: () => void; onChanged: () => void }) {
+  const say = useSay();
   return (
-    <DetailPanel
-      key={row.id}
-      open
-      title={row.merchant}
-      onClose={() => {
-        // It may have been changed in another tab.
-        onChanged();
-        onClose();
-      }}
-    >
-      <Link
-        href={transactionsHref({ range: null, person: null }, { kind: 'transaction', transactionId: row.id, via: 'budgets' })}
-        className={buttonClass('secondary', 'md', 'self-start')}
-      >
-        Open in Transactions
-      </Link>
-    </DetailPanel>
+    <TransactionPanel rowId={row.id} title={row.merchant} onClose={onClose} onChanged={onChanged} onDeleted={(name) => say(`${name} deleted.`)} />
   );
 }

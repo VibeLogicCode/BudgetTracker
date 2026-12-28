@@ -227,8 +227,26 @@ describe('the purchases of a row', () => {
 
     fireEvent.click(within(list).getByRole('button', { name: /CORNER SHOP/ }));
     const panel = await screen.findByRole('dialog', { name: 'CORNER SHOP' });
+    expect(await within(panel).findByText('−$12.50')).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('drops one that was deleted in the panel, and says so', async () => {
+    h.spend('Groceries', 40_00, { merchant: 'MAPLE GROCER' });
+    h.spend('Groceries', 12_50, { merchant: 'CORNER SHOP' });
+    await h.open();
+    unfold('Food');
+    fireEvent.click(screen.getByRole('button', { name: 'Groceries' }));
+    const list = await purchases('Groceries');
+    fireEvent.click(within(list).getByRole('button', { name: /CORNER SHOP/ }));
+    const panel = await screen.findByRole('dialog', { name: 'CORNER SHOP' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'More for CORNER SHOP' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete…' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this transaction?' })).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(within(list).queryByText('CORNER SHOP')).toBeNull());
+    expect(textOf(list)).toContain('MAPLE GROCER');
+    expect(textOf(screen.getAllByRole('status').at(-1))).toBe('CORNER SHOP deleted.');
   });
 
   it('"Everything else" with a budget lists every category it answers for', async () => {
