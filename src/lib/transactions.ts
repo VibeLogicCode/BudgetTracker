@@ -872,7 +872,7 @@ export function merchantsOfTransactions(ids: number[]): string[] {
  * Review's "File as" does, in a change of its own that can be undone. A store that has a memory
  * keeps it, whoever typed and whoever decided: a rule on or off, a broad one, or asking.
  */
-function teachNewStore(input: { rowId: number; categoryId: number; userId: number; actorRole: 'admin' | 'member' }): void {
+function teachNewStore(input: { rowId: number; categoryId: number; userId: number }): void {
   const row = getDb()
     .select({ merchant: transactions.normalizedMerchant, isTransfer: transactions.isTransfer })
     .from(transactions)
@@ -885,7 +885,7 @@ function teachNewStore(input: { rowId: number; categoryId: number; userId: numbe
   if (memory?.nextTime.mode !== 'unset' || rulesOfStore(memory.key, ctx).length > 0) return;
   // Its refusals (a self-only member, an archived category) mean the store learns nothing.
   setNextTime({
-    viewer: { ...viewer, role: input.actorRole },
+    viewer,
     normalizedMerchant: row.merchant,
     nextTime: { mode: 'file', categoryId: input.categoryId },
     at: new Date(),
@@ -968,7 +968,7 @@ export function createManualTransaction(input: {
       });
       // Unreachable for a row this function just inserted, which has no splits and writes no rule.
       if (!result.ok) throw new Error('Could not set the category.');
-      teachNewStore({ rowId: row.id, categoryId: parsed.categoryId, userId: input.userId, actorRole: input.actorRole });
+      teachNewStore({ rowId: row.id, categoryId: parsed.categoryId, userId: input.userId });
     }
     // MUST-13.7: a hand-typed loan payment is a loan payment. Runs after confirmCategory so
     // the row is in its final state, and is cheap when no loan rules exist.
