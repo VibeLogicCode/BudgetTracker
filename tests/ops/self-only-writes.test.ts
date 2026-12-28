@@ -118,6 +118,7 @@ function formFor(name: string, s: Seeded, viewer: Viewer): FormData {
     description: 'SNACK SHACK',
     name: 'Something new',
     month: '2026-03',
+    paidOn: '2026-03-09',
   };
   const over: Record<string, Record<string, string>> = {
     dismissInsightAction: { key: `unusual:${s.own}` },
@@ -191,7 +192,7 @@ const PROVEN = [
   'saveSplitsAction',
   'deleteTransactionAction',
   'createRulesFromRowAction',
-  'recordBillPaymentAction',
+  'markBillPaidAction',
   'setBillCategoryAction',
   'dismissInsightAction',
   'createGoalAction',

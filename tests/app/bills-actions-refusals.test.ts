@@ -7,7 +7,7 @@ import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } fr
 import { createCategory } from '@/lib/categories';
 import { setLastAccountId } from '@/lib/auth/users';
 import { createWarrantyItem } from '@/lib/warranty/items';
-import { addInstallment, listInstallments } from '@/lib/warranty/installments';
+import { addInstallment, BILL_ARCHIVED_CATEGORY_NOTE, listInstallments } from '@/lib/warranty/installments';
 import { createItemType } from '@/lib/warranty/types';
 
 /**
@@ -46,7 +46,7 @@ vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
 
-import { recordBillPaymentAction } from '@/app/(app)/bills/actions';
+import { markBillPaidAction } from '@/app/(app)/bills/pay-actions';
 
 let current: TestDb | null = null;
 let dataDir: string;
@@ -108,22 +108,23 @@ afterEach(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-describe('recordBillPaymentAction forwards the library\'s refusals (item BN)', () => {
-  it('turns linked_elsewhere into a sentence about the loan rule', async () => {
+const pay = () => markBillPaidAction({}, formData({ installmentId: String(installmentId), paidOn: '2026-07-01', addTransaction: 'on', accountId: String(accountId) }));
+
+describe('markBillPaidAction forwards the library\'s refusals (item BN)', () => {
+  it('turns linked_elsewhere into a sentence about the loan', async () => {
     recordInstallmentPayment.mockReturnValue({ ok: false, reason: 'linked_elsewhere' });
-    const result = await recordBillPaymentAction({}, formData({ installmentId: String(installmentId) }));
-    expect(result.error).toBe('That payment matched an existing loan rule instead of this bill, so nothing was recorded.');
+    expect((await pay()).error).toBe('A loan takes payments that look like this one, so nothing was added. Mark it paid without a transaction.');
     expect(unpaidCount(itemId)).toBe(1);
   });
 
   it('passes a rule_owned refusal through in the library\'s own words', async () => {
-    recordInstallmentPayment.mockReturnValue({
-      ok: false,
-      reason: 'rule_owned',
-      error: 'Alice set up this rule. Ask an admin to change it under Settings → Categories & rules.',
-    });
-    const result = await recordBillPaymentAction({}, formData({ installmentId: String(installmentId) }));
-    expect(result.error).toBe('Alice set up this rule. Ask an admin to change it under Settings → Categories & rules.');
+    recordInstallmentPayment.mockReturnValue({ ok: false, reason: 'rule_owned', error: 'Alex set up this rule. Ask an admin to change it.' });
+    expect((await pay()).error).toBe('Alex set up this rule. Ask an admin to change it.');
     expect(unpaidCount(itemId)).toBe(1);
+  });
+
+  it('says so when the linked category is archived', async () => {
+    recordInstallmentPayment.mockReturnValue({ ok: true, transactionId: 1, categoryLeftForReview: true });
+    expect((await pay()).message).toContain(BILL_ARCHIVED_CATEGORY_NOTE);
   });
 });
