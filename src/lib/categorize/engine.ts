@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, ne, not, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { cache } from 'react';
 import { getDb } from '@/db/client';
 import { loanPayments, transactions, transactionSplits } from '@/db/schema';
@@ -16,7 +16,6 @@ import {
   deleteExactRule,
   deleteRule,
   exactRuleOwner,
-  alwaysAskRuleFor,
   isMerchantMarkKind,
   listRules,
   matchRule,
@@ -30,6 +29,7 @@ import {
   type MerchantRuleRecord,
   type RuleKind,
 } from './rules';
+import { askRuleFor, isStoreRule, purchaseAsks, storeIsSettled, storeKey, storeRuleFor, writeStoreRule } from './stores';
 
 /**
  * Card-payment patterns ONLY (spec section 4).
@@ -151,18 +151,26 @@ export function detectTransfer(normalizedMerchant: string, ctx: CategorizeContex
   return matchRule(normalizedMerchant, 'transfer', ctx.rules) !== null;
 }
 
+/**
+ * Who files a purchase, in this order: a transfer rule or card-payment text; the household's own
+ * rule for the store; an Always ask rule that covers more than one text; the list of stores that
+ * sell a bit of everything; the broader category rules, a preset pack's included; the guess.
+ *
+ * The store's own rule comes before a broad Always ask because it is the more exact answer, and it
+ * is what "Next time" writes: a store set to file under a category has to file there.
+ */
 export function categorizeTransaction(txn: EngineTxn, ctx: CategorizeContext): CategorizeOutcome {
   if (detectTransfer(txn.normalizedMerchant, ctx)) {
     return { categoryId: null, source: 'none', confidence: null, isTransfer: true, matchedRuleId: null };
   }
 
-  // Spec 2026-10-21 §2.1: a merchant set to Always ask is filed by a person and nobody else --
-  // after transfer detection, before the category rule and the guess.
-  if (matchRule(txn.normalizedMerchant, 'always_ask', ctx.rules) !== null) {
+  if (purchaseAsks(txn.normalizedMerchant, txn.amountCents, ctx)) {
     return { categoryId: null, source: 'none', confidence: null, isTransfer: false, matchedRuleId: null };
   }
 
-  const rule = matchRule(txn.normalizedMerchant, 'category', ctx.rules, txn.amountCents);
+  const rule =
+    storeRuleFor(txn.normalizedMerchant, txn.amountCents, ctx) ??
+    matchRule(txn.normalizedMerchant, 'category', ctx.rules, txn.amountCents);
   // v1.31.0 R-02: matchRule can no longer HAND BACK a category rule with no category -- it skips
   // one at the choke point (ruleOutcomeMissing, rules.ts), so a shorter rule that can actually
   // file the merchant gets its turn instead of being shadowed by a winner that then declines to
@@ -325,6 +333,19 @@ function selectRowsByIds(ids: number[]) {
   return rows;
 }
 
+/**
+ * The stores the household already has a filed purchase from. A purchase still waiting in Review
+ * does not count (nobody has looked at it), nor does a transfer (nobody gave it a category).
+ */
+function storesAlreadyFiled(ctx: CategorizeContext): Set<string> {
+  const rows = getDb()
+    .selectDistinct({ normalizedMerchant: transactions.normalizedMerchant })
+    .from(transactions)
+    .where(and(eq(transactions.isTransfer, false), not(REVIEW_WHERE as SQL)))
+    .all();
+  return new Set(rows.map((row) => storeKey(row.normalizedMerchant, ctx)));
+}
+
 export function runEngine(txnIds: number[]): EngineResult {
   if (txnIds.length === 0) return { processed: 0, categorized: 0, transfers: 0, skipped: 0, changed: 0 };
 
@@ -355,11 +376,32 @@ export function runEngine(txnIds: number[]): EngineResult {
     let changed = 0;
     const ruleHits = new Map<number, number>();
 
-    for (const row of eligible) {
+    // A store nobody has seen is shown once, even when a broad or pack rule knew its category.
+    // Asked before anything is written, so purchases arriving together count as one first sight.
+    const rulesById = new Map(ctx.rules.map((rule) => [rule.id, rule]));
+    const newStores = new Map<string, boolean>();
+    let filedBefore: Set<string> | null = null;
+    const isNewStore = (row: { normalizedMerchant: string }, outcome: CategorizeOutcome): boolean => {
+      const rule = outcome.matchedRuleId === null ? undefined : rulesById.get(outcome.matchedRuleId);
+      if (rule === undefined || isStoreRule(rule)) return false;
+      const key = storeKey(row.normalizedMerchant, ctx);
+      let isNew = newStores.get(key);
+      if (isNew === undefined) {
+        filedBefore ??= storesAlreadyFiled(ctx);
+        isNew = key !== '' && !storeIsSettled(key, ctx) && !filedBefore.has(key);
+        newStores.set(key, isNew);
+      }
+      return isNew;
+    };
+    const outcomes = eligible.map((row) => {
       const outcome = categorizeTransaction(
         { id: row.id, normalizedMerchant: row.normalizedMerchant, amountCents: row.amountCents },
         ctx,
       );
+      return { row, outcome, newStore: !transferFlagAfterRun(row, outcome) && isNewStore(row, outcome) };
+    });
+
+    for (const { row, outcome, newStore } of outcomes) {
       if (outcome.isTransfer) transfers += 1;
       if (outcome.categoryId !== null) categorized += 1;
       if (outcome.matchedRuleId !== null) {
@@ -375,6 +417,7 @@ export function runEngine(txnIds: number[]): EngineResult {
           categorizationSource: outcome.source,
           confidence: outcome.confidence,
           isTransfer: transferFlagAfterRun(row, outcome),
+          newStore,
           updatedAt: nowIso(at),
         })
         .where(eq(transactions.id, row.id))
@@ -930,7 +973,7 @@ export function ruleImpactCounts(ctx: CategorizeContext = buildContext()): Map<n
     // Not attributed to one winner: two Always ask rules never disagree, so overlap is counted for
     // each, exactly as the dialog counts it (alwaysAskMatchCount's docblock).
     for (const rule of ctx.rules) {
-      if (alwaysAskRuleOn(rule)) bump(rule.id, alwaysAskMatchCount(rule, marked));
+      if (alwaysAskRuleOn(rule)) bump(rule.id, alwaysAskMatchCount(rule, marked, ctx));
     }
   }
 
@@ -1014,7 +1057,7 @@ export function ruleImpactIds(ruleId: number, scope: RuleScope = {}, ctx: Catego
     .all()
     // v1.56.1: an Always ask rule's rows are the rows its text matches, the same set ruleImpactCounts
     // counts through alwaysAskMatchCount; every other kind goes to the one rule that wins the row.
-    .filter(rule.ruleKind === 'always_ask' ? (row) => alwaysAskRowMatches(rule, row.normalizedMerchant) : attributedToRule(rule, ctx))
+    .filter(rule.ruleKind === 'always_ask' ? (row) => alwaysAskRowMatches(rule, row.normalizedMerchant, ctx) : attributedToRule(rule, ctx))
     // 2026-09-13. FORWARD-LOOKING, the transfer kind's own definition of "Affects": the rows this
     // rule would change if applied. A row already on the rule's person is not affected by it --
     // counting it would make "Apply now" promise N and change fewer, and would leave the column
@@ -1212,7 +1255,7 @@ export function clearRuleFromTransactions(input: { ruleId: number; scope?: RuleS
         rule.ruleKind === 'category'
           ? tx
               .update(transactions)
-              .set({ categoryId: null, categorizationSource: 'none', confidence: null, updatedAt: at })
+              .set({ categoryId: null, categorizationSource: 'none', confidence: null, newStore: false, updatedAt: at })
               .where(
                 and(
                   inArray(transactions.id, chunk),
@@ -1289,20 +1332,17 @@ export function clearRuleFromTransactions(input: { ruleId: number; scope?: RuleS
  * (bounded beats unbounded) means the household sees the bounded answer keep winning, which is at
  * least a visible disagreement rather than a silent rewrite.
  *
- * Costs nothing for the overwhelmingly common case: `isBounded` is false for every rule a
- * household had before migration 0024, so the filter below is a walk over a list that yields
- * nothing and the returned target is the unbounded one.
+ * Asked of the row's own text and of its store (v2.0.0), the two texts a store's rules are written
+ * on. Null means the store's plain rule is the one to write.
  */
-function teachTarget(
-  normalizedMerchant: string,
-  amountCents: number | null,
-): { amountMinCents: number | null; amountMaxCents: number | null } {
-  const unbounded = { amountMinCents: null, amountMaxCents: null };
-  if (amountCents === null) return unbounded;
-  const covering = listRules('category').filter(
+function teachTarget(normalizedMerchant: string, amountCents: number | null, ctx: CategorizeContext): MerchantRuleRecord | null {
+  if (amountCents === null) return null;
+  const texts = [normalizedMerchant, storeKey(normalizedMerchant, ctx)];
+  const covering = ctx.rules.filter(
     (rule) =>
+      rule.ruleKind === 'category' &&
       rule.matchType === 'exact' &&
-      rule.pattern === normalizedMerchant &&
+      texts.includes(rule.pattern) &&
       rule.disabledAt === null &&
       // Skipped by matchRule, so it does not decide this row -- and is left untouched for when the
       // category is restored.
@@ -1310,8 +1350,7 @@ function teachTarget(
       isBounded(rule) &&
       amountWithinBounds(amountCents, rule.amountMinCents, rule.amountMaxCents),
   );
-  if (covering.length !== 1) return unbounded;
-  return { amountMinCents: covering[0].amountMinCents, amountMaxCents: covering[0].amountMaxCents };
+  return covering.length === 1 ? (covering[0] as MerchantRuleRecord) : null;
 }
 
 /**
@@ -1348,7 +1387,8 @@ export function refileGuessesInCategory(categoryId: number): EngineResult {
  * so the learning paths below do not write one: a person may still pick an archived category for a
  * row by hand, but that pick teaches nothing. Checked by every writer of a category rule that
  * learns from a pick -- confirmCategory, createRulesFromRow and applyCategoryToMatching. The same
- * three writers also skip a merchant set to Always ask (alwaysAskRuleFor).
+ * three writers also skip a store set to Always ask (askRuleFor), and write what they do learn as
+ * the one rule on the store's key (writeStoreRule), whatever text the bank printed this time.
  */
 function mayLearnCategoryRule(categoryId: number): boolean {
   return !isCategoryArchived(categoryId);
@@ -1387,8 +1427,17 @@ export function confirmCategory(input: {
   if (!row) throw new Error(`No transaction ${input.transactionId}`);
   if (transactionHasSplits(input.transactionId)) return { ok: false, reason: 'has_splits' };
 
-  // Spec 2026-10-21 §2.1: an Always ask row is saved and teaches nothing -- no rule, no training.
-  const alwaysAsks = alwaysAskRuleFor(row.normalizedMerchant) !== null;
+  // Spec 2026-10-21 §2.1: a purchase that asks is saved and teaches nothing -- no rule, no training.
+  // One that asks only because its store sells a bit of everything still learns when the person
+  // said "from now on" in so many words (enableDisabledRule), which is how such a store stops asking.
+  const ctx = buildContext();
+  const asks = purchaseAsks(row.normalizedMerchant, row.amountCents, ctx);
+  const teaches =
+    input.createRule !== false &&
+    row.normalizedMerchant.length > 0 &&
+    mayLearnCategoryRule(input.categoryId) &&
+    (!asks || (input.enableDisabledRule === true && askRuleFor(row.normalizedMerchant, row.amountCents, ctx) === null));
+  const trains = !asks || teaches;
 
   const tokens = tokenize(row.normalizedMerchant);
 
@@ -1414,33 +1463,42 @@ export function confirmCategory(input: {
 
   // R4 ownership check FIRST: resolved (and can refuse) before anything else below is touched.
   let ruleEnabledAgain = false;
-  if (input.createRule !== false && row.normalizedMerchant.length > 0 && mayLearnCategoryRule(input.categoryId) && !alwaysAsks) {
-    const target = teachTarget(row.normalizedMerchant, row.amountCents);
-    const upserted = upsertRuleFromCorrection({
-      pattern: row.normalizedMerchant,
-      matchType: 'exact',
-      ruleKind: 'category',
-      categoryId: input.categoryId,
-      amountMinCents: target.amountMinCents,
-      amountMaxCents: target.amountMaxCents,
-      createdBy: input.userId,
-      actorRole: input.actorRole,
-      at,
-    });
-    if (!upserted.ok) return { ok: false, reason: 'owned_by_another', ownerName: upserted.ownerName };
-    // v1.57.1: the upsert keeps a rule's disabled flag, so a teach over a disabled exact rule changed
-    // its category and filed nothing. When the person asked to file the merchant this way from now
-    // on, the rule is turned back on, as marking a merchant again re-enables its recurring mark.
-    if (
-      input.enableDisabledRule === true &&
-      listRules('category').some((rule) => rule.id === upserted.ruleId && rule.disabledAt !== null)
-    ) {
-      setRuleDisabledFlag(upserted.ruleId, false, at);
-      ruleEnabledAgain = true;
+  if (teaches) {
+    const window = teachTarget(row.normalizedMerchant, row.amountCents, ctx);
+    if (window !== null) {
+      const upserted = upsertRuleFromCorrection({
+        pattern: window.pattern,
+        matchType: 'exact',
+        ruleKind: 'category',
+        categoryId: input.categoryId,
+        amountMinCents: window.amountMinCents,
+        amountMaxCents: window.amountMaxCents,
+        createdBy: input.userId,
+        actorRole: input.actorRole,
+        at,
+      });
+      if (!upserted.ok) return { ok: false, reason: 'owned_by_another', ownerName: upserted.ownerName };
+    } else {
+      // v1.57.1: a rule somebody switched off is turned back on only when the person asked to file
+      // the store this way from now on; every other teach changes its category and leaves it off.
+      const written = writeStoreRule(
+        {
+          key: storeKey(row.normalizedMerchant, ctx),
+          texts: [row.normalizedMerchant],
+          decision: { kind: 'category', categoryId: input.categoryId },
+          userId: input.userId,
+          actorRole: input.actorRole,
+          enableDisabled: input.enableDisabledRule === true,
+          at,
+        },
+        ctx,
+      );
+      if (!written.ok) return { ok: false, reason: 'owned_by_another', ownerName: written.ownerName };
+      ruleEnabledAgain = written.enabledAgain;
     }
   }
 
-  if (row.source === 'manual' && row.categoryId !== null) {
+  if (trains && row.source === 'manual' && row.categoryId !== null) {
     untrain(tokens, row.categoryId);
   }
 
@@ -1449,12 +1507,13 @@ export function confirmCategory(input: {
       categoryId: input.categoryId,
       categorizationSource: 'manual',
       confidence: null,
+      newStore: false,
       updatedAt: nowIso(at),
     })
     .where(eq(transactions.id, input.transactionId))
     .run();
 
-  if (!alwaysAsks) train(tokens, input.categoryId);
+  if (trains) train(tokens, input.categoryId);
   applyPaymentMatchers([input.transactionId], at);
   return ruleEnabledAgain ? { ok: true, ruleEnabledAgain: true } : { ok: true };
 }
@@ -1510,6 +1569,7 @@ export function clearCategory(input: {
   const row = db
     .select({
       normalizedMerchant: transactions.normalizedMerchant,
+      amountCents: transactions.amountCents,
       categoryId: transactions.categoryId,
       source: transactions.categorizationSource,
     })
@@ -1519,16 +1579,71 @@ export function clearCategory(input: {
   if (!row) throw new Error(`No transaction ${input.transactionId}`);
   if (transactionHasSplits(input.transactionId)) return false;
 
-  if (row.source === 'manual' && row.categoryId !== null) {
+  // A store that asks trained nothing, so there is nothing of its own to take back.
+  if (row.source === 'manual' && row.categoryId !== null && !purchaseAsks(row.normalizedMerchant, row.amountCents, buildContext())) {
     untrain(tokenize(row.normalizedMerchant), row.categoryId);
   }
   if (input.deleteRule) deleteExactRule(row.normalizedMerchant, 'category');
 
   db.update(transactions)
-    .set({ categoryId: null, categorizationSource: 'none', confidence: null, updatedAt: nowIso(input.at ?? new Date()) })
+    .set({
+      categoryId: null,
+      categorizationSource: 'none',
+      confidence: null,
+      newStore: false,
+      updatedAt: nowIso(input.at ?? new Date()),
+    })
     .where(eq(transactions.id, input.transactionId))
     .run();
   return true;
+}
+
+/**
+ * Files purchases by hand under one category, or takes their category away (null) so they wait in
+ * Review again. Rows only: no rule is written, which is what sets it apart from confirmCategory and
+ * is why the caller settles what the store does next time first and passes a context read after it.
+ *
+ * Split rows and transfers have no category of their own to set, so they are skipped and returned.
+ * A purchase from a store that asks teaches the guess nothing, on the way in and on the way out.
+ */
+export function fileRowsByHand(
+  input: { rowIds: readonly number[]; categoryId: number | null; /** Let loan and bill rules look at them. */ matchPayments: boolean; at: Date },
+  ctx: CategorizeContext = buildContext(),
+): { filed: number[]; skipped: number[] } {
+  const { categoryId } = input;
+  const ids = [...new Set(input.rowIds)];
+  const rows = new Map(selectRowsByIds(ids).map((row) => [row.id, row]));
+  const filed: number[] = [];
+  const skipped: number[] = [];
+  getDb().transaction((tx) => {
+    for (const id of ids) {
+      const row = rows.get(id);
+      if (row === undefined || row.hasSplits !== 0 || row.isTransfer) {
+        skipped.push(id);
+        continue;
+      }
+      filed.push(id);
+      const trained = row.source === 'manual' ? row.categoryId : null;
+      if (trained === categoryId || purchaseAsks(row.normalizedMerchant, row.amountCents, ctx)) continue;
+      const tokens = tokenize(row.normalizedMerchant);
+      if (trained !== null) untrain(tokens, trained);
+      if (categoryId !== null) train(tokens, categoryId);
+    }
+    for (let offset = 0; offset < filed.length; offset += ID_CHUNK) {
+      tx.update(transactions)
+        .set({
+          categoryId,
+          categorizationSource: categoryId === null ? 'none' : 'manual',
+          confidence: null,
+          newStore: false,
+          updatedAt: nowIso(input.at),
+        })
+        .where(inArray(transactions.id, filed.slice(offset, offset + ID_CHUNK)))
+        .run();
+    }
+  });
+  if (input.matchPayments && categoryId !== null) applyPaymentMatchers(filed, input.at);
+  return { filed, skipped };
 }
 
 /**
@@ -1695,7 +1810,7 @@ export function setTransferFlag(input: {
   }
 
   db.update(transactions)
-    .set({ isTransfer: input.isTransfer, updatedAt: nowIso(at) })
+    .set({ isTransfer: input.isTransfer, newStore: false, updatedAt: nowIso(at) })
     .where(eq(transactions.id, input.transactionId))
     .run();
 
@@ -1851,6 +1966,7 @@ export function createRulesFromRow(input: RulesFromRowInput): RulesFromRowResult
 
   const db = getDb();
   const at = input.at ?? new Date();
+  const ctx = buildContext();
   const rows = rowsForRuleAuthoring(input).filter((row) =>
     amountWithinBounds(row.amountCents, input.amountMinCents, input.amountMaxCents),
   );
@@ -1866,19 +1982,33 @@ export function createRulesFromRow(input: RulesFromRowInput): RulesFromRowResult
       if (
         input.categoryId !== undefined &&
         mayLearnCategoryRule(input.categoryId) &&
-        alwaysAskRuleFor(input.normalizedMerchant) === null
+        askRuleFor(input.normalizedMerchant, null, ctx) === null
       ) {
-        const upserted = upsertRuleFromCorrection({
-          pattern: input.normalizedMerchant,
-          matchType: 'exact',
-          ruleKind: 'category',
-          categoryId: input.categoryId,
-          amountMinCents: input.amountMinCents,
-          amountMaxCents: input.amountMaxCents,
-          createdBy: input.userId,
-          actorRole: input.actorRole,
-          at,
-        });
+        const windowed = input.amountMinCents !== null || input.amountMaxCents !== null;
+        const upserted = windowed
+          ? upsertRuleFromCorrection({
+              pattern: input.normalizedMerchant,
+              matchType: 'exact',
+              ruleKind: 'category',
+              categoryId: input.categoryId,
+              amountMinCents: input.amountMinCents,
+              amountMaxCents: input.amountMaxCents,
+              createdBy: input.userId,
+              actorRole: input.actorRole,
+              at,
+            })
+          : writeStoreRule(
+              {
+                key: storeKey(input.normalizedMerchant, ctx),
+                texts: [input.normalizedMerchant],
+                decision: { kind: 'category', categoryId: input.categoryId },
+                userId: input.userId,
+                actorRole: input.actorRole,
+                enableDisabled: false,
+                at,
+              },
+              ctx,
+            );
         if (!upserted.ok) throw new RuleOwnedRefusal(upserted.ownerName);
         rulesCreated += 1;
       }
@@ -1983,16 +2113,20 @@ export function applyCategoryToMatching(input: {
   // R4 ownership check FIRST: resolved -- and can refuse -- before any of the matching rows
   // below are touched. No rule at all for an archived category (mayLearnCategoryRule), nor for a
   // merchant set to Always ask (spec 2026-10-21 §2.1).
-  if (mayLearnCategoryRule(input.categoryId) && alwaysAskRuleFor(input.normalizedMerchant) === null) {
-    const upserted = upsertRuleFromCorrection({
-      pattern: input.normalizedMerchant,
-      matchType: 'exact',
-      ruleKind: 'category',
-      categoryId: input.categoryId,
-      createdBy: input.userId,
-      actorRole: input.actorRole,
-      at: input.at,
-    });
+  const ctx = buildContext();
+  if (mayLearnCategoryRule(input.categoryId) && askRuleFor(input.normalizedMerchant, null, ctx) === null) {
+    const upserted = writeStoreRule(
+      {
+        key: storeKey(input.normalizedMerchant, ctx),
+        texts: [input.normalizedMerchant],
+        decision: { kind: 'category', categoryId: input.categoryId },
+        userId: input.userId,
+        actorRole: input.actorRole,
+        enableDisabled: false,
+        at: input.at ?? new Date(),
+      },
+      ctx,
+    );
     if (!upserted.ok) return { ok: false, reason: 'owned_by_another', ownerName: upserted.ownerName };
   }
 
@@ -2039,14 +2173,21 @@ function merchantMarkCandidates(): { normalizedMerchant: string; c: number }[] {
 export function alwaysAskMatchCount(
   input: { pattern: string; matchType: MatchType },
   groups: readonly { normalizedMerchant: string; c: number }[] = merchantMarkCandidates(),
+  ctx: CategorizeContext = buildContext(),
 ): number {
   const pattern = input.pattern.trim().toUpperCase();
   if (pattern.length === 0) return 0;
   let total = 0;
   for (const group of groups) {
-    if (patternMatches(pattern, input.matchType, group.normalizedMerchant)) total += group.c;
+    if (askPatternMatches(pattern, input.matchType, group.normalizedMerchant, ctx)) total += group.c;
   }
   return total;
+}
+
+/** An exact Always ask text also speaks for the store of that name, whatever the bank printed (v2.0.0). */
+function askPatternMatches(pattern: string, matchType: MatchType, normalizedMerchant: string, ctx: CategorizeContext): boolean {
+  if (patternMatches(pattern, matchType, normalizedMerchant)) return true;
+  return matchType === 'exact' && normalizedMerchant !== '' && storeKey(normalizedMerchant, ctx) === pattern;
 }
 
 /** An Always ask rule that can fire: on, and of a shape matchRule accepts (no word match, no window). */
@@ -2055,12 +2196,13 @@ function alwaysAskRuleOn(rule: MerchantRuleRecord): boolean {
 }
 
 /** The row-level half of alwaysAskMatchCount, for the paths that need ids rather than a count. */
-function alwaysAskRowMatches(rule: MerchantRuleRecord, normalizedMerchant: string): boolean {
-  return alwaysAskRuleOn(rule) && patternMatches(rule.pattern.trim().toUpperCase(), rule.matchType, normalizedMerchant);
+function alwaysAskRowMatches(rule: MerchantRuleRecord, normalizedMerchant: string, ctx: CategorizeContext): boolean {
+  return alwaysAskRuleOn(rule) && askPatternMatches(rule.pattern.trim().toUpperCase(), rule.matchType, normalizedMerchant, ctx);
 }
 
 export function alwaysAskSendBackIds(ruleId: number): number[] {
-  const rule = listRules('always_ask').find((candidate) => candidate.id === ruleId);
+  const ctx = buildContext();
+  const rule = ctx.rules.find((candidate) => candidate.id === ruleId);
   if (!rule || !alwaysAskRuleOn(rule)) return [];
   const candidates = getDb()
     .select({ id: transactions.id, merchant: transactions.normalizedMerchant })
@@ -2075,7 +2217,7 @@ export function alwaysAskSendBackIds(ruleId: number): number[] {
     )
     .orderBy(asc(transactions.id))
     .all()
-    .filter((row) => alwaysAskRowMatches(rule, row.merchant))
+    .filter((row) => alwaysAskRowMatches(rule, row.merchant, ctx))
     .map((row) => row.id);
   // The link table is consulted through loans.ts here, not named in this file (MUST-13.2 guard).
   const linked = loanLinksForTransactions(candidates);
@@ -2090,7 +2232,7 @@ export function sendAlwaysAskRowsToReview(input: { ruleId: number; at?: Date }):
   getDb().transaction((tx) => {
     for (let offset = 0; offset < ids.length; offset += ID_CHUNK) {
       tx.update(transactions)
-        .set({ categoryId: null, categorizationSource: 'none', confidence: null, updatedAt })
+        .set({ categoryId: null, categorizationSource: 'none', confidence: null, newStore: false, updatedAt })
         .where(inArray(transactions.id, ids.slice(offset, offset + ID_CHUNK)))
         .run();
     }
@@ -2099,7 +2241,8 @@ export function sendAlwaysAskRowsToReview(input: { ruleId: number; at?: Date }):
 }
 
 /**
- * Review queue = uncategorized rows plus auto-assigned-but-unconfirmed Bayes rows.
+ * Review queue = uncategorized rows, auto-assigned-but-unconfirmed Bayes rows, and rows a broad or
+ * preset rule filed for a store nobody has seen before (new_store, v2.0.0; see runEngine).
  * Transfers are excluded: spec section 3 removes them from all spend/income
  * reporting, so they never need a category. Split rows are excluded too (spec ruling 2a,
  * v1.7.0): a split row is categorized by its parts (see the comment on ELIGIBLE above, and
@@ -2127,39 +2270,32 @@ export function sendAlwaysAskRowsToReview(input: { ruleId: number; at?: Date }):
  * loan_payments_txn_idx (migration 0007) -- no new index, no migration needed.
  *
  * v1.60.0: the first two terms are literal SQL, word for word the predicate of the partial index
- * transactions_review_idx (drizzle/0030), so the count the layout runs on every page reads that
+ * transactions_review_idx (drizzle/0035), so the count the layout runs on every page reads that
  * index. With the values bound as parameters SQLite could match the index only by planning the
  * statement a second time once the values were bound, on every call. Same meaning as the
  * eq/isNull/or form they replace.
  */
 export const REVIEW_WHERE = and(
   sql`${transactions.isTransfer} = 0`,
-  sql`(${transactions.categoryId} is null or ${transactions.categorizationSource} = 'bayes')`,
+  sql`(${transactions.categoryId} is null or ${transactions.categorizationSource} = 'bayes' or ${transactions.newStore} = 1)`,
   sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
   sql`not exists (select 1 from ${loanPayments} where ${loanPayments.txnId} = ${transactions.id})`,
 );
 
 /**
- * v1.25.0 Lane R item R1 (deferred from v1.20.0). The review queue mixes two different jobs --
- * a row the classifier GUESSED (confirm or correct it) and a row it had no idea about (pick a
- * category from scratch) -- and REVIEW_WHERE's own second clause, just above, already says
- * these are the only two ways into the queue: `isNull(categoryId) OR categorizationSource =
- * 'bayes'`. categorizeTransaction (top of this file) never returns `{ categoryId: null, source:
- * 'bayes' }` -- its bayes branch only fires when `classify()` returns a guess, and that guess's
- * categoryId is never null -- and every writer that clears category_id in this codebase
- * (clearCategory, setTransactionDisplayName's sibling paths, runEngine's own transfer branch)
- * pairs it with categorization_source = 'none' in the same write, never 'bayes'. So within
- * REVIEW_WHERE's own scope, "categoryId is set AND source is bayes" and "categoryId is null"
- * are the two states that OR covers, and they are mutually exclusive and exhaustive.
+ * The half of the review queue that already carries a category for a person to accept or change: a
+ * guess, or a rule's answer for a new store. The other half (REVIEW_UNCATEGORIZED_WHERE) has none.
+ * Within REVIEW_WHERE the two are exclusive and cover everything, because every writer that clears
+ * category_id also clears the source and new_store in the same write.
  *
- * These two constants are that split, narrowing REVIEW_WHERE rather than restating or replacing
- * it -- every caller composes them as `and(REVIEW_WHERE, REVIEW_SUGGESTED_WHERE)` or
- * `and(REVIEW_WHERE, REVIEW_UNCATEGORIZED_WHERE)` (buildWhere, src/lib/transactions.ts), never
- * standalone. REVIEW_SUGGESTED_WHERE checks BOTH `categoryId IS NOT NULL` and `source = 'bayes'`
- * rather than just the source column, so a hypothetical future writer that broke the pairing
- * above would fall out of both chips instead of silently miscounting into "suggested".
+ * Both narrow REVIEW_WHERE (`and(REVIEW_WHERE, REVIEW_SUGGESTED_WHERE)`, buildWhere in
+ * src/lib/transactions.ts) and are never used alone. The category is checked as well as the source,
+ * so a writer that broke that pairing would drop out of both chips rather than be miscounted here.
  */
-export const REVIEW_SUGGESTED_WHERE = and(isNotNull(transactions.categoryId), eq(transactions.categorizationSource, 'bayes'));
+export const REVIEW_SUGGESTED_WHERE = and(
+  isNotNull(transactions.categoryId),
+  or(eq(transactions.categorizationSource, 'bayes'), eq(transactions.newStore, true)),
+);
 
 /**
  * What "uncategorized" means, as a filter: no category of its own AND no split parts. A split

@@ -1,4 +1,4 @@
-import { and, eq, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { bayesCategoryTotals, bayesTokens } from '@/db/schema';
 import { archivedCategoryIds } from '@/lib/categories';
@@ -199,6 +199,76 @@ export function classify(tokens: string[]): { categoryId: number; margin: number
   if (!Number.isFinite(margin)) return null;
   if (margin < BAYES_MARGIN_THRESHOLD) return null;
   return { categoryId: scores[0].categoryId, margin };
+}
+
+/** Everything training knows about some words, plus every category's totals. Read before and after a change. */
+export interface TrainingSnapshot {
+  tokens: { token: string; categoryId: number; count: number }[];
+  totals: { categoryId: number; docCount: number; tokenTotal: number }[];
+}
+
+/** What one change did to the training, as differences, so two changes can be taken back in any order. */
+export interface TrainingDelta {
+  tokens: { token: string; categoryId: number; by: number }[];
+  /** `created`: the category had no totals row before, so taking this back may leave none. */
+  totals: { categoryId: number; docs: number; words: number; created: boolean }[];
+}
+
+export function trainingSnapshot(tokens: readonly string[]): TrainingSnapshot {
+  const db = getDb();
+  const wanted = [...new Set(tokens)];
+  const rows: TrainingSnapshot['tokens'] = [];
+  for (let offset = 0; offset < wanted.length; offset += 400) {
+    rows.push(...db.select().from(bayesTokens).where(inArray(bayesTokens.token, wanted.slice(offset, offset + 400))).all());
+  }
+  return { tokens: rows, totals: db.select().from(bayesCategoryTotals).all() };
+}
+
+export function trainingDelta(before: TrainingSnapshot, after: TrainingSnapshot): TrainingDelta {
+  const keyOf = (row: { token: string; categoryId: number }) => `${row.categoryId}|${row.token}`;
+  const counts = new Map(before.tokens.map((row) => [keyOf(row), { ...row, by: -row.count }]));
+  for (const row of after.tokens) {
+    const entry = counts.get(keyOf(row));
+    if (entry === undefined) counts.set(keyOf(row), { ...row, by: row.count });
+    else entry.by += row.count;
+  }
+  const totals: TrainingDelta['totals'] = [];
+  const was = new Map(before.totals.map((row) => [row.categoryId, row]));
+  for (const row of after.totals) {
+    const prior = was.get(row.categoryId);
+    const docs = row.docCount - (prior?.docCount ?? 0);
+    const words = row.tokenTotal - (prior?.tokenTotal ?? 0);
+    if (docs !== 0 || words !== 0 || prior === undefined) totals.push({ categoryId: row.categoryId, docs, words, created: prior === undefined });
+  }
+  return {
+    tokens: [...counts.values()].filter((row) => row.by !== 0).map(({ token, categoryId, by }) => ({ token, categoryId, by })),
+    totals,
+  };
+}
+
+/** Takes one change's training back. */
+export function revertTraining(delta: TrainingDelta): void {
+  if (delta.tokens.length === 0 && delta.totals.length === 0) return;
+  getDb().transaction((tx) => {
+    for (const { token, categoryId, by } of delta.tokens) {
+      const at = and(eq(bayesTokens.token, token), eq(bayesTokens.categoryId, categoryId));
+      const now = tx.select({ count: bayesTokens.count }).from(bayesTokens).where(at).get();
+      const count = (now?.count ?? 0) - by;
+      if (count <= 0) tx.delete(bayesTokens).where(at).run();
+      else if (now === undefined) tx.insert(bayesTokens).values({ token, categoryId, count }).run();
+      else tx.update(bayesTokens).set({ count }).where(at).run();
+    }
+    for (const { categoryId, docs, words, created } of delta.totals) {
+      const at = eq(bayesCategoryTotals.categoryId, categoryId);
+      const now = tx.select().from(bayesCategoryTotals).where(at).get();
+      if (now === undefined) continue;
+      const docCount = Math.max(0, now.docCount - docs);
+      const tokenTotal = Math.max(0, now.tokenTotal - words);
+      if (created && docCount === 0 && tokenTotal === 0) tx.delete(bayesCategoryTotals).where(at).run();
+      else tx.update(bayesCategoryTotals).set({ docCount, tokenTotal }).where(at).run();
+    }
+    recomputeVocabSize();
+  });
 }
 
 export function resetBayes(): void {

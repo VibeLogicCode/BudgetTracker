@@ -3,12 +3,13 @@ import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { createManualTransaction, deleteTransaction, importedTransactionIds, listTransactions } from '@/lib/transactions';
 import { NOT_YOURS_ERROR } from '@/lib/auth/viewer';
-import { commitImport } from '@/lib/import/commit';
+import { commitImport, undoImport } from '@/lib/import/commit';
 import { computeRowHashes } from '@/lib/import/dedup';
 import { listAudit } from '@/lib/audit';
 import { assignTransactionToLoan } from '@/lib/loans';
 import { setTransactionSplits } from '@/lib/splits';
-import { confirmCategory } from '@/lib/categorize/engine';
+import { clearCategory, confirmCategory } from '@/lib/categorize/engine';
+import { upsertRuleFromCorrection } from '@/lib/categorize/rules';
 
 import { HOUSEHOLD_VIEWER } from '@/lib/auth/viewer';
 
@@ -218,7 +219,7 @@ describe('E3: deleting a split parent does not untrain Bayes', () => {
     const txnId = createManualTransaction({
       accountId,
       date: '2026-09-13',
-      description: 'COSTCO WHOLESALE',
+      description: 'MAPLE GROCER',
       amountCents: -20_000,
       categoryId: null,
       attributedUserId: null,
@@ -244,7 +245,7 @@ describe('E3: deleting a split parent does not untrain Bayes', () => {
   const trained = (categoryId: number): number =>
     (
       current!.sqlite
-        .prepare("select coalesce(sum(count), 0) as n from bayes_tokens where token = 'COSTCO' and category_id = ?")
+        .prepare("select coalesce(sum(count), 0) as n from bayes_tokens where token = 'MAPLE' and category_id = ?")
         .get(categoryId) as { n: number }
     ).n;
 
@@ -267,7 +268,7 @@ describe('E3: deleting a split parent does not untrain Bayes', () => {
     const txnId = createManualTransaction({
       accountId,
       date: '2026-09-13',
-      description: 'COSTCO WHOLESALE',
+      description: 'MAPLE GROCER',
       amountCents: -20_000,
       categoryId: null,
       attributedUserId: null,
@@ -280,6 +281,54 @@ describe('E3: deleting a split parent does not untrain Bayes', () => {
     deleteTransaction({ txnId, userId, viewer: HOUSEHOLD_VIEWER });
 
     expect(trained(groceries)).toBe(0);
+  });
+
+  /** A store that asks never trained the guess, so its delete has nothing to take back. */
+  it.each(['delete', 'clear', 'undo'] as const)('%s leaves the guess alone when the row is from a store that asks', (how) => {
+    current = createSeededTestDb();
+    const userId = admin();
+    const accountId = insertTestAccount(current.db);
+    const groceries = categoryIdByName(current.db, 'Groceries');
+    const add = (description: string): number => {
+      const txnId = createManualTransaction({
+        accountId,
+        date: '2026-09-13',
+        description,
+        amountCents: -4_100,
+        categoryId: null,
+        attributedUserId: null,
+        userId,
+        actorRole: 'admin',
+      });
+      confirmCategory({ transactionId: txnId, categoryId: groceries, userId, actorRole: 'admin' });
+      return txnId;
+    };
+    add('MAPLE GROCER');
+    const asking = upsertRuleFromCorrection({
+      pattern: 'MAPLE MARKET',
+      matchType: 'exact',
+      ruleKind: 'always_ask',
+      categoryId: null,
+      createdBy: userId,
+      actorRole: 'admin',
+    });
+    expect(asking.ok).toBe(true);
+    const txnId = add('MAPLE MARKET');
+    const before = trained(groceries);
+    expect(before).toBeGreaterThan(0);
+
+    if (how === 'delete') deleteTransaction({ txnId, userId, viewer: HOUSEHOLD_VIEWER });
+    if (how === 'clear') clearCategory({ transactionId: txnId, userId, deleteRule: false });
+    if (how === 'undo') {
+      const { id: importId } = current.db.get<{ id: number }>(sql`
+        insert into imports (account_id, profile_id, filename, imported_by, rows_added, rows_duplicate, rows_error, created_at)
+        values (${accountId}, null, 'march.csv', ${userId}, 1, 0, 0, '2026-09-13T00:00:00.000Z')
+        returning id`);
+      current.db.run(sql`insert into transaction_imports (transaction_id, import_id, created_at) values (${txnId}, ${importId}, '2026-09-13T00:00:00.000Z')`);
+      expect(undoImport(importId)).toMatchObject({ deleted: 1 });
+    }
+
+    expect(trained(groceries)).toBe(before);
   });
 });
 

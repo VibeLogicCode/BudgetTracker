@@ -13,7 +13,9 @@ import {
   warrantyItems,
 } from '@/db/schema';
 import { resolveAttribution } from '@/lib/attribution';
+import { buildContext } from '@/lib/categorize/engine';
 import { listRules, matchRule } from '@/lib/categorize/rules';
+import { purchaseAsks } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import { catchUpLoans, reverseInstallmentLinksForTransactions, reverseLoanLinksForTransactions } from '@/lib/loans';
 import { deleteCsvSnapshotsForAccountDates, recordBalanceSnapshot } from '@/lib/networth';
@@ -882,7 +884,11 @@ export function undoImport(importId: number): UndoResult {
 
       // Reverse Bayes training for rows that had reached the confirmed state.
       const confirmed = tx
-        .select({ normalizedMerchant: transactions.normalizedMerchant, categoryId: transactions.categoryId })
+        .select({
+          normalizedMerchant: transactions.normalizedMerchant,
+          amountCents: transactions.amountCents,
+          categoryId: transactions.categoryId,
+        })
         .from(transactions)
         .where(
           and(
@@ -892,8 +898,11 @@ export function undoImport(importId: number): UndoResult {
           ),
         )
         .all();
+      const ctx = buildContext();
       for (const row of confirmed) {
-        if (row.categoryId !== null) untrain(tokenize(row.normalizedMerchant), row.categoryId);
+        // A store that asks trained nothing, so there is nothing of its own to take back.
+        if (row.categoryId === null || purchaseAsks(row.normalizedMerchant, row.amountCents, ctx)) continue;
+        untrain(tokenize(row.normalizedMerchant), row.categoryId);
       }
 
       // MUST-13.14: BEFORE the delete. The ON DELETE CASCADE on loan_payments.txn_id would

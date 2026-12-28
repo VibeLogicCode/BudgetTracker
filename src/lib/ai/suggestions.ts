@@ -3,8 +3,8 @@ import { getDb } from '@/db/client';
 import { aiSuggestions, transactions } from '@/db/schema';
 import { isSelfScoped, type Viewer } from '@/lib/auth/viewer';
 import { categoryLabel, listCategories } from '@/lib/categories';
-import { REVIEW_WHERE, UNCATEGORIZED_WHERE } from '@/lib/categorize/engine';
-import { alwaysAskRuleFor, listRules } from '@/lib/categorize/rules';
+import { buildContext, REVIEW_WHERE, UNCATEGORIZED_WHERE } from '@/lib/categorize/engine';
+import { purchaseAsks } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import type { MerchantPromptRow } from '@/lib/ai/prompts';
 import type { AiSuggestionCounts, AiSuggestionView } from '@/lib/ai/types';
@@ -17,9 +17,9 @@ import type { AiSuggestionCounts, AiSuggestionView } from '@/lib/ai/types';
  *
  * A target is a merchant with at least one row that is in the review queue, uncategorized and
  * unsplit (REVIEW_WHERE with UNCATEGORIZED_WHERE: no transfer, no loan link, no Bayes guess, no
- * rule), with a non-empty normalized merchant, no ai_suggestions row yet (of any status), and no
- * Always ask rule (such a merchant gets no guess from the engine either). Most rows first, then the
- * newest. One question per merchant, never per row.
+ * rule), with a non-empty normalized merchant, no ai_suggestions row yet (of any status), and a
+ * store that does not ask (such a store gets no guess from the engine either). Most rows first, then
+ * the newest. One question per merchant, never per row.
  */
 
 const TARGET_WHERE = and(REVIEW_WHERE, UNCATEGORIZED_WHERE, ne(transactions.normalizedMerchant, ''));
@@ -27,7 +27,7 @@ const NO_ROW_YET = sql`not exists (select 1 from ${aiSuggestions} where ${aiSugg
 
 export const MAX_FAILURE_REASON_CHARS = 200;
 
-/** Every target merchant, in asking order, Always ask merchants left out. */
+/** Every target merchant, in asking order, stores that ask left out. */
 function allTargets(): string[] {
   const rows = getDb()
     .select({ merchant: transactions.normalizedMerchant })
@@ -36,11 +36,11 @@ function allTargets(): string[] {
     .groupBy(transactions.normalizedMerchant)
     .orderBy(desc(sql`count(*)`), desc(sql`max(${transactions.date})`), transactions.normalizedMerchant)
     .all();
-  const alwaysAsk = listRules('always_ask');
-  return rows.map((row) => row.merchant).filter((merchant) => alwaysAskRuleFor(merchant, alwaysAsk) === null);
+  const ctx = buildContext();
+  return rows.map((row) => row.merchant).filter((merchant) => !purchaseAsks(merchant, null, ctx));
 }
 
-/** Up to `limit` merchants to ask about next (one grouped read; Always ask filtered in memory). */
+/** Up to `limit` merchants to ask about next (one grouped read; stores that ask filtered in memory). */
 export function aiMerchantTargets(limit: number): string[] {
   return allTargets().slice(0, Math.max(0, limit));
 }
@@ -48,12 +48,12 @@ export function aiMerchantTargets(limit: number): string[] {
 /**
  * The one row a merchant prompt carries: the newest target row of that merchant, as its raw
  * description, signed amount and date only. Null when the merchant is no longer a target (filed,
- * marked Always ask, or already holding a row), so the queue skips it without a call.
+ * a store that asks, or already holding a row), so the queue skips it without a call.
  */
 export function merchantPromptRow(merchant: string): MerchantPromptRow | null {
   if (typeof merchant !== 'string' || merchant.length === 0) return null;
   if (aiSuggestionFor(merchant) !== null) return null;
-  if (alwaysAskRuleFor(merchant) !== null) return null;
+  if (purchaseAsks(merchant, null, buildContext())) return null;
   const row = getDb()
     .select({ rawDescription: transactions.rawDescription, amountCents: transactions.amountCents, date: transactions.date })
     .from(transactions)

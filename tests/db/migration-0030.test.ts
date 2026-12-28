@@ -177,12 +177,12 @@ function countPlan(t: TestDb): { params: unknown[]; plan: string } {
 }
 
 describe('0030: the review count reads a partial index', () => {
-  it('creates transactions_review_idx with the review queue predicate', () => {
+  it('creates transactions_review_idx with the review queue predicate (0035 rebuilds it with new_store)', () => {
     current = createSeededTestDb();
     const row = current.sqlite
       .prepare(`select sql from sqlite_master where type = 'index' and name = 'transactions_review_idx'`)
       .get() as { sql: string } | undefined;
-    expect(row?.sql).toMatch(/where is_transfer = 0 and \(category_id is null or categorization_source = 'bayes'\)/i);
+    expect(row?.sql).toMatch(/where is_transfer = 0 and \(category_id is null or categorization_source = 'bayes' or new_store = 1\)/i);
   });
 
   it('is the index the count query plans through, with no value left to bind', () => {

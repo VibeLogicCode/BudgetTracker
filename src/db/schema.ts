@@ -273,6 +273,12 @@ export const transactions = sqliteTable(
      * rows were labelled from their hash, provider id and import name.
      */
     origin: text('origin', { enum: ['manual', 'csv', 'ofx', 'simplefin'] }).notNull().default('manual'),
+    /**
+     * v2.0.0, drizzle/0035_redesign.sql. A broad rule filed this row while nobody had settled its
+     * store yet, so it waits in Review once with its category filled in. runEngine sets it; a
+     * person's answer (a category, a transfer, a split) clears it.
+     */
+    newStore: integer('new_store', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
     uniqueIndex('transactions_dedup_uq')
@@ -287,11 +293,11 @@ export const transactions = sqliteTable(
     index('transactions_attributed_date_idx').on(t.attributedUserId, t.date),
     index('transactions_import_idx').on(t.importId),
     index('transactions_normalized_merchant_idx').on(t.normalizedMerchant),
-    // drizzle/0030: the review queue's rows only. The predicate stays word for word what
+    // drizzle/0030, rebuilt by 0035: the review queue's rows only. The predicate stays word for word what
     // REVIEW_WHERE (src/lib/categorize/engine.ts) states, so the review count plans through it.
     index('transactions_review_idx')
       .on(t.date)
-      .where(sql`is_transfer = 0 and (category_id is null or categorization_source = 'bayes')`),
+      .where(sql`is_transfer = 0 and (category_id is null or categorization_source = 'bayes' or new_store = 1)`),
   ],
 );
 
@@ -485,6 +491,14 @@ export const merchantRules = sqliteTable(
      * Household is a safe resting state.
      */
     attributedUserId: integer('attributed_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /**
+     * v2.0.0, drizzle/0035_redesign.sql. On a store's own category rule: how many purchases a
+     * person has moved away from that category. The second one makes the store ask. -1 means
+     * somebody answered "Keep filing as", so the app never switches the store by itself again.
+     */
+    corrections: integer('corrections').notNull().default(0),
+    /** Same migration. On an always_ask rule the app wrote itself: the category it replaced. */
+    switchedFrom: integer('switched_from').references(() => categories.id, { onDelete: 'set null' }),
   },
   // NO uniqueIndex() declaration for merchant_rules_pattern_uq, deliberately. The real index is an
   // EXPRESSION index -- (pattern, match_type, rule_kind, coalesce(amount_min_cents, -1),
@@ -1658,4 +1672,37 @@ export const aiSuggestions = sqliteTable(
     decidedAt: text('decided_at'),
   },
   (t) => [uniqueIndex('ai_suggestions_merchant_uq').on(t.normalizedMerchant)],
+);
+
+/**
+ * v2.0.0, drizzle/0035_redesign.sql. One row per change a person made to transactions or to what a
+ * store does next time. `undo_json` is what an undo puts back: ignored after 15 minutes and emptied
+ * by the nightly purge, while the row stays 30 days for the list of recent changes. Read and
+ * written by src/lib/changes.ts only.
+ */
+export const changes = sqliteTable(
+  'changes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    /** Shared by the changes one Accept made, so one Undo takes them all back. */
+    batchId: text('batch_id'),
+    at: text('at').notNull(),
+    kind: text('kind').notNull(),
+    label: text('label').notNull(),
+    detail: text('detail').notNull().default(''),
+    undoJson: text('undo_json'),
+    undoneAt: text('undone_at'),
+  },
+  (t) => [index('changes_user_at_idx').on(t.userId, t.at)],
+);
+
+/** v2.0.0, same migration. The transactions a change touched. */
+export const changeRows = sqliteTable(
+  'change_rows',
+  {
+    changeId: integer('change_id').notNull().references(() => changes.id, { onDelete: 'cascade' }),
+    txnId: integer('txn_id').notNull().references(() => transactions.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.changeId, t.txnId] }), index('change_rows_txn_idx').on(t.txnId)],
 );

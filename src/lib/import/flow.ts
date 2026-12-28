@@ -216,7 +216,8 @@ export function commitStagedImport(input: {
   }
 
   // v1.26.0 Lane 2 item 4. A small count over the same id list as the needs-review count below,
-  // kept separate: this question ("which rows did a RULE claim") is the complement of it.
+  // kept separate: this question ("which rows did a RULE claim") is the complement of it, so a row a
+  // rule filed for a store nobody has seen before (new_store) is left for the count below.
   //
   // NOTHING IS WRITTEN TO imports.rules_reviewed_at HERE, on purpose. A fresh import must be
   // UNREVIEWED, and the column is nullable with no default precisely so that is the state a new
@@ -229,7 +230,13 @@ export function commitStagedImport(input: {
     const row = getDb()
       .select({ c: sql<number>`count(*)` })
       .from(transactions)
-      .where(and(inArray(transactions.id, committed.insertedTransactionIds), eq(transactions.categorizationSource, 'rule')))
+      .where(
+        and(
+          inArray(transactions.id, committed.insertedTransactionIds),
+          eq(transactions.categorizationSource, 'rule'),
+          eq(transactions.newStore, false),
+        ),
+      )
       .get();
     rulesApplied = row?.c ?? 0;
   }

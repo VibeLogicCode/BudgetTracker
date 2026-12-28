@@ -374,6 +374,6 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
     // `isNull(categoryId)` branch means such a row stays in the review queue regardless of
     // categorization_source -- only a row that already carried a category (rule- or
     // Bayes-assigned) actually leaves the queue by being split.
-    tx.update(transactions).set({ categorizationSource: 'manual', updatedAt: at }).where(eq(transactions.id, txnId)).run();
+    tx.update(transactions).set({ categorizationSource: 'manual', newStore: false, updatedAt: at }).where(eq(transactions.id, txnId)).run();
   });
 }

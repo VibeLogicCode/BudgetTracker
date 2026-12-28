@@ -230,6 +230,11 @@ export interface MerchantRuleRecord {
   /** 2026-09-13 (migration 0024). Set only on rule_kind = 'attribution', where NULL means
    *  Household -- the same thing NULL already means in transactions.attributed_user_id. */
   attributedUserId: number | null;
+  /** v2.0.0 (migration 0035). See schema.ts: purchases moved away from this store's category, -1
+   *  once somebody said to keep filing it. Written by setStoreRuleState only. */
+  corrections: number;
+  /** v2.0.0 (migration 0035). On an always_ask rule the app wrote itself: the category before. */
+  switchedFrom: number | null;
   /**
    * NOT A COLUMN. True when categoryId names an archived category (archivedCategoryIds, the one
    * definition), filled in by listRules on every read. matchRule skips a category rule that
@@ -739,6 +744,9 @@ export function upsertRuleFromCorrection(input: {
         packSource,
         packVersion,
         installedAt,
+        // Written anew, so the count of purchases moved away starts over (next-time.ts).
+        corrections: 0,
+        switchedFrom: null,
       })
       .where(eq(merchantRules.id, existing.id))
       .run();
@@ -904,6 +912,15 @@ export function setRuleDisabledFlag(id: number, disabled: boolean, at: Date = ne
     .set({ disabledAt: disabled ? nowIso(at) : null })
     .where(eq(merchantRules.id, id))
     .run();
+}
+
+/**
+ * v2.0.0. The two columns the app keeps on a store's own rule: how many purchases were moved away
+ * from it, and the category it filed under before the app switched it. Never rule content: what the
+ * rule says is written through upsertRuleFromCorrection. Its caller is next-time.ts.
+ */
+export function setStoreRuleState(id: number, state: { corrections?: number; switchedFrom?: number | null }): void {
+  getDb().update(merchantRules).set(state).where(eq(merchantRules.id, id)).run();
 }
 
 export interface RedundantRule {

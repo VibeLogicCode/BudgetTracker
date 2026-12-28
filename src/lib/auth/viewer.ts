@@ -40,6 +40,12 @@ export function canActOnOwner(ownerUserId: number | null, viewer: Viewer): boole
 export const NOT_YOURS_ERROR = 'That belongs to someone else in the household.';
 
 /**
+ * v2.0.0. What a self-only member is told when an action does more than set a category or a note
+ * on their own purchases. Those two are all they can change; the server refuses the rest.
+ */
+export const SELF_ONLY_ERROR = 'You can set a category and a note on your own purchases. Anything else needs someone who sees the whole household.';
+
+/**
  * The synthetic household-scoped viewer: "ask this question with no owner restriction at all".
  * `visibility: 'household'` is what ownerScope above resolves to null, so nothing ever reads the
  * id -- 0 is not a user, and deliberately cannot be one (SQLite's rowid ids start at 1).

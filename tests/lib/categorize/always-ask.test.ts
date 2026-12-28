@@ -121,18 +121,27 @@ const outcomeFor = (normalizedMerchant: string) =>
   categorizeTransaction({ id: 0, normalizedMerchant, amountCents: -1000 }, buildContext());
 const NOTHING = { categoryId: null, source: 'none', confidence: null, isTransfer: false, matchedRuleId: null };
 
-/** Spec 2026-10-21 §2.1. After transfer detection, before the category rule and the guess. */
+/** After transfer detection and the store's own rule, before the broader category rules and the guess. */
 describe('categorizeTransaction with an Always ask rule', () => {
-  it('files nothing for a matching merchant, ahead of an exact category rule and a guess', () => {
+  it('files nothing for a matching merchant, ahead of a broader category rule and a guess', () => {
     const { rule, ask, groceries, coffee } = setup();
-    rule('E-TRANSFER ***LL9', 'exact', groceries);
-    for (let i = 0; i < 6; i += 1) train(tokenize('E-TRANSFER ***AB1'), groceries);
+    rule('CORNER STALL NORTH', 'contains', groceries);
+    for (let i = 0; i < 6; i += 1) train(tokenize('CORNER STALL SOUTH'), groceries);
     for (let i = 0; i < 6; i += 1) train(tokenize('BEAN BARN ROASTERS'), coffee);
-    expect(classify(tokenize('E-TRANSFER ***AB1'))?.categoryId).toBe(groceries);
-    expect(outcomeFor('E-TRANSFER ***LL9').categoryId).toBe(groceries);
-    ask('E-TRANSFER', 'contains');
-    expect(outcomeFor('E-TRANSFER ***LL9')).toEqual(NOTHING);
-    expect(outcomeFor('E-TRANSFER ***AB1')).toEqual(NOTHING);
+    expect(classify(tokenize('CORNER STALL SOUTH'))?.categoryId).toBe(groceries);
+    expect(outcomeFor('CORNER STALL NORTH').categoryId).toBe(groceries);
+    ask('CORNER STALL', 'contains');
+    expect(outcomeFor('CORNER STALL NORTH')).toEqual(NOTHING);
+    expect(outcomeFor('CORNER STALL SOUTH')).toEqual(NOTHING);
+  });
+
+  it("comes after the store's own exact rule, which is the more exact answer", () => {
+    const { rule, ask, groceries } = setup();
+    rule('CORNER STALL NORTH', 'exact', groceries);
+    ask('CORNER STALL', 'contains');
+    expect(outcomeFor('CORNER STALL NORTH').categoryId).toBe(groceries);
+    ask('CORNER STALL NORTH', 'exact');
+    expect(outcomeFor('CORNER STALL NORTH')).toEqual(NOTHING);
   });
 
   it('leaves a transfer a transfer: detection runs first', () => {
@@ -144,18 +153,18 @@ describe('categorizeTransaction with an Always ask rule', () => {
 
   it('an exact rule asks about that text only', () => {
     const { rule, ask, groceries } = setup();
-    rule('E-TRANSFER', 'contains', groceries);
-    ask('E-TRANSFER ***AB1', 'exact');
-    expect(outcomeFor('E-TRANSFER ***AB1')).toEqual(NOTHING);
-    expect(outcomeFor('E-TRANSFER ***QX7').categoryId).toBe(groceries);
+    rule('CORNER STALL', 'contains', groceries);
+    ask('CORNER STALL NORTH', 'exact');
+    expect(outcomeFor('CORNER STALL NORTH')).toEqual(NOTHING);
+    expect(outcomeFor('CORNER STALL SOUTH').categoryId).toBe(groceries);
   });
 
   // Pin: matchRule already skips a disabled row of any kind.
   it('stops asking once the rule is disabled', () => {
     const { rule, ask, groceries } = setup();
-    rule('E-TRANSFER', 'contains', groceries);
-    setRuleDisabledFlag(ask('E-TRANSFER', 'contains'), true);
-    expect(outcomeFor('E-TRANSFER ***AB1').categoryId).toBe(groceries);
+    rule('CORNER STALL', 'contains', groceries);
+    setRuleDisabledFlag(ask('CORNER STALL', 'contains'), true);
+    expect(outcomeFor('CORNER STALL NORTH').categoryId).toBe(groceries);
   });
 
   it('a re-run clears a guess on an Always ask row and leaves a rule-filed row as it is', () => {

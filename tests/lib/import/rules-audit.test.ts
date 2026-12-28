@@ -259,19 +259,31 @@ describe('commitStagedImport reports what the rules did, and never marks the imp
     const accountId = insertTestAccount(current.db);
     const groceries = categoryIdByName(current.db, 'Groceries');
 
-    // A rule the household wrote, over an invented merchant, so this fixture says exactly what it
-    // means: one of the two rows will be claimed by a rule and the other by nothing.
-    upsertRuleFromCorrection({
-      pattern: 'CORNER MARKET',
-      matchType: 'contains',
-      ruleKind: 'category',
-      categoryId: groceries,
-      createdBy: userId,
-      actorRole: 'admin',
-    });
+    // Two rules the household wrote, over invented merchants. One store has been filed before, so
+    // its rule settles the row; the other is new, so its row waits in Review even with a rule.
+    for (const pattern of ['CORNER MARKET', 'HARBOUR BAKERY']) {
+      upsertRuleFromCorrection({
+        pattern,
+        matchType: 'contains',
+        ruleKind: 'category',
+        categoryId: groceries,
+        createdBy: userId,
+        actorRole: 'admin',
+      });
+    }
+
+    current.db.run(sql`
+      insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents,
+                                category_id, categorization_source, is_transfer, hash_version, created_by, created_at, updated_at)
+      values (${accountId}, '2026-02-02', 'CORNER MARKET', 'CORNER MARKET', -1900, ${groceries}, 'manual', 0, 1, ${userId}, ${nowIso()}, ${nowIso()})`);
 
     const csv = Buffer.from(
-      ['"2026-03-02","POS PURCHASE CORNER MARKET","24.50",,"1000.00"', '"2026-03-03","POS PURCHASE FUEL DEPOT","40.00",,"960.00"', ''].join('\n'),
+      [
+        '"2026-03-02","POS PURCHASE CORNER MARKET","24.50",,"1000.00"',
+        '"2026-03-03","POS PURCHASE FUEL DEPOT","40.00",,"960.00"',
+        '"2026-03-04","POS PURCHASE HARBOUR BAKERY","12.00",,"948.00"',
+        '',
+      ].join('\n'),
       'utf8',
     );
     const stagingId = writeStagedFile(csv, userId);
@@ -284,11 +296,11 @@ describe('commitStagedImport reports what the rules did, and never marks the imp
       userId,
     });
 
-    expect(result.rowsAdded).toBe(2);
+    expect(result.rowsAdded).toBe(3);
     // The number the the objection raised is about. Distinct from needsReview, which by construction
-    // EXCLUDES every rule-assigned row: REVIEW_WHERE treats a rule assignment as settled.
+    // EXCLUDES every row counted here: a row waits in Review or a rule settled it, never both.
     expect(result.rulesApplied).toBe(1);
-    expect(result.needsReview).toBe(1);
+    expect(result.needsReview).toBe(2);
 
     // NOTHING was written to the marker at import time. A fresh import must be UNREVIEWED, and the
     // nullable-no-default column is what makes that true with no write to forget.
@@ -303,7 +315,7 @@ describe('commitStagedImport reports what the rules did, and never marks the imp
         accountName: 'Joint Chequing',
         filename: 'march.csv',
         createdAt: expect.any(String),
-        ruleRowCount: 1,
+        ruleRowCount: 2,
       },
     ]);
   });

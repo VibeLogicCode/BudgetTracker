@@ -10,12 +10,14 @@ import {
   REVIEW_UNCATEGORIZED_WHERE,
   REVIEW_WHERE,
   UNCATEGORIZED_WHERE,
+  buildContext,
   confirmCategory,
   runEngine,
   setTransferFlag,
 } from '@/lib/categorize/engine';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { ruleOwnedError } from '@/lib/categorize/rules';
+import { purchaseAsks } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import { isIsoDate } from '@/lib/dates';
 import {
@@ -1514,11 +1516,11 @@ export function updateTransactionNotes(id: number, notes: string | null): void {
 }
 
 /** Attribution edits never touch created_by (who entered it). Only who spent it. */
-export function bulkSetAttribution(ids: number[], attributedUserId: number | null): number {
+export function bulkSetAttribution(ids: number[], attributedUserId: number | null, at?: Date): number {
   if (ids.length === 0) return 0;
   const result = getDb()
     .update(transactions)
-    .set({ attributedUserId, updatedAt: nowIso() })
+    .set({ attributedUserId, updatedAt: nowIso(at) })
     .where(inArray(transactions.id, ids))
     .run();
   return Number(result.changes ?? 0);
@@ -2007,9 +2009,14 @@ export function deleteTransaction(input: {
       split row's own category_id is a placeholder -- its PARTS are where the money went -- so
       unlearning the parent's tokens against it teaches Bayes something that never happened.
       clearCategory refuses outright on a split row; a delete cannot refuse, so it skips the
-      untrain and removes the row.
+      untrain and removes the row. A store that asks trained nothing, so it is skipped too.
     */
-    if (row.categorizationSource === 'manual' && row.categoryId !== null && !transactionHasSplits(input.txnId)) {
+    if (
+      row.categorizationSource === 'manual' &&
+      row.categoryId !== null &&
+      !transactionHasSplits(input.txnId) &&
+      !purchaseAsks(row.normalizedMerchant, row.amountCents, buildContext())
+    ) {
       untrain(tokenize(row.normalizedMerchant), row.categoryId);
     }
     touchedLoans.push(...reverseLoanLinksForTransactions([input.txnId]).itemIds);
