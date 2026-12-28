@@ -167,7 +167,7 @@ export async function sendDigestNowAction(
     if (!canReceive) {
       return {
         error:
-          'Nothing was sent. Check Settings → Notifications: the summary needs at least one channel ' +
+          `Nothing was sent. Check Settings → ${PLACES.notifications.label}: the summary needs at least one channel ` +
           'switched on, and the everyone option also needs a family channel set up.',
       };
     }

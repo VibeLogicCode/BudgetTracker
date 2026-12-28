@@ -1,3 +1,4 @@
+import { PLACES } from '@/lib/places';
 import { daysBetweenIso, monthLabel } from '@/lib/dates';
 import { formatCents } from '@/lib/money';
 import { divRound } from '@/lib/predict/stats';
@@ -975,7 +976,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
         body: [
           `The nightly backup on ${input.dateIso} did not complete.`,
           input.error,
-          'The maintenance sweep still ran. Check Settings → Backups.',
+          `The maintenance sweep still ran. Check Settings → ${PLACES.backups.label}.`,
         ].join('\n\n'),
       };
     case 'weekly_digest':
@@ -1209,7 +1210,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
         body: [
           `The automatic SimpleFIN sync on ${input.dateIso} did not complete.`,
           input.error,
-          'Check Settings → Connections.',
+          `Check Settings → ${PLACES.advanced.label} → Bank sync.`,
         ].join('\n\n'),
       };
     case 'monthly_digest':
@@ -1257,7 +1258,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
         subject: `${input.packLabel}: version ${input.bundledVersion} is available`,
         body:
           `You installed v${input.installedVersion}; this build ships v${input.bundledVersion}. ` +
-          'Open Settings → Remembered rules to review what changed and apply it -- nothing is applied automatically.',
+          `Open Settings → ${PLACES.rules.label} to review what changed and apply it -- nothing is applied automatically.`,
       };
   }
 }

@@ -236,7 +236,7 @@ describe('§10.1: the operational events', () => {
 });
 
 describe('Task 8 (v1.7.0): sync_failed', () => {
-  it('points at Settings → Connections and states the date and the error', () => {
+  it('points at Bank sync and states the date and the error', () => {
     const { subject, body } = renderEvent({
       event: 'sync_failed',
       dateIso: '2026-08-22',
@@ -245,7 +245,7 @@ describe('Task 8 (v1.7.0): sync_failed', () => {
     expect(subject).toBe('SimpleFIN sync failed');
     expect(body).toContain('2026-08-22');
     expect(body).toContain('The SimpleFIN bridge returned HTTP 500.');
-    expect(body).toContain('Check Settings → Connections.');
+    expect(body).toContain('Check Settings → Advanced → Bank sync.');
   });
 
   it('never uses an em dash', () => {

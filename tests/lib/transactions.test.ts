@@ -487,7 +487,7 @@ describe('createManualTransaction', () => {
           userId: charlie,
           actorRole: 'member',
         }),
-      ).toThrow('Alice set up this rule. Ask an admin to change it under Settings → Categories & rules.');
+      ).toThrow('Alice set up this rule. Ask an admin to change it under Settings → Remembered rules.');
 
       // No row inserted -- the whole write rolled back, not merely left uncategorized.
       const after = (sqlite.prepare('select count(*) as c from transactions').get() as { c: number }).c;

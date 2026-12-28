@@ -1,3 +1,4 @@
+import { PLACES } from '@/lib/places';
 import { acceptsTransactions, getAccount } from '@/lib/accounts';
 import { reconcileAccount, type Discrepancy } from '@/lib/balance-reconcile';
 import { REVIEW_WHERE, runEngine, type EngineResult } from '@/lib/categorize/engine';
@@ -112,7 +113,7 @@ export function commitStagedImport(input: {
   // Spec section 3: an account is CSV-managed or SimpleFIN-managed, never both.
   if (isSimplefinManaged(input.accountId)) {
     throw new Error(
-      `"${account.name}" is synced from SimpleFIN. Importing a CSV into it would create duplicates, because the two sources dedup differently. Unlink it under Settings → Connections first.`,
+      `"${account.name}" is synced from SimpleFIN. Importing a CSV into it would create duplicates, because the two sources dedup differently. Unlink it under Settings → ${PLACES.advanced.label} → Bank sync first.`,
     );
   }
 

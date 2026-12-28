@@ -1,3 +1,4 @@
+import { PLACES } from '@/lib/places';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { merchantRules, users } from '@/db/schema';
@@ -511,7 +512,7 @@ export const RULE_OWNED_BY_ANOTHER_ERROR = "Another person's rule already covers
 export const ruleOwnedError = (ownerName: string, viewer?: Viewer): string =>
   viewer !== undefined && isSelfScoped(viewer)
     ? RULE_OWNED_BY_ANOTHER_ERROR
-    : `${ownerName} set up this rule. Ask an admin to change it under Settings → Categories & rules.`;
+    : `${ownerName} set up this rule. Ask an admin to change it under Settings → ${PLACES.rules.label}.`;
 
 /**
  * Who owns the exact rule on (pattern, kind), or null if there is none.
