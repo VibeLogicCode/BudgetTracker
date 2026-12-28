@@ -123,31 +123,6 @@ export interface SectionPredictions {
   noAttribution: boolean;
 }
 
-export interface BudgetPredictions {
-  /** MUST-15.1: the clipped window length, which drives the three-months sentence. */
-  monthsUsed: number;
-  /**
-   * v1.62.0: the complete months the month check-in read (0 to CHECKIN_HISTORY_MONTHS). Zero means
-   * no heading line yet, and the page says it appears once there is a full month of history.
-   */
-  checkInMonths: number;
-  /**
-   * v1.62.0: the section on screen has a check-in. False with months read but no figure (short
-   * history late in a month: February cannot say what the 30th to the 31st usually costs), and
-   * then the page prints no sentence about figures it does not show.
-   */
-  checkInShown: boolean;
-  /**
-   * v1.62.0 (plan item E4): "Counting N recurring charges · M more look recurring" for the grid on
-   * screen (the household, the selected person, or a self viewer's own), or null when there is
-   * nothing to say. Shape of RecurringCountLine in src/lib/month-checkin.ts, kept here so the
-   * client never imports that server module.
-   */
-  recurringLine: { counted: number; looks: number; href: string } | null;
-  household: SectionPredictions;
-  personal: { userId: number; predictions: SectionPredictions }[];
-}
-
 /** One row of the Reports baselines card (MUST-14.7). */
 export interface BaselineRow {
   categoryId: number;

@@ -424,31 +424,3 @@ export function netWorthOverTime(
 
   return points;
 }
-
-/**
- * Adversarial-review fix (2026-08-23), Defect 2: the dashboard's Net worth StatTile carried the
- * fixed hint "Assets minus debts and loans, across every tracked account" no matter what
- * accountsMissing/accountsStale said, so it kept claiming completeness on days the Reports "Net
- * worth" card (reports-client.tsx's accountsNote) was disclosing a gap or a stale balance for
- * the exact same figure. This is the dashboard tile's half of that fix: it is the ONLY input to
- * the tile's hint prop, so the two surfaces can no longer disagree about whether the figure is
- * current.
- *
- * Deliberately short (a stat tile hint is one line, not the Reports card's fuller note with its
- * "Update ... in Settings and Accounts" call to action) and deliberately silent on which
- * accounts, exactly -- that detail lives on Reports. The only obligations here: never say
- * "every tracked account" while either count is non-zero, and read correctly at N=1.
- */
-export function netWorthHint(point: Pick<NetWorthPoint, 'accountsMissing' | 'accountsStale'>): string {
-  const { accountsMissing, accountsStale } = point;
-  if (accountsMissing === 0 && accountsStale === 0) {
-    return 'Assets minus debts and loans, across every tracked account';
-  }
-  if (accountsMissing > 0 && accountsStale > 0) {
-    return 'Some accounts have no balance or an outdated one';
-  }
-  if (accountsMissing > 0) {
-    return accountsMissing === 1 ? '1 account has no balance yet' : `${accountsMissing} accounts have no balance yet`;
-  }
-  return accountsStale === 1 ? '1 account has an outdated balance' : `${accountsStale} accounts have outdated balances`;
-}

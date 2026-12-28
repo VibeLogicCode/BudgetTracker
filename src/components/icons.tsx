@@ -54,15 +54,6 @@ export function TransactionsIcon(props: IconProps) {
   );
 }
 
-export function ReviewIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <path d="M3.5 13.5h4l1.5 2.5h6l1.5-2.5h4" />
-      <path d="M4.8 5.2 3.5 13.5v3.8A2.7 2.7 0 0 0 6.2 20h11.6a2.7 2.7 0 0 0 2.7-2.7v-3.8L19.2 5.2A2 2 0 0 0 17.3 4H6.7a2 2 0 0 0-1.9 1.2Z" />
-    </Glyph>
-  );
-}
-
 export function ImportIcon(props: IconProps) {
   return (
     <Glyph {...props}>
@@ -132,16 +123,6 @@ export function ReportsIcon(props: IconProps) {
   );
 }
 
-export function InsightsIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <path d="M9 18h6" />
-      <path d="M10 21h4" />
-      <path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2h5c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3Z" />
-    </Glyph>
-  );
-}
-
 export function SettingsIcon(props: IconProps) {
   return (
     <Glyph {...props}>
@@ -156,32 +137,6 @@ export function SettingsIcon(props: IconProps) {
 }
 
 /* ---- Chrome ---- */
-
-export function SunIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2.6v2M12 19.4v2M2.6 12h2M19.4 12h2M5.4 5.4l1.4 1.4M17.2 17.2l1.4 1.4M18.6 5.4l-1.4 1.4M6.8 17.2l-1.4 1.4" />
-    </Glyph>
-  );
-}
-
-export function MoonIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <path d="M20 14.4A8.4 8.4 0 0 1 9.6 4a8.4 8.4 0 1 0 10.4 10.4Z" />
-    </Glyph>
-  );
-}
-
-export function MonitorIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <rect x="3" y="4.5" width="18" height="12" rx="2" />
-      <path d="M9 20h6M12 16.5V20" />
-    </Glyph>
-  );
-}
 
 export function MenuIcon(props: IconProps) {
   return (
@@ -259,33 +214,6 @@ export function BellIcon(props: IconProps) {
     <Glyph {...props}>
       <path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7" />
       <path d="M13.7 20a2 2 0 0 1-3.4 0" />
-    </Glyph>
-  );
-}
-
-export function TrendUpIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <path d="M3 17 9.5 10.5l4 4L21 7" />
-      <path d="M15 7h6v6" />
-    </Glyph>
-  );
-}
-
-export function TrendDownIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <path d="M3 7 9.5 13.5l4-4L21 17" />
-      <path d="M15 17h6v-6" />
-    </Glyph>
-  );
-}
-
-export function TrendFlatIcon(props: IconProps) {
-  return (
-    <Glyph {...props}>
-      <path d="M3 12h14" />
-      <path d="m17 8 4 4-4 4" />
     </Glyph>
   );
 }

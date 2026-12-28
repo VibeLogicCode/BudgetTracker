@@ -34,7 +34,6 @@ import {
   ruleImpactIds,
   runEngine,
   setRuleDisabled,
-  setRulesDisabled,
   setTransactionDisplayName,
   setTransferFlag,
   upsertRenameRule,
@@ -2085,8 +2084,8 @@ describe('v1.31.0 R-09: one rename resolution, and the upsert refuses a rule wit
 
 /**
  * v1.31.0 review finding R-10 (P3). Every bulk delete/disable ran one full retroactive rename pass
- * PER RULE, where importRulesPack had batched the identical work since it shipped. deleteRules and
- * setRulesDisabled are that batching; the measured before/after is in deleteRules' own docblock.
+ * PER RULE, where importRulesPack had batched the identical work since it shipped. deleteRules is
+ * that batching; the measured before/after is in deleteRules' own docblock.
  *
  * These tests pin the OUTCOME, which is what a household sees: the same rows revert, the reported
  * count is the single pass's, and a batch with no rename in it pays for no pass at all.
@@ -2134,23 +2133,6 @@ describe('v1.31.0 R-10: many rules, one rename pass', () => {
     const real = listRules('rename')[0].id;
     // A second session may have deleted one between the page render and the click.
     expect(deleteRules([real, real + 9999]).deleted).toBe(1);
-  });
-
-  it('disables and re-enables a set of rename rules, one pass each way', () => {
-    const { sqlite, userId, add } = setup();
-    const a = add('AAA STORE #1');
-    const b = add('BBB STORE #2');
-    upsertRenameRule({ pattern: 'AAA', matchType: 'contains', renameTo: 'Aaa Co', userId, actorRole: 'admin' });
-    upsertRenameRule({ pattern: 'BBB', matchType: 'contains', renameTo: 'Bbb Co', userId, actorRole: 'admin' });
-    const ids = listRules('rename').map((rule) => rule.id);
-
-    expect(setRulesDisabled({ ruleIds: ids, disabled: true })).toEqual({ touched: 2, rowsChanged: 2 });
-    expect(readLabel(sqlite, a).text).toBeNull();
-    expect(readLabel(sqlite, b).text).toBeNull();
-
-    expect(setRulesDisabled({ ruleIds: ids, disabled: false })).toEqual({ touched: 2, rowsChanged: 2 });
-    expect(readLabel(sqlite, a).text).toBe('Aaa Co');
-    expect(readLabel(sqlite, b).text).toBe('Bbb Co');
   });
 
   it('leaves the same rows behind as the per-rule loop it replaced', () => {

@@ -2666,32 +2666,3 @@ export function deleteRules(ruleIds: number[]): { deleted: number; rowsCleared: 
     return { deleted, rowsCleared: renameDeleted ? applyRenameRules(undefined, buildContext()) : 0 };
   });
 }
-
-/**
- * setRuleDisabled for a batch, R-10's other half and for the same measured reason. Disabling five
- * rename rules used to run five full retroactive passes; re-enabling them ran five more.
- *
- * `rowsChanged` is the single pass's own figure, which is what makes the message honest for
- * enabling as well as disabling -- see deleteRules above on why a sum over overlapping rules is
- * the wrong number rather than just a slower one. Every non-rename kind contributes nothing
- * retroactively, which is setRuleDisabled's own long-standing ruling and is not restated here.
- */
-export function setRulesDisabled(input: { ruleIds: number[]; disabled: boolean; at?: Date }): {
-  touched: number;
-  rowsChanged: number;
-} {
-  if (input.ruleIds.length === 0) return { touched: 0, rowsChanged: 0 };
-  return getDb().transaction(() => {
-    const known = listRules();
-    let touched = 0;
-    let renameTouched = false;
-    for (const id of input.ruleIds) {
-      const rule = known.find((candidate) => candidate.id === id);
-      if (!rule) continue;
-      setRuleDisabledFlag(rule.id, input.disabled, input.at);
-      if (rule.ruleKind === 'rename') renameTouched = true;
-      touched += 1;
-    }
-    return { touched, rowsChanged: renameTouched ? applyRenameRules(undefined, buildContext()) : 0 };
-  });
-}

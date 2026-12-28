@@ -21,12 +21,10 @@ import {
   ArrowUpRight,
   Baby,
   Banknote,
-  Calendar,
   Car,
   Check,
   ChevronDown,
   ChevronRight,
-  Circle,
   CircleAlert,
   Clock,
   Filter,
@@ -45,7 +43,6 @@ import {
   StickyNote,
   Tag,
   TriangleAlert,
-  Upload,
   Utensils,
 } from 'lucide-react';
 
@@ -69,21 +66,14 @@ export const BackIcon: IconComponent = ArrowLeft;
 export const MenuOpenIcon: IconComponent = ChevronDown;
 /** The chip-row disclosure ("Filters (N)", ruling D6's "+n" expander is plain text, not this). */
 export const FilterIcon: IconComponent = Filter;
-/** Import page and dashboard "Upload" section actions. */
-export const UploadIcon: IconComponent = Upload;
-/** The days-remaining pill (a warranty's expiry, a goal's target date, a bill's due date). */
-export const CalendarIcon: IconComponent = Calendar;
 export const ClockIcon: IconComponent = Clock;
 /** Inside a week, the days-remaining pill goes warning-toned and gets this glyph (D5/Lane 3). */
 export const WarningIcon: IconComponent = TriangleAlert;
 export const AlertIcon: IconComponent = CircleAlert;
 /** Review queue: a per-row confirm button, and the outline dot a row shows before it has one. */
 export const ConfirmIcon: IconComponent = Check;
-export const UnconfirmedIcon: IconComponent = Circle;
 /** A receipt tile's figure chip that is in use (aria-pressed), beside its value; decorative. */
 export const InUseIcon: IconComponent = Check;
-/** "Accept all suggestions" -- the bayes guesses the review queue is clearing in bulk. */
-export const SuggestIcon: IconComponent = Sparkles;
 /** Reported (item 2, Transactions): a saved note used to vanish from the row entirely --
  *  nothing said one existed until the Note… editor was reopened blind. This is the small icon
  *  button transactions-client.tsx renders beside a row's merchant whenever `notes` is

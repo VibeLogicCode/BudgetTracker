@@ -5,7 +5,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import type { Viewer } from '@/lib/auth/viewer';
 import { addDaysIso, monthEnd } from '@/lib/dates';
-import { netWorthHint, netWorthOverTime, recordBalanceSnapshot } from '@/lib/networth';
+import { netWorthOverTime, recordBalanceSnapshot } from '@/lib/networth';
 import { setAccountActive } from '@/lib/accounts';
 
 /** A household admin sees every account -- every pre-v1.13.0 assertion in this file expects that. */
@@ -462,53 +462,5 @@ describe('netWorthOverTime: clock-free', () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     const source = fs.readFileSync(path.join(root, 'src/lib/networth.ts'), 'utf8');
     expect(source).not.toMatch(/new Date\(/);
-  });
-});
-
-/**
- * Adversarial-review fix (2026-08-23), Defect 2: the dashboard "Net worth" stat tile's hint was
- * the fixed string "Assets minus debts and loans, across every tracked account" regardless of
- * accountsMissing/accountsStale, contradicting the Reports card's own honesty note for the same
- * figure on the same day. netWorthHint is the pure copy-selection logic behind that tile's hint
- * prop (src/app/(app)/dashboard/page.tsx calls it directly on the latest NetWorthPoint) -- kept
- * here, next to NetWorthPoint's own tests, rather than in a dashboard-page test, since the page
- * itself is an async server component with no existing test harness and the fix is entirely
- * this pure string selection.
- */
-describe('netWorthHint', () => {
-  it('keeps the plain "every tracked account" wording when nothing is missing or stale', () => {
-    expect(netWorthHint({ accountsMissing: 0, accountsStale: 0 })).toBe(
-      'Assets minus debts and loans, across every tracked account',
-    );
-  });
-
-  it('says so plainly, singular, when exactly one account has no balance at all -- and drops the "every tracked account" claim', () => {
-    const hint = netWorthHint({ accountsMissing: 1, accountsStale: 0 });
-    expect(hint).toBe('1 account has no balance yet');
-    expect(hint).not.toContain('every tracked account');
-  });
-
-  it('says so plainly, plural, when more than one account has no balance at all', () => {
-    const hint = netWorthHint({ accountsMissing: 3, accountsStale: 0 });
-    expect(hint).toBe('3 accounts have no balance yet');
-    expect(hint).not.toContain('every tracked account');
-  });
-
-  it('says so plainly, singular, when exactly one account is stale', () => {
-    const hint = netWorthHint({ accountsMissing: 0, accountsStale: 1 });
-    expect(hint).toBe('1 account has an outdated balance');
-    expect(hint).not.toContain('every tracked account');
-  });
-
-  it('says so plainly, plural, when more than one account is stale', () => {
-    const hint = netWorthHint({ accountsMissing: 0, accountsStale: 2 });
-    expect(hint).toBe('2 accounts have outdated balances');
-    expect(hint).not.toContain('every tracked account');
-  });
-
-  it('covers both counts at once without claiming every account is current, and stays short', () => {
-    const hint = netWorthHint({ accountsMissing: 1, accountsStale: 1 });
-    expect(hint).toBe('Some accounts have no balance or an outdated one');
-    expect(hint).not.toContain('every tracked account');
   });
 });

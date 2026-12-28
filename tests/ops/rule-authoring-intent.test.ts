@@ -355,16 +355,6 @@ const RULE_AUTHORING_PATHS: ReadonlyMap<string, IntentDeclaration> = new Map<str
         'rules", which is the multi-rule spelling of deleteRenameRule above.',
     },
   ],
-  [
-    'setRulesDisabled',
-    {
-      declaredBy: NAME_DECLARES_IT,
-      why:
-        'v1.31.0 R-10, and setRuleDisabled\'s reason in the plural: a list of ruleIds, no ' +
-        'transactionId, reached only from the rules page\'s multi-select. Same one-pass batching ' +
-        'as deleteRules, same absence of any per-row control it could be mistaken for.',
-    },
-  ],
 ]);
 
 /**
