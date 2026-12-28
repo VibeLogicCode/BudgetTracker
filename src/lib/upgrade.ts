@@ -9,6 +9,7 @@ import { isBounded } from '@/lib/categorize/amount-bounds';
 import { householdRuleFor, isMixedPurchase, purchaseAsks, rulesOfStore, storeKey, storeRuleFor } from '@/lib/categorize/stores';
 import { addMonths, currentMonth, monthOf, monthRange } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
+import { endSingleMonthTargets } from '@/lib/savings-target';
 import { getSetting, setSetting } from '@/lib/settings';
 
 /**
@@ -32,6 +33,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
   { key: 'upgrade_stores_ask', run: makeMixedHabitsAsk },
   { key: 'upgrade_months_closed', run: closePastMonths },
   { key: 'upgrade_personal_budgets', run: keepPersonalBudgets },
+  { key: 'upgrade_savings_targets', run: (now) => endSingleMonthTargets(currentMonth(now, readEnv().tz), now) },
 ];
 
 export function runUpgradeSteps(now: Date): void {

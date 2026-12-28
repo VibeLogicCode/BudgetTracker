@@ -1,6 +1,7 @@
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { addMonths } from '@/lib/dates';
 import { buildOldHousehold, type OldHousehold } from '../helpers/old-household';
 
 /**
@@ -15,7 +16,7 @@ const NOW = new Date('2026-03-15T16:00:00.000Z');
 const NEXT_DAY = new Date('2026-03-16T16:00:00.000Z');
 const TZ = 'America/Toronto';
 /** What the plan lets the upgrade write to. Every other table has to come through as it was. */
-const PLANNED = ['merchant_rules', 'month_closures', 'settings'];
+const PLANNED = ['merchant_rules', 'month_closures', 'savings_targets', 'settings'];
 
 type Row = Record<string, unknown>;
 type Dump = Map<string, Row[]>;
@@ -143,6 +144,15 @@ describe('upgrading an old household', () => {
     expect(closures.filter((row) => home.closed.includes(String(row.month))).map(kept)).toEqual(old.get('month_closures')!.map(kept));
   });
 
+  it('ends the one savings target after its month, and leaves it as it was', () => {
+    const was = old.get('savings_targets')!;
+    expect(was).toHaveLength(1);
+    const [target, end, ...more] = first.get('savings_targets')!;
+    expect(target).toEqual(was[0]);
+    expect(end).toMatchObject({ month: addMonths(String(was[0]!.month), 1), mode: 'amount', value: 0 });
+    expect(more).toEqual([]);
+  });
+
   it('marks each step done and turns personal budgets on', () => {
     const before = new Set(old.get('settings')!.map((row) => row.key));
     const added = first.get('settings')!.filter((row) => !before.has(row.key));
@@ -150,6 +160,7 @@ describe('upgrading an old household', () => {
       upgrade_stores_ask: NOW.toISOString(),
       upgrade_months_closed: NOW.toISOString(),
       upgrade_personal_budgets: NOW.toISOString(),
+      upgrade_savings_targets: NOW.toISOString(),
       personal_budgets: 'on',
     });
   });

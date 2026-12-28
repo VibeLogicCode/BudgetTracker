@@ -5,6 +5,7 @@ import { archiveCategory } from '@/lib/categories';
 import { keepFiling, storeMemory, switchedStores } from '@/lib/categorize/next-time';
 import { openMonths } from '@/lib/month-close';
 import { reviewStores } from '@/lib/review';
+import { getSavingsTarget, saveSavingsTarget, savingsProgress, savingsTargetsFor } from '@/lib/savings-target';
 import { getSetting } from '@/lib/settings';
 import { runUpgradeSteps, UPGRADE_STEPS } from '@/lib/upgrade';
 
@@ -154,6 +155,45 @@ describe('runUpgradeSteps', () => {
     }
   });
 
+  describe('savings targets that counted for one month each', () => {
+    const month = (n: number) => `2025-${String(n).padStart(2, '0')}`;
+    /** What the household sees after the upgrade in March 2026, month by month. */
+    const inForce = (set: string[], months: string[]) => {
+      const house = start();
+      for (const one of set) saveSavingsTarget({ month: one, mode: 'amount', value: 90000 });
+      runUpgradeSteps(NOW);
+      // Home and Reports read a run of months, the monthly summary one month at a time.
+      const run = savingsTargetsFor(months.map((one) => ({ month: one, incomeCents: 500000 })));
+      for (const one of months) expect(savingsProgress(one, house.alex).targetCents, one).toBe(run.get(one));
+      house.t.cleanup();
+      return months.filter((one) => run.get(one) !== null);
+    };
+
+    it('ends one that was only for its month', () => {
+      expect(inForce(['2025-05'], [month(4), month(5), month(6), month(12), '2026-03', '2026-04'])).toEqual(['2025-05']);
+    });
+
+    it('keeps the months in between that had one, and those that had none', () => {
+      expect(inForce([month(5), month(6), month(9)], [5, 6, 7, 8, 9, 10].map(month))).toEqual([month(5), month(6), month(9)]);
+    });
+
+    it('lets the last carry on for a household that set one every month', () => {
+      expect(inForce(['2026-01', '2026-02', '2026-03'], ['2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-12'])).toEqual(['2026-01', '2026-02', '2026-03', '2026-04', '2026-12']);
+    });
+
+    it('one set ahead carries on from its month, and this month’s stops before it', () => {
+      expect(inForce(['2026-03', '2026-05'], ['2026-03', '2026-04', '2026-05', '2026-06'])).toEqual(['2026-03', '2026-05', '2026-06']);
+    });
+
+    it('happens once: a target set afterwards carries on', () => {
+      start();
+      runUpgradeSteps(NOW);
+      saveSavingsTarget({ month: '2026-03', mode: 'percent', value: 10 });
+      runUpgradeSteps(LATER);
+      expect(getSavingsTarget('2026-08')).toMatchObject({ month: '2026-03', value: 10 });
+    });
+  });
+
   it('runs once: a later start changes nothing, whatever happened since', () => {
     const house = oldHousehold();
     runUpgradeSteps(NOW);
@@ -174,7 +214,7 @@ describe('runUpgradeSteps', () => {
     sqlite.exec("create trigger stop_here before insert on month_closures begin select raise(abort, 'stopped'); end");
     runUpgradeSteps(NOW);
     expect(logged).toHaveBeenCalledTimes(1);
-    expect(UPGRADE_STEPS.map((step) => getSetting(step.key) !== null)).toEqual([true, false, true]);
+    expect(UPGRADE_STEPS.map((step) => getSetting(step.key) !== null)).toEqual([true, false, true, true]);
     expect(closures(house)).toEqual([]);
     const { rules } = house.state();
 

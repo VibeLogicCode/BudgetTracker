@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lte, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { savingsTargets, transactions } from '@/db/schema';
 import { listAccounts } from '@/lib/accounts';
@@ -110,6 +110,28 @@ export function saveSavingsTarget(input: SavingsTarget, at: Date = new Date()): 
 export function clearSavingsTarget(month: string, at: Date = new Date()): void {
   if (getSavingsTarget(month) === null) return;
   writeRow({ month, mode: 'amount', value: 0 }, at);
+}
+
+/**
+ * For the upgrade, once (src/lib/upgrade.ts). A target used to count for its own month only, so each
+ * one stored then ends at the first later month with no row of its own. The newest carries on when
+ * it is for `month` or later: that is the one the household is living by.
+ */
+export function endSingleMonthTargets(month: string, at: Date): void {
+  assertMonth(month);
+  const stored = getDb()
+    .select({ month: savingsTargets.month, mode: savingsTargets.mode, value: savingsTargets.value })
+    .from(savingsTargets)
+    .orderBy(asc(savingsTargets.month))
+    .all();
+  const taken = new Set(stored.map((row) => row.month));
+  const targets = stored.filter((row) => !isNone(row));
+  const newest = targets[targets.length - 1];
+  for (const target of targets) {
+    const next = addMonths(target.month, 1);
+    if (taken.has(next) || (target === newest && target.month >= month)) continue;
+    writeRow({ month: next, mode: 'amount', value: 0 }, at);
+  }
 }
 
 /** Percent applied to this month's income, or the fixed amount. null when there is no target, or
