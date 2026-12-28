@@ -203,7 +203,7 @@ export function ConnectionsClient({
         const early = (a.beforeStart ?? 0) > 0 ? `, ${a.beforeStart} dated before this account's start day` : '';
         return `${a.accountName}: ${a.added} added, ${a.duplicates} already had${decided}${early}, ${a.skippedPending} still pending, ${a.errors} errors`;
       })
-      .join(' · ');
+      .join('. ');
     const engineNote = result.engineFailed ? ' Categorization failed, so the new rows are waiting in Review.' : '';
     // NEW-5 fix-round: same honest-note treatment as engineFailed — applyPaymentMatchers is
     // internally guarded (MUST-13.5) so a matcher failure never fails the sync either.
@@ -266,7 +266,7 @@ export function ConnectionsClient({
               disabled={busy || setupToken.trim().length === 0}
               className={buttonClass('primary', 'md', 'w-fit')}
             >
-              {busy ? 'Claiming…' : 'Claim token'}
+              {busy ? 'Connecting…' : 'Connect'}
             </button>
           </div>
         </Section>
@@ -276,8 +276,8 @@ export function ConnectionsClient({
               title="Connection"
               description={
                 <>
-                  Connected {connection.claimedAt.slice(0, 10)} · last sync{' '}
-                  {connection.lastSyncAt ? connection.lastSyncAt.slice(0, 16).replace('T', ' ') : 'never'} ·{' '}
+                  Connected {connection.claimedAt.slice(0, 10)}, last sync{' '}
+                  {connection.lastSyncAt ? connection.lastSyncAt.slice(0, 16).replace('T', ' ') : 'never'},{' '}
                   <strong className="font-semibold text-ink">{remainingRequests}</strong> of {dailyLimit} requests left today
                 </>
               }
@@ -374,8 +374,8 @@ export function ConnectionsClient({
                         {accounts.find((a) => a.id === link.accountId)?.name ?? `account ${link.accountId}`}{' '}
                         <span className="text-xs text-subtle">
                           {link.currency}
-                          {link.lastBalanceCents !== null ? <> · balance <Money cents={link.lastBalanceCents} plain /></> : null}
-                          {link.syncFrom ? ` · from ${dayLabel(link.syncFrom, today ?? link.syncFrom)}` : null}
+                          {link.lastBalanceCents !== null ? <>, balance <Money cents={link.lastBalanceCents} plain /></> : null}
+                          {link.syncFrom ? `, from ${dayLabel(link.syncFrom, today ?? link.syncFrom)}` : null}
                         </span>
                       </span>
                       <button type="button" onClick={() => void unlink(link.simplefinAccountId)} className={buttonClass('ghost', 'sm')}>
@@ -403,7 +403,7 @@ export function ConnectionsClient({
                       className="flex flex-wrap items-center gap-2 border-b border-line py-2.5 text-sm last:border-b-0"
                     >
                       <span className="flex-1">
-                        {account.name} <span className="text-xs text-subtle">{account.currency} · {account.balance}</span>
+                        {account.name} <span className="text-xs text-subtle">{account.currency}, {account.balance}</span>
                       </span>
                       {links.some((l) => l.simplefinAccountId === account.id) ? (
                         <span className="badge badge--green">already linked</span>

@@ -1,11 +1,15 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { MappingEditor } from '@/components/MappingEditor';
 import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu';
+import { buttonClass } from '@/components/ui/Button';
+import { EmptyState } from '@/components/ui/EmptyState';
 import type { ImportMapping } from '@/lib/import/mapping';
 import type { ProfileRecord, ProfileUsage } from '@/lib/import/presets';
 import { PLACES } from '@/lib/places';
+import { factLine } from '../fact-line';
 import { Row, Rows, RowText, SettingsFrame } from '../parts';
 import { FormDialog, useRowActions } from '../row-actions';
 import { deleteProfileAction, saveProfileMappingAction, setProfileActiveAction } from './actions';
@@ -17,14 +21,12 @@ const TITLE = 'Bank file formats';
 const accounts = (n: number) => `${n} account${n === 1 ? '' : 's'}`;
 
 function detailOf(format: BankFormat): string {
-  return [
-    format.isActive ? null : 'Off',
+  return factLine([
+    format.isActive ? null : 'off',
     format.institution === format.name ? null : format.institution,
-    format.isBuiltin ? 'Came with the app' : 'Yours',
-    format.usage.accounts > 0 ? `Used by ${accounts(format.usage.accounts)}` : null,
-  ]
-    .filter((part) => part !== null && part !== '')
-    .join(' · ');
+    format.isBuiltin ? 'came with the app' : 'yours',
+    format.usage.accounts > 0 ? `used by ${accounts(format.usage.accounts)}` : null,
+  ]);
 }
 
 function whatDeletingDoes({ accounts: inUse, imports }: ProfileUsage): string {
@@ -58,26 +60,43 @@ export function FormatsClient({ formats }: { formats: BankFormat[] }) {
   return (
     <SettingsFrame
       title={TITLE}
-      description="A format says which column of a bank’s file holds the date, the store and the amount. Turn off the banks you do not use."
+      description={
+        formats.length === 0
+          ? undefined
+          : 'A format says which column of a bank’s file holds the date, the store and the amount. Turn off the banks you do not use.'
+      }
       back={PLACES.advanced}
     >
       {errorLine}
-      <Rows label={TITLE}>
-        {formats.map((format) => (
-          <Row key={format.id}>
-            <span className="min-w-0 flex-1">
-              <RowText title={format.name} detail={detailOf(format)} />
-              {format.mapping === null ? (
-                <span className="block text-sm text-negative-soft-fg">
-                  Its columns can no longer be read ({format.mappingError}).{' '}
-                  {format.isBuiltin ? 'Set the bank up again.' : 'Delete it and set the bank up again.'}
-                </span>
-              ) : null}
-            </span>
-            <ActionMenu label="More" subject={format.name} items={menuFor(format)} />
-          </Row>
-        ))}
-      </Rows>
+      {formats.length === 0 ? (
+        <EmptyState
+          title="No formats yet"
+          action={
+            <Link href={PLACES.import.href} className={buttonClass('primary')}>
+              {PLACES.import.label}
+            </Link>
+          }
+        >
+          One is saved the first time you add a file from a bank.
+        </EmptyState>
+      ) : (
+        <Rows label={TITLE}>
+          {formats.map((format) => (
+            <Row key={format.id}>
+              <span className="min-w-0 flex-1">
+                <RowText title={format.name} detail={detailOf(format)} />
+                {format.mapping === null ? (
+                  <span className="block text-sm text-negative-soft-fg">
+                    Its columns can no longer be read ({format.mappingError}).{' '}
+                    {format.isBuiltin ? 'Set the bank up again.' : 'Delete it and set the bank up again.'}
+                  </span>
+                ) : null}
+              </span>
+              <ActionMenu label="More" subject={format.name} items={menuFor(format)} />
+            </Row>
+          ))}
+        </Rows>
+      )}
 
       {dialog?.kind === 'edit' && dialog.format.mapping !== null ? (
         <EditFormat key={dialog.format.id} format={dialog.format} mapping={dialog.format.mapping} onClose={close} onDone={say} />

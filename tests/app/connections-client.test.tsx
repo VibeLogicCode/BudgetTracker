@@ -21,6 +21,16 @@ afterEach(() => {
 
 const CONNECTION = { id: 1, claimedAt: '2026-08-15T00:00:00.000Z', lastSyncAt: null, requestsToday: 0, requestsDate: '2026-08-15', enabled: true };
 
+describe('ConnectionsClient — nothing connected yet', () => {
+  it('has one button, Connect, once there is a token to use', () => {
+    const { getByRole, getByLabelText } = render(<ConnectionsClient connection={null} links={[]} accounts={[]} remainingRequests={20} dailyLimit={20} />);
+    const connect = getByRole('button', { name: 'Connect' }) as HTMLButtonElement;
+    expect(connect.disabled).toBe(true);
+    fireEvent.change(getByLabelText('Setup token'), { target: { value: 'token' } });
+    expect(connect.disabled).toBe(false);
+  });
+});
+
 describe('ConnectionsClient — forget connection warns about affected accounts (finding 1)', () => {
   it('lists every linked account name in the confirm dialog before forgetting', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);

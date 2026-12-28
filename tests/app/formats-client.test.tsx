@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { deleteProfileAction, saveProfileMappingAction, setProfileActiveAction } from '@/app/(app)/settings/formats/actions';
 import { FormatsClient, type BankFormat } from '@/app/(app)/settings/formats/formats-client';
 import { getBuiltinPreset } from '@/lib/import/presets';
+import { PLACES } from '@/lib/places';
 
 vi.mock('@/app/(app)/settings/formats/actions', () => ({
   saveProfileMappingAction: vi.fn(async () => ({ message: 'Saved.' })),
@@ -39,6 +40,14 @@ function openMenu() {
 const pick = (item: string) => fireEvent.click(screen.getByRole('menuitem', { name: item }));
 
 describe('Bank file formats', () => {
+  it('says where the first one comes from when there is none', () => {
+    render(<FormatsClient formats={[]} />);
+    expect(screen.getByText('No formats yet')).toBeTruthy();
+    expect(screen.getByText('One is saved the first time you add a file from a bank.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: PLACES.import.label }).getAttribute('href')).toBe(PLACES.import.href);
+    expect(screen.queryByRole('list')).toBeNull();
+  });
+
   it('says whether a format is off, whose it is and who uses it', () => {
     render(<FormatsClient formats={[format({ isActive: false, isBuiltin: true, usage: { accounts: 2, imports: 5 } })]} />);
     expect(screen.getByText('Off · Corner Bank · Came with the app · Used by 2 accounts')).toBeTruthy();
