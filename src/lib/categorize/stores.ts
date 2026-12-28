@@ -99,6 +99,8 @@ function canFire(rule: MerchantRuleRecord): boolean {
 interface StoreRules {
   /** Rules that can fire, by their exact text. */
   byPattern: Map<string, MerchantRuleRecord[]>;
+  /** Rules that are on but file under an archived category, by their exact text. */
+  archived: Map<string, MerchantRuleRecord[]>;
   /** Every store rule, on or off, by the store its text belongs to. */
   byKey: Map<string, MerchantRuleRecord[]>;
   /** The household's own category rules that cover more than one text. */
@@ -110,7 +112,7 @@ const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
 function storeRulesIn(ctx: CategorizeContext): StoreRules {
   let found = ruleCache.get(ctx.rules);
   if (found === undefined) {
-    found = { byPattern: new Map(), byKey: new Map(), broad: [] };
+    found = { byPattern: new Map(), archived: new Map(), byKey: new Map(), broad: [] };
     const put = (map: Map<string, MerchantRuleRecord[]>, key: string, rule: MerchantRuleRecord) => {
       const list = map.get(key);
       if (list === undefined) map.set(key, [rule]);
@@ -120,6 +122,7 @@ function storeRulesIn(ctx: CategorizeContext): StoreRules {
       if (rule.ruleKind === 'category' && rule.matchType !== 'exact' && isHouseholdRule(rule) && canFire(rule)) found.broad.push(rule);
       if (!isStoreRule(rule)) continue;
       if (canFire(rule)) put(found.byPattern, rule.pattern, rule);
+      else if (rule.disabledAt === null && ruleCategoryArchived(rule)) put(found.archived, rule.pattern, rule);
       const key = storeKey(rule.pattern, ctx);
       put(found.byKey, key, rule);
       // A rename can point at a text that is itself renamed; the rule still speaks for its own text.
@@ -177,6 +180,20 @@ export function storeRuleFor(
   );
 }
 
+/**
+ * Does this purchase wait because the store's own rule files under an archived category? Somebody
+ * settled the store, so no broader rule, pack or guess answers for it until a person picks again.
+ */
+export function storeWaits(normalizedMerchant: string, amountCents: number | null, ctx: CategorizeContext): boolean {
+  if (normalizedMerchant === '' || storeRuleFor(normalizedMerchant, amountCents, ctx) !== null) return false;
+  const { archived } = storeRulesIn(ctx);
+  return [normalizedMerchant, storeKey(normalizedMerchant, ctx)].some((text) =>
+    (archived.get(text) ?? []).some(
+      (rule) => !isBounded(rule) || (amountCents !== null && amountWithinBounds(amountCents, rule.amountMinCents, rule.amountMaxCents)),
+    ),
+  );
+}
+
 /** The Always ask rule that decides this purchase: the store's own, or one that covers more than one text. */
 export function askRuleFor(normalizedMerchant: string, amountCents: number | null, ctx: CategorizeContext): MerchantRuleRecord | null {
   const own = storeRuleFor(normalizedMerchant, amountCents, ctx);
@@ -190,10 +207,12 @@ export function askRuleFor(normalizedMerchant: string, amountCents: number | nul
  */
 export function householdRuleFor(normalizedMerchant: string, amountCents: number | null, ctx: CategorizeContext): MerchantRuleRecord | null {
   if (askRuleFor(normalizedMerchant, amountCents, ctx) !== null) return null;
-  return (
-    storeRuleFor(normalizedMerchant, amountCents, ctx) ??
-    matchRule(normalizedMerchant, 'category', storeRulesIn(ctx).broad, amountCents)
-  );
+  const own = storeRuleFor(normalizedMerchant, amountCents, ctx);
+  if (own !== null) return own;
+  const { broad } = storeRulesIn(ctx);
+  // An amount window is an exception to the store's own rule, also to one that cannot file now.
+  const rules = storeWaits(normalizedMerchant, amountCents, ctx) ? broad.filter(isBounded) : broad;
+  return matchRule(normalizedMerchant, 'category', rules, amountCents);
 }
 
 /**

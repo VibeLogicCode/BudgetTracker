@@ -216,6 +216,29 @@ describe('who files a purchase, in order', () => {
     expect(answers('AMAZON.CA')).toMatchObject({ asks: true, nextTime: { mode: 'ask' } });
   });
 
+  it("a store whose own rule points at an archived category waits in Review with no category", () => {
+    const { alex, rule, importRows, row, category } = start();
+    const [groceries, shopping, gifts, general] = ['Groceries', 'Shopping', 'Gifts', 'General'].map((name) => category(name)) as [number, number, number, number];
+    for (let i = 0; i < 6; i += 1) train(tokenize('OAKRIDGE BOOKS'), gifts);
+    train(tokenize('CORNER BISTRO'), general);
+    rule('OAKRIDGE', 'contains', 'rename', { renameTo: 'Oakridge' });
+    rule('OAKRIDGE', 'exact', 'category', { categoryId: groceries });
+    // Neither a pack, a person's broader rule nor the guess speaks for a store somebody settled.
+    rule('OAKRIDGE', 'contains', 'category', { categoryId: gifts, pack: true });
+    rule('BOOKS', 'word', 'category', { categoryId: shopping });
+    expect(answers('OAKRIDGE BOOKS').files).toBe(groceries);
+    archiveCategory(groceries, true);
+    expect(answers('OAKRIDGE BOOKS')).toEqual({ files: null, isTransfer: false, asks: false, nextTime: { mode: 'unset' } });
+    const [id] = importRows(['OAKRIDGE BOOKS']);
+    expect(row(id as number)).toMatchObject({ categoryId: null, source: 'none', newStore: 0 });
+    expect(reviewStores(alex).check).toEqual([expect.objectContaining({ key: 'OAKRIDGE', why: 'none', categoryId: null })]);
+    // An amount somebody wrote a rule about is still that rule's.
+    rule('BOOKS', 'word', 'category', { categoryId: shopping, min: 1000, max: 2000 });
+    expect([outcome('OAKRIDGE BOOKS', -1250).categoryId, outcome('OAKRIDGE BOOKS', -9000).categoryId]).toEqual([shopping, null]);
+    archiveCategory(groceries, false);
+    expect(answers('OAKRIDGE BOOKS').nextTime).toEqual({ mode: 'file', categoryId: groceries });
+  });
+
   it("a person's broad rule that is off or points at an archived category settles nothing", () => {
     const { rule, category } = start();
     const id = rule('AMAZON', 'contains', 'category', { categoryId: category('Shopping') });

@@ -29,7 +29,7 @@ import {
   type MerchantRuleRecord,
   type RuleKind,
 } from './rules';
-import { askRuleFor, householdRuleFor, isStoreRule, purchaseAsks, storeIsSettled, storeKey, writeStoreRule } from './stores';
+import { askRuleFor, householdRuleFor, isStoreRule, purchaseAsks, storeIsSettled, storeKey, storeWaits, writeStoreRule } from './stores';
 
 /**
  * Card-payment patterns ONLY (spec section 4).
@@ -159,7 +159,8 @@ export function detectTransfer(normalizedMerchant: string, ctx: CategorizeContex
  * Review and "Next time" give the same answer as this function.
  *
  * The store's own rule comes before a broad Always ask because it is the more exact answer, and it
- * is what "Next time" writes: a store set to file under a category has to file there.
+ * is what "Next time" writes: a store set to file under a category has to file there. When that
+ * category has been archived the purchase waits, and nothing after the store's own rule is asked.
  */
 export function categorizeTransaction(txn: EngineTxn, ctx: CategorizeContext): CategorizeOutcome {
   if (detectTransfer(txn.normalizedMerchant, ctx)) {
@@ -170,9 +171,11 @@ export function categorizeTransaction(txn: EngineTxn, ctx: CategorizeContext): C
     return { categoryId: null, source: 'none', confidence: null, isTransfer: false, matchedRuleId: null };
   }
 
-  const rule =
-    householdRuleFor(txn.normalizedMerchant, txn.amountCents, ctx) ??
-    matchRule(txn.normalizedMerchant, 'category', ctx.rules, txn.amountCents);
+  const own = householdRuleFor(txn.normalizedMerchant, txn.amountCents, ctx);
+  if (own === null && storeWaits(txn.normalizedMerchant, txn.amountCents, ctx)) {
+    return { categoryId: null, source: 'none', confidence: null, isTransfer: false, matchedRuleId: null };
+  }
+  const rule = own ?? matchRule(txn.normalizedMerchant, 'category', ctx.rules, txn.amountCents);
   // v1.31.0 R-02: matchRule can no longer HAND BACK a category rule with no category -- it skips
   // one at the choke point (ruleOutcomeMissing, rules.ts), so a shorter rule that can actually
   // file the merchant gets its turn instead of being shadowed by a winner that then declines to
