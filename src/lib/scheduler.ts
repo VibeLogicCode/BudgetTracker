@@ -297,7 +297,7 @@ async function syncAsAutoSyncUser(now: Date): Promise<void> {
   const raw = getSetting(SETTING_AUTO_SYNC_USER_ID);
   const userId = raw === null ? Number.NaN : Number.parseInt(raw, 10);
   if (!Number.isFinite(userId) || !adminUserIds().includes(userId)) {
-    throw new Error('The automatic sync user is no longer an active admin. Re-save automatic sync in Settings → Connections.');
+    throw new Error('The automatic sync user is no longer an active admin. Re-save automatic sync in Settings → Advanced → Bank sync.');
   }
   const result = await runSync({ userId, now });
 
