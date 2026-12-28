@@ -17,7 +17,7 @@ export function BillQuestions({ rows }: { rows: readonly BillRow[] }) {
   return (
     <section aria-label="Is it a bill?" className="flex flex-col gap-1">
       <ul className="border-y border-line">
-        {shown.map((row) => (
+        {shown.map((row, index) => (
           <li key={row.id} className="flex flex-wrap items-center gap-x-3.5 gap-y-2 border-t border-line py-3 first:border-t-0">
             <span className="min-w-0 flex-[1_1_16rem]">
               <b className="block font-semibold break-words text-ink">Is {row.name} a bill?</b>
@@ -27,7 +27,8 @@ export function BillQuestions({ rows }: { rows: readonly BillRow[] }) {
             </span>
             <span className="flex gap-2">
               <BillMarkButton merchant={row.merchant as string} name={row.name} mark="not_recurring" variant="secondary" />
-              <BillMarkButton merchant={row.merchant as string} name={row.name} mark="recurring" variant="primary" />
+              {/* One filled button on the screen: the next question's. */}
+              <BillMarkButton merchant={row.merchant as string} name={row.name} mark="recurring" variant={index === 0 ? 'primary' : 'secondary'} />
             </span>
           </li>
         ))}

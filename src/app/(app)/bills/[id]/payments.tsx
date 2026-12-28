@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { buttonClass } from '@/components/ui/Button';
 import { dayLabel } from '@/lib/dates';
@@ -24,6 +24,7 @@ export function Payments({
   loan,
   today,
   empty,
+  emptyAction,
 }: {
   itemId: number;
   rows: readonly (ItemLedgerRow | LoanPaymentLine)[];
@@ -31,9 +32,18 @@ export function Payments({
   loan?: LoanDirection;
   today: string;
   empty: string;
+  /** The likeliest way to fill it, beside those words. */
+  emptyAction?: ReactNode;
 }) {
   const [all, setAll] = useState(false);
-  if (rows.length === 0) return <p className="border-y border-line py-3.5 text-md text-muted">{empty}</p>;
+  if (rows.length === 0) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-line py-3">
+        <p className="text-md text-muted">{empty}</p>
+        {emptyAction}
+      </div>
+    );
+  }
   const shown = all ? rows : rows.slice(0, FIRST_SHOWN);
   return (
     <div className="flex flex-col gap-2">

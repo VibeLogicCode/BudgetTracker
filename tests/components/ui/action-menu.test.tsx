@@ -34,6 +34,17 @@ describe('ActionMenu', () => {
     expect(screen.getByRole('button', { name: 'More' }).className).toContain('btn--secondary');
   });
 
+  it('is small in a row, and as tall as its neighbours in a page head', () => {
+    render(
+      <>
+        <ActionMenu label="More" items={[{ label: 'Edit…', onSelect: () => {} }]} />
+        <ActionMenu label="Export" size="md" items={[{ label: 'Spreadsheet', href: '/file' }]} />
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'More' }).className).toContain('btn--sm');
+    expect(screen.getByRole('button', { name: 'Export' }).className).not.toMatch(/btn--sm|min-h-0/);
+  });
+
   it('draws a danger item last and red, under a divider, even when it was given first', () => {
     render(
       <ActionMenu

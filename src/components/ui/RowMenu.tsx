@@ -62,7 +62,7 @@ const ROW_TRIGGER_CLASS =
   'flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:-outline-offset-2 sm:px-5';
 
 /** v1.59.0: the trigger when it is a labelled button ("Actions") rather than the kebab. */
-const LABELLED_TRIGGER_CLASS = buttonClass('secondary', 'sm', 'min-h-11 sm:min-h-0');
+const LABELLED_TRIGGER_CLASS = { sm: buttonClass('secondary', 'sm', 'min-h-11 sm:min-h-0'), md: buttonClass('secondary') };
 /** When opening the menu is the one main action of the screen, like Add. */
 const PRIMARY_TRIGGER_CLASS = buttonClass('primary');
 
@@ -71,6 +71,7 @@ export function RowMenu({
   row,
   trigger: triggerText,
   primary = false,
+  size = 'sm',
   children,
 }: {
   label: string;
@@ -88,6 +89,8 @@ export function RowMenu({
   trigger?: ReactNode;
   /** With `trigger`: filled, for the one main action of a screen. */
   primary?: boolean;
+  /** With `trigger`: `sm` in a row, `md` beside the full-size buttons of a page head. */
+  size?: 'sm' | 'md';
   children: ReactNode;
 }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -214,7 +217,7 @@ export function RowMenu({
             row
               ? (row.className ?? ROW_TRIGGER_CLASS)
               : triggerText !== undefined
-                ? primary ? PRIMARY_TRIGGER_CLASS : LABELLED_TRIGGER_CLASS
+                ? primary ? PRIMARY_TRIGGER_CLASS : LABELLED_TRIGGER_CLASS[size]
                 : 'inline-flex h-11 w-11 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-ink sm:h-8 sm:w-8'
           }
         >

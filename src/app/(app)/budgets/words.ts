@@ -2,7 +2,7 @@ import { formatCents } from '@/lib/money';
 import { wholeDollars } from '../bills/words';
 
 /** A figure on this page, in whole dollars: "$1,240", or "−$20" where refunds beat the spending. */
-export const dollars = (cents: number): string => wholeDollars(cents).replace('-', '−');
+export const dollars = wholeDollars;
 
 /** A budget as somebody typed it: cents only when there are any. */
 export const exactly = (cents: number): string => formatCents(cents).replace(/\.00$/, '');

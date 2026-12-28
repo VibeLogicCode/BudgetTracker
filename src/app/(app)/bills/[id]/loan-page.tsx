@@ -22,7 +22,7 @@ import { EditItemDialog, type Person } from './edit-item';
 import { ItemHead } from './item-head';
 import { LoanLedger } from './ledger';
 import { LoanPaymentDialog } from './loan-payment';
-import { Matching, type AccountOption } from './matching';
+import { AddNameButton, Matching, type AccountOption } from './matching';
 import { Payments } from './payments';
 import { Fact, Facts, Fold, Folds, Part, Section } from './section';
 import { SourceTransaction, type SourceTxn } from './source-transaction';
@@ -141,7 +141,12 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
           rows={payments}
           loan={item.loanDirection}
           today={today}
-          empty="No payments linked yet. Add a name under Interest details to find them, or link one from Transactions."
+          empty="No payments linked yet."
+          emptyAction={
+            <AddNameButton itemId={item.id} kind="loan" accounts={accounts}>
+              Find payments by name
+            </AddNameButton>
+          }
         />
       </Section>
 

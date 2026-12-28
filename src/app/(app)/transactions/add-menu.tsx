@@ -37,6 +37,7 @@ export function AddMenu({ primary, ...form }: QuickAddProps & { primary: boolean
       <ActionMenu
         label="Add"
         primary={primary}
+        size="md"
         items={[
           { label: 'Import statements', href: PLACES.import.href },
           { label: 'Type one in', onSelect: () => setTyping(true) },

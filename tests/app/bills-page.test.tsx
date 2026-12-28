@@ -126,14 +126,48 @@ describe('the bills tab', () => {
     expect(textOf(rowOf(every, 'Phone plan'))).toContain('Birch Mobile, on the 9th');
   });
 
-  it('puts every amount in the last column, at one width', async () => {
+  it('puts every amount in the last column, at one width, with or without a button beside it', async () => {
     seed();
+    addInstallment({ itemId: addItem('bill', { name: 'Property tax', ownerUserId: alex }), dueDate: '2027-01-17', amountCents: 980_00 });
     await open();
+    /** The columns of a row from `sm` up. */
+    const tracks = (row: Element) => /sm:grid-cols-\[(\S+)\]/.exec(row.className)![1]!.split('_');
     for (const name of ['December', 'January', 'Every month']) {
       const rows = [...screen.getByRole('group', { name }).querySelectorAll('.grid')];
       expect(rows.length).toBeGreaterThan(0);
-      for (const row of rows) expect(row.className).toMatch(/_6rem\]/);
+      for (const row of rows) {
+        const amount = [...row.children].find((cell) => /^\$[\d,.]+$/.test(textOf(cell)))!;
+        const starts = [...amount.className.matchAll(/(?:^| )(?:sm:)?col-start-(\d)/g)].map((match) => Number(match[1]));
+        expect(tracks(row).at(-1)).toBe('6rem');
+        expect(starts.at(-1)).toBe(tracks(row).length);
+      }
     }
+    const january = screen.getByRole('group', { name: 'January' });
+    // No room is held for a button where there is none.
+    expect(tracks(rowOf(january, 'Phone plan'))).toHaveLength(3);
+    expect(tracks(rowOf(january, 'Property tax'))).toHaveLength(4);
+  });
+
+  it('leaves the figure off a month that is the whole of the next 30 days', async () => {
+    addItem('subscription', { name: 'Phone plan', ownerUserId: alex, billingCycle: 'monthly', billingAmountCents: 45_00, purchaseDate: '2027-01-09' });
+    await open();
+    const next = screen.getByRole('region', { name: 'Next 30 days' });
+    expect(textOf(next).match(/\$45\.00/g)).toHaveLength(2);
+    expect(textOf(within(next).getByRole('heading', { name: 'January' }).parentElement!.parentElement)).toBe('January');
+  });
+
+  it('has one filled button: the first Keep while there are questions, Add when there are none', async () => {
+    const filled = () => screen.getAllByRole('button').filter((button) => button.className.includes('btn--primary')).map((button) => button.getAttribute('aria-label') ?? textOf(button));
+    const dates = months('14', ['2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
+    spend('HARBOUR POWER', dates, [90_12, 131_40, 77_05, 160_33, 124_91]);
+    spend('RIVERSIDE WATER', dates, [40_12, 71_40, 27_05, 90_33, 54_91]);
+    await open();
+    expect(screen.getAllByRole('button', { name: /^Keep/ })).toHaveLength(2);
+    expect(filled()).toEqual([screen.getAllByRole('button', { name: /^Keep/ })[0]!.getAttribute('aria-label')]);
+    for (const merchant of ['HARBOUR POWER', 'RIVERSIDE WATER']) setRecurringMarks({ merchants: [merchant], mark: 'not_recurring', userId: alex, actorRole: 'admin' });
+    cleanup();
+    await open();
+    expect(filled()).toEqual(['Add']);
   });
 
   it('marks a bill paid from its row, and takes it back', async () => {

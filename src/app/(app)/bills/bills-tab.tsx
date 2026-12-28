@@ -7,7 +7,7 @@ import { DisclosureSummary } from '@/components/ui/Disclosure';
 import { EmptyState } from '@/components/ui/EmptyState';
 import type { SessionUser } from '@/lib/auth/session';
 import { canActOnOwner } from '@/lib/auth/viewer';
-import { billsOverview, type BillRow } from '@/lib/bills-list';
+import type { BillRow, BillsOverview } from '@/lib/bills-list';
 import { dayLabel, monthLabel } from '@/lib/dates';
 import { itemHref, itemPlace } from '@/lib/item-links';
 import { formatCents, sumCents } from '@/lib/money';
@@ -21,10 +21,11 @@ import { endsWords, ordinal, wholeDollars } from './words';
 
 /** Wide enough for "$12,345.67", so every amount on the page ends on one line. */
 const AMOUNT = 'tabnum text-right font-semibold text-ink';
-const NAME_LINK = 'underline-offset-3 hover:text-accent-text hover:underline';
+/** On a phone the whole row opens the bill: the name alone is half a thumb high. The row is `relative`, and so is a button in it. */
+const NAME_LINK = 'underline-offset-3 hover:text-accent-text hover:underline max-sm:after:absolute max-sm:after:inset-0';
 
-export function BillsTab({ viewer, today }: { viewer: SessionUser; today: string }) {
-  const { ask, upcoming, everyMonth, everyMonthCents } = billsOverview({ today, viewer });
+export function BillsTab({ bills, viewer, today }: { bills: BillsOverview; viewer: SessionUser; today: string }) {
+  const { ask, upcoming, everyMonth, everyMonthCents } = bills;
   const items = new Map(allItems(viewer, today).rows.map((item) => [item.id, item]));
   const listed = new Set([...everyMonth, ...upcoming.flatMap((month) => month.rows)].map((row) => row.itemId));
   // A bill with no amount yet, one that has ended and one paid in full are in neither list.
@@ -63,7 +64,12 @@ export function BillsTab({ viewer, today }: { viewer: SessionUser; today: string
           <p className="border-y border-line py-3.5 text-md text-muted">Nothing is due.</p>
         ) : (
           upcoming.map((month) => (
-            <Block key={month.month} title={monthLabel(month.month).split(' ')[0]} total={formatCents(month.totalCents)}>
+            // One month is the whole list, and the heading already has its total.
+            <Block
+              key={month.month}
+              title={monthLabel(month.month).split(' ')[0]}
+              total={upcoming.length === 1 ? undefined : formatCents(month.totalCents)}
+            >
               {month.rows.map((row) => (
                 <UpcomingRow key={row.id} row={row} today={today} from={rowFrom(from, viewer, row, items)} />
               ))}
@@ -85,7 +91,7 @@ export function BillsTab({ viewer, today }: { viewer: SessionUser; today: string
           <DisclosureSummary className="min-h-11">Not counted ({others.length})</DisclosureSummary>
           <ul className="border-y border-line">
             {others.map((item) => (
-              <li key={item.id} className="flex min-h-12 items-center gap-3.5 border-t border-line py-2 first:border-t-0">
+              <li key={item.id} className="relative flex min-h-12 items-center gap-3.5 border-t border-line py-2 first:border-t-0">
                 <Link href={itemHref(item.id)} className={`min-w-0 flex-1 py-1.5 font-semibold break-words text-ink ${NAME_LINK}`}>
                   {item.name}
                 </Link>
@@ -114,13 +120,18 @@ function installmentOf(row: BillRow): number | null {
 function UpcomingRow({ row, today, from }: { row: BillRow; today: string; from: PayFrom }) {
   const date = row.nextDate as string;
   const installmentId = installmentOf(row);
+  const byHand = installmentId !== null;
   const words = [
     row.cadence === 'once' ? null : row.cadence,
     row.priceFromCents === null ? null : `up from ${formatCents(row.priceFromCents)}`,
     row.cancelBy === null ? null : `ends ${dayLabel(row.cancelBy, today)}`,
   ].filter((part) => part !== null);
   return (
-    <BlockRow className="grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 sm:grid-cols-[3.25rem_minmax(0,1fr)_auto_6rem]">
+    <BlockRow
+      className={`relative grid grid-cols-[3.25rem_minmax(0,1fr)_auto] items-center gap-x-3 ${
+        byHand ? 'sm:grid-cols-[3.25rem_minmax(0,1fr)_auto_6rem]' : 'sm:grid-cols-[3.25rem_minmax(0,1fr)_6rem]'
+      }`}
+    >
       <span className={`text-sm tabnum ${date < today ? 'font-semibold text-negative' : 'text-muted'}`}>{dayLabel(date, date)}</span>
       <span className="min-w-0">
         <Name row={row} />
@@ -129,13 +140,13 @@ function UpcomingRow({ row, today, from }: { row: BillRow; today: string; from: 
           {words.join(', ')}
         </Sub>
       </span>
-      <span className={`${AMOUNT} sm:order-last`}>{formatCents(row.amountCents)}</span>
-      {installmentId === null ? null : (
+      <span className={`${AMOUNT} col-start-3 row-start-1 ${byHand ? 'sm:col-start-4' : ''}`.trim()}>{formatCents(row.amountCents)}</span>
+      {!byHand ? null : (
         <MarkPaidButton
           due={{ installmentId, name: row.name, amountCents: row.amountCents }}
           from={from}
           today={today}
-          className="col-start-2 my-1 justify-self-start sm:col-start-auto sm:my-0"
+          className="relative col-start-2 my-1 justify-self-start sm:col-start-auto sm:my-0"
         />
       )}
     </BlockRow>
@@ -152,15 +163,15 @@ function EveryMonthRow({ row, today, isLoan }: { row: BillRow; today: string; is
   const words = [row.payee, when, row.cancelBy === null ? null : `ends ${dayLabel(row.cancelBy, today)}`].filter((part) => part !== null);
   const line = words.join(', ');
   return (
-    <BlockRow className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 sm:grid-cols-[minmax(0,1fr)_auto_6rem] sm:gap-x-3">
+    <BlockRow className="relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 sm:grid-cols-[minmax(0,1fr)_auto_6rem] sm:gap-x-3">
       <span className="min-w-0">
         <Name row={row} />
         <Sub>{line.charAt(0).toUpperCase() + line.slice(1)}</Sub>
       </span>
       {row.merchant !== null && row.itemId === null ? (
-        <BillMarkButton merchant={row.merchant} name={row.name} mark="not_recurring" variant="text" />
+        <BillMarkButton merchant={row.merchant} name={row.name} mark="not_recurring" variant="text" className="relative" />
       ) : isLoan && row.href !== null ? (
-        <Link href={row.href} aria-label={`Loan: ${row.name}`} className={buttonClass('text', 'sm', 'shrink-0')}>
+        <Link href={row.href} aria-label={`Loan: ${row.name}`} className={buttonClass('text', 'sm', 'relative shrink-0')}>
           Loan
         </Link>
       ) : null}

@@ -50,6 +50,7 @@ export function ItemHead({
           <ActionMenu
             label="More"
             subject={item.name}
+            size="md"
             items={[
               { label: 'Add a document', onSelect: () => setOpen('document') },
               ...more,

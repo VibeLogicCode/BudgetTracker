@@ -196,6 +196,17 @@ describe('a loan page', () => {
     expect(listLoanRules(id)).toEqual([]);
   });
 
+  it('says no payments are linked, with the one thing that finds them beside it', async () => {
+    const id = mortgage();
+    await open(id);
+    const payments = screen.getByRole('region', { name: 'Payments' });
+    expect(textOf(payments)).toBe('PaymentsNo payments linked yet.Find payments by name');
+    fireEvent.click(within(payments).getByRole('button', { name: 'Find payments by name' }));
+    fireEvent.change(within(dialog()).getByLabelText('Name contains'), { target: { value: 'BIRCH TRUST' } });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Add name' }));
+    await vi.waitFor(() => expect(listLoanRules(id).map((rule) => rule.merchantContains)).toEqual(['BIRCH TRUST']));
+  });
+
   it('works the balance out again, once there is a payment to go through', async () => {
     const id = mortgage();
     await open(id);

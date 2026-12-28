@@ -46,7 +46,7 @@ export const LoanLedger = memo(function LoanLedger({
         <p className="text-sm text-muted">No interest is charged, so every payment comes off the loan.</p>
       ) : (
         <p className="text-sm text-muted">
-          An estimate from the rate and what has been paid. {formatCents(ledger.postedBalanceCents)} on the books, and{' '}
+          An estimate from the rate and what has been paid. {formatCents(ledger.postedBalanceCents).replace('-', '−')} on the books, and{' '}
           {formatCents(ledger.accruedCents)} of interest building up since.
         </p>
       )}
@@ -216,7 +216,7 @@ function Row({ row, direction, today }: { row: Line; direction: LoanDirection; t
   );
 }
 
-const money = (cents: number | null) => (cents === null ? '' : formatCents(cents, { currency: false }));
+const money = (cents: number | null) => (cents === null ? '' : formatCents(cents, { currency: false }).replace('-', '−'));
 
 const dates = (row: Line, today: string) =>
   row.from === undefined ? dayLabel(row.date, today) : `${dayLabel(row.from, today)} to ${dayLabel(row.date, today)}`;

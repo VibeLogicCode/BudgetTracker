@@ -18,6 +18,7 @@ export function ActionMenu({
   label,
   subject,
   primary = false,
+  size = 'sm',
   items,
 }: {
   label: string;
@@ -25,12 +26,14 @@ export function ActionMenu({
   subject?: string;
   /** Filled, for a screen whose one main action is this menu. */
   primary?: boolean;
+  /** `md` in a page head, where the buttons beside it are that tall. */
+  size?: 'sm' | 'md';
   items: readonly ActionMenuItem[];
 }) {
   const safe = items.filter((item) => !item.danger);
   const danger = items.filter((item) => item.danger);
   return (
-    <RowMenu label={subject ? `${label} for ${subject}` : label} trigger={label} primary={primary}>
+    <RowMenu label={subject ? `${label} for ${subject}` : label} trigger={label} primary={primary} size={size}>
       {safe.map(menuItem)}
       {safe.length > 0 && danger.length > 0 ? <RowMenuDivider /> : null}
       {danger.map(menuItem)}

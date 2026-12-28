@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { requireUser } from '@/lib/auth/session';
 import { isSelfScoped } from '@/lib/auth/viewer';
+import { billsOverview } from '@/lib/bills-list';
 import { todayIso } from '@/lib/dates';
 import { PLACES } from '@/lib/places';
 import { BillsHead, type BillsTab as TabName } from './bills-head';
@@ -29,15 +30,16 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
   const params = await searchParams;
   const tab = tabOf(params);
   const today = todayIso();
+  const bills = tab === 'bills' ? billsOverview({ today, viewer }) : null;
   return (
     <div className="flex min-w-0 flex-col gap-7">
-      <BillsHead tab={tab} />
+      <BillsHead tab={tab} asking={bills !== null && bills.ask.length > 0} />
       {tab === 'loans' ? (
         <LoansTab viewer={viewer} today={today} />
       ) : tab === 'warranties' ? (
         <WarrantiesTab viewer={viewer} today={today} q={one(params, 'q').slice(0, 100)} />
-      ) : (
-        <BillsTab viewer={viewer} today={today} />
+      ) : bills === null ? null : (
+        <BillsTab bills={bills} viewer={viewer} today={today} />
       )}
     </div>
   );

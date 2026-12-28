@@ -10,14 +10,16 @@ const TABS = [
   { href: PLACES.warranties.href, label: PLACES.warranties.label },
 ];
 
-export function BillsHead({ tab }: { tab: BillsTab }) {
+/** `asking`: there are questions under it, and the first one's Keep is the filled button. */
+export function BillsHead({ tab, asking = false }: { tab: BillsTab; asking?: boolean }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="mr-auto text-2xl font-semibold tracking-tight text-ink sm:text-display">{PLACES.bills.label}</h1>
         <ActionMenu
           label="Add"
-          primary
+          primary={!asking}
+          size="md"
           items={[
             { label: 'Bill or subscription', href: '/bills/new?kind=bill' },
             { label: 'Loan', href: '/bills/new?kind=loan' },
