@@ -8,13 +8,7 @@ import { formatCents } from '@/lib/money';
  * is_subscription = 1. That flag changes only the words on screen; status derivation stays
  * in src/lib/warranty/expiry.ts and knows nothing about subscriptions (MUST-19.12).
  *
- * v1.2.2 amendment: the tracker generalizes to "Contracts & Coverage" -- warranty,
- * subscription, contract and loan `kind`s (spec section 19, amended). The boolean
- * `isSubscription` helpers below are KEPT as thin wrappers over the `kind`-keyed ones
- * (isSub ? 'subscription' : 'warranty') so every existing call site keeps compiling AND
- * keeps showing the exact same words -- warranty/subscription wording is identical between
- * the old boolean matrix and the new kind matrix. Wiring contract/loan wording into pages
- * is Task 2; this module only builds the foundation.
+ * What a page or form calls a field lives beside it, in src/app/(app)/bills/words.ts.
  */
 
 /** v1.2.2: the kinds an item type can be. Loans are dates + documents only -- no
@@ -29,19 +23,7 @@ export function isItemKind(value: string): value is ItemKind {
   return (ITEM_KINDS as readonly string[]).includes(value);
 }
 
-/**
- * F4: the kind filter's pills. Plural, because a pill names a SET -- "Loans", not "Loan" -- which
- * is a different job from ITEM_KIND_LABELS below, where each label names one item's kind.
- */
-export const ITEM_KIND_PLURALS: Record<ItemKind, string> = {
-  warranty: 'Warranties',
-  subscription: 'Subscriptions',
-  contract: 'Contracts',
-  loan: 'Loans',
-  bill: 'Bills',
-};
-
-/** Human labels for the admin page's kind <select> (five options, one per kind). */
+/** A kind's own name, in notifications and on the type a new item is filed under. */
 export const ITEM_KIND_LABELS: Record<ItemKind, string> = {
   warranty: 'Warranty',
   subscription: 'Subscription',
@@ -50,221 +32,18 @@ export const ITEM_KIND_LABELS: Record<ItemKind, string> = {
   bill: 'Bill',
 };
 
-/**
- * The user-approved wording matrix (v1.2.2): what the add/edit form's date labels say, what
- * verb the expiry phrase uses, and what the "no end date" state is called, per kind.
- *
- *   warranty:     Purchase date / Warranty (months) / expires    / Expiry date  / Covered through    / Lifetime warranty
- *   subscription: Start date    / Duration (months)  / cancel by / Cancel-by date / Active through    / Ongoing (no end date)
- *   contract:     Start date    / Term (months)      / ends on   / End date     / In effect through  / Open-ended
- *   loan:         Start date    / Term (months)      / paid off by / Payoff date / Term runs through / Ongoing (no end date)
- *   bill:         Start date    / Term (months)      / ends on   / End date     / In effect through  / Ongoing (no end date)
- *
- * v1.2.2 Task 2 (controller ruling): this matrix SUPERSEDES the four old boolean label
- * helpers (`purchaseDateLabel`, `termLabel`, `expiryDateLabel`, `coveredThroughLabel`), which
- * are DELETED, not kept as wrappers -- keeping them alongside this matrix would leave
- * MUST-19.11's "one place" rule broken twice over. The wording changes below are deliberate
- * and owner-approved (spec §19.12): 'Warranty length' -> 'Warranty (months)', 'Period start'
- * -> 'Start date', 'Period length' -> 'Duration (months)', 'Cancel by' (label) -> 'Cancel-by
- * date' / 'Active through' depending on which of the two old helpers it replaces.
- */
-const KIND_WORDING: Record<
-  ItemKind,
-  {
-    start: string;
-    term: string;
-    expiryVerb: string;
-    expiringVerb: string;
-    end: string;
-    coveredThrough: string;
-    openEnded: string;
-  }
-> = {
-  warranty: {
-    start: 'Purchase date',
-    term: 'Warranty (months)',
-    expiryVerb: 'expires',
-    expiringVerb: 'Expires',
-    end: 'Expiry date',
-    coveredThrough: 'Covered through',
-    openEnded: 'Lifetime warranty',
-  },
-  subscription: {
-    start: 'Start date',
-    term: 'Duration (months)',
-    expiryVerb: 'cancel by',
-    expiringVerb: 'Cancel',
-    end: 'Cancel-by date',
-    coveredThrough: 'Active through',
-    openEnded: 'Ongoing (no end date)',
-  },
-  contract: {
-    start: 'Start date',
-    term: 'Term (months)',
-    expiryVerb: 'ends on',
-    expiringVerb: 'Ends',
-    end: 'End date',
-    coveredThrough: 'In effect through',
-    openEnded: 'Open-ended',
-  },
-  loan: {
-    start: 'Start date',
-    term: 'Term (months)',
-    expiryVerb: 'paid off by',
-    expiringVerb: 'Paid off',
-    end: 'Payoff date',
-    coveredThrough: 'Term runs through',
-    openEnded: 'Ongoing (no end date)',
-  },
-  // Ruling B5: `contract`'s row, because a bill's own dates describe the ITEM's life ("we have
-  // owned this property since...") and never the schedule -- purchase_date is NOT NULL and
-  // stays so. Duplicating one row of a wording matrix is not a MUST-19.11 violation: that rule
-  // forbids a second PLACE, not a fifth row. The one departure from `contract` is `openEnded`:
-  // "Open-ended" reads as a contract with no fixed term, and a bill that is simply ongoing is
-  // better named the way a subscription and a loan already name it.
-  bill: {
-    start: 'Start date',
-    term: 'Term (months)',
-    expiryVerb: 'ends on',
-    expiringVerb: 'Ends',
-    end: 'End date',
-    coveredThrough: 'In effect through',
-    openEnded: 'Ongoing (no end date)',
-  },
+/** What a kind's end date means: the one place any of the verbs is written (MUST-19.11). */
+const EXPIRY_VERB: Record<ItemKind, string> = {
+  warranty: 'expires',
+  subscription: 'cancel by',
+  contract: 'ends on',
+  loan: 'paid off by',
+  bill: 'ends on',
 };
 
-/** Add/edit form date-field label, keyed by kind. */
-export function formStartLabel(kind: ItemKind): string {
-  return KIND_WORDING[kind].start;
-}
-
-/** Add/edit form term-length label, keyed by kind. */
-export function formTermLabel(kind: ItemKind): string {
-  return KIND_WORDING[kind].term;
-}
-
-/**
- * Detail-page end-date field label, keyed by kind. Supersedes `expiryDateLabel`
- * (v1.2.2 Task 2 controller ruling -- see the KIND_WORDING docblock above).
- */
-export function formEndLabel(kind: ItemKind): string {
-  return KIND_WORDING[kind].end;
-}
-
-/** "No end date" wording -- the lifetime checkbox's label / the open-ended state, keyed by kind. */
-export function formOpenEndedLabel(kind: ItemKind): string {
-  return KIND_WORDING[kind].openEnded;
-}
-
-/**
- * The add form's submit button, keyed by kind. It read "Save warranty" whatever the type was,
- * so choosing Loan and being asked to "Save warranty" contradicted the select directly above
- * it. Derived from ITEM_KIND_LABELS rather than a fifth column in the matrix, because the
- * button is the kind's own noun and nothing more -- a separate string here could drift from
- * the label the admin page shows for the same kind.
- */
-export function formSaveLabel(kind: ItemKind): string {
-  return `Save ${ITEM_KIND_LABELS[kind].toLowerCase()}`;
-}
-
-/**
- * Spec 2026-09-30 §2.5. The add page's header, keyed by kind. A bill's reader fills the amount due
- * and the due date, so its header says that instead of promising a price the bill form never shows.
- */
-export function formDescription(kind: ItemKind): string {
-  if (installmentsAllowedForKind(kind)) {
-    return 'Attach the bill first and the amount due and due date fill themselves in.';
-  }
-  const amount = billingAllowedForKind(kind) ? billingAmountLabelForKind(kind) : 'Price';
-  return `Attach the receipt first and the ${formStartLabel(kind).toLowerCase()}, vendor and ${amount.toLowerCase()} fill themselves in.`;
-}
-
-/**
- * MUST-10.4's live computed date beside the term input, keyed by kind. Supersedes
- * `coveredThroughLabel` (v1.2.2 Task 2 controller ruling -- see the KIND_WORDING docblock
- * above).
- */
-export function coveredThroughLabelForKind(kind: ItemKind): string {
-  return KIND_WORDING[kind].coveredThrough;
-}
-
-/** MUST-19.11, generalized: the one place any of the four verbs is written. */
-export function expiryNounForKind(kind: ItemKind): string {
-  return KIND_WORDING[kind].expiryVerb;
-}
-
-/** List rows and the dashboard widget: "expires 2027-03-01" / "cancel by 2027-03-01" / etc. */
+/** What a notification says: "expires 2027-03-01", "cancel by 2027-03-01". */
 export function expiryPhraseForKind(kind: ItemKind, expiryDate: string): string {
-  return `${expiryNounForKind(kind)} ${expiryDate}`;
-}
-
-/**
- * The /warranties list row for a Bill (item Q, v1.13.1). MUST-19.11: the one place this wording
- * is written -- warranties-client.tsx composes nothing of its own.
- *
- * Dates and counts only, never an amount (ruling P4). The cell this feeds is a fixed-width
- * column beside eight others, and a bill's money already has a home on its own detail page; a
- * due date and an overdue count are what stop the row reading "Ongoing" while the bill is three
- * weeks late.
- *
- * nextDueDate null means every installment on this bill is paid, which is genuinely open-ended
- * from the list's point of view -- so it falls back to the same word every other open-ended kind
- * uses rather than inventing a second one.
- */
-export function billScheduleLabel(nextDueDate: string | null, overdueCount: number): string {
-  if (nextDueDate === null) return openEndedDisplayLabel('bill');
-  if (overdueCount > 0) return `${overdueCount} overdue · next ${nextDueDate}`;
-  return `Next due ${nextDueDate}`;
-}
-
-/**
- * Spec 2026-09-30 §2.1. The Billing cell's text for a bill with several unpaid installments. Null
- * for one or none: the Price cell carries a single next amount, and repeating it here would be the
- * same fact twice. Ruling P4 is untouched -- billScheduleLabel above stays dates and counts.
- */
-export function billOutstandingLabel(unpaidCount: number, outstandingCents: number): string | null {
-  if (unpaidCount <= 1) return null;
-  return `${unpaidCount} unpaid · ${formatCents(outstandingCents)} outstanding`;
-}
-
-/**
- * MUST-19.11: the one place either verb is written. No component hard-codes them.
- * Return type widened to `string` (not a two-value literal union) -- now that
- * `expiryNounForKind` has four possible outputs, a literal-union return type here would
- * require an unchecked cast to compile, which is exactly the kind of silent-mismatch risk
- * the type system should catch, not paper over (v1.2.2 Task 2 review fix).
- */
-export function expiryNoun(isSubscription: boolean): string {
-  return expiryNounForKind(isSubscription ? 'subscription' : 'warranty');
-}
-
-/** List rows and the dashboard widget: "expires 2027-03-01" / "cancel by 2027-03-01". */
-export function expiryPhrase(isSubscription: boolean, expiryDate: string): string {
-  return expiryPhraseForKind(isSubscription ? 'subscription' : 'warranty', expiryDate);
-}
-
-/**
- * T9 delta, generalized in v1.2.2: the day-count form of the 'expiring' badge -- "Expires in
- * 12 days" / "Cancel in 12 days" / "Ends in 12 days" / "Paid off in 12 days" -- shown by
- * StatusBadge across every kind. `days` is expected to already be computed by the caller
- * (daysBetweenIso(today, expiryDate)), matching src/lib/warranty/expiry.ts's statusLabel()
- * exactly except for the swapped verb (MUST-19.11: this is the one other place any of the
- * four verbs is written, and it is still here in constants.ts, not hard-coded into a
- * component). Wiring contract/loan into the badge itself is Task 2's job; this helper is
- * ready for it now.
- */
-export function expiringSoonLabelForKind(kind: ItemKind, days: number): string {
-  const verb = KIND_WORDING[kind].expiringVerb;
-  if (days <= 0) return `${verb} today`;
-  return `${verb} in ${days} ${days === 1 ? 'day' : 'days'}`;
-}
-
-/**
- * T9 delta: the day-count form of the 'expiring' badge -- "Expires in 12 days" /
- * "Cancel in 12 days" -- shown by StatusBadge on both the list and the detail page.
- */
-export function expiringSoonLabel(isSubscription: boolean, days: number): string {
-  return expiringSoonLabelForKind(isSubscription ? 'subscription' : 'warranty', days);
+  return `${EXPIRY_VERB[kind]} ${expiryDate}`;
 }
 
 /**
@@ -292,12 +71,6 @@ export type BillingCycle = (typeof BILLING_CYCLES)[number];
 export function isBillingCycle(value: string): value is BillingCycle {
   return (BILLING_CYCLES as readonly string[]).includes(value);
 }
-
-/** The add/edit form's Billing <select> options. */
-export const BILLING_CYCLE_LABELS: Record<BillingCycle, string> = {
-  monthly: 'Monthly',
-  annual: 'Annual',
-};
 
 /**
  * v1.14.0 (spec BU, ruling P4). Which way a loan points. 'owed' is a debt the household owes --
@@ -350,7 +123,7 @@ export const LOAN_DIRECTION_LABELS: Record<LoanDirection, string> = {
 
 /**
  * v1.3.1: widened to include 'loan'. A loan's billing pair is its regular PAYMENT
- * (see BILLING_WORDING) -- the amount and the cadence, not an interest calculation.
+ * -- the amount and the cadence, not an interest calculation.
  *
  * v1.12.0 (ruling B4): an ALLOWLIST, not a negation. This read `kind !== 'warranty'`, and a
  * negative gate is a gate that admits every kind nobody has thought of yet: adding 'bill' under
@@ -358,11 +131,10 @@ export const LOAN_DIRECTION_LABELS: Record<LoanDirection, string> = {
  * error and no test failure. A bill's schedule REPLACES the cadence; it never sits beside it.
  *
  * This is still the ENTIRE server-side rule. assertBillingMatchesKind() in items.ts calls this
- * predicate, setItemTypeKind()'s clearing pass calls it, and both forms gate their fieldset on
- * it -- so one edit moves every one of them together. The rule lives here, in the app layer,
- * rather than in SQL, because a CHECK on warranty_items cannot see across to
- * warranty_item_types.kind; drizzle/0005_billing_cycle.sql's own header says so, which is why
- * widening it needs no DDL and no table rebuild (MUST-11.6).
+ * predicate and the forms gate their fields on it, so one edit moves them together. The rule
+ * lives here, in the app layer, rather than in SQL, because a CHECK on warranty_items cannot see
+ * across to warranty_item_types.kind; drizzle/0005_billing_cycle.sql's own header says so, which
+ * is why widening it needs no DDL and no table rebuild (MUST-11.6).
  */
 export function billingAllowedForKind(kind: ItemKind): boolean {
   return kind === 'subscription' || kind === 'contract' || kind === 'loan';
@@ -415,52 +187,8 @@ export function matchingAllowedForKind(kind: ItemKind): boolean {
 }
 
 /**
- * Refused when an update tries to move an item to a different type (v1.10.2). Lives here with
- * the rest of the kind wording, not in the action: MUST-19.11 keeps user-facing kind wording in
- * one place, and actions.ts has a test asserting its exports are all actions -- a string
- * constant exported from there breaks that guard for no reason.
- */
-export const ITEM_TYPE_IMMUTABLE_ERROR =
-  'The type cannot be changed after an item is saved. Delete this item and add it again to change its type.';
-
-/**
- * MUST-12.3: the second wording matrix, beside KIND_WORDING. The `warranty` row exists only
- * so the record is total; it is unreachable through the UI, because
- * billingAllowedForKind('warranty') is false.
- *
- * MUST-12.4: BILLING_CYCLE_LABELS (Monthly / Annual) is unchanged and shared -- the cadence
- * has the same name for a subscription and for a loan; only the noun around it differs.
- */
-const BILLING_WORDING: Record<ItemKind, { section: string; amount: string; monthly: string; annual: string }> = {
-  warranty: { section: 'Billing', amount: 'Amount', monthly: '/ month', annual: '/ year' },
-  subscription: { section: 'Billing', amount: 'Amount', monthly: '/ month', annual: '/ year' },
-  contract: { section: 'Billing', amount: 'Amount', monthly: '/ month', annual: '/ year' },
-  loan: { section: 'Payment', amount: 'Payment amount', monthly: 'per month', annual: 'per year' },
-  // Present only so the record is total, and unreachable: billingAllowedForKind('bill') is
-  // false, exactly as the `warranty` row's own comment above explains.
-  bill: { section: 'Billing', amount: 'Amount', monthly: '/ month', annual: '/ year' },
-};
-
-export function billingSectionLabelForKind(kind: ItemKind): string {
-  return BILLING_WORDING[kind].section;
-}
-
-export function billingAmountLabelForKind(kind: ItemKind): string {
-  return BILLING_WORDING[kind].amount;
-}
-
-/** Appended after the formatted amount: `${formatCents(cents)} ${billingCycleSuffixForKind(kind, cycle)}` -> "$15.99 / month". */
-export function billingCycleSuffixForKind(kind: ItemKind, cycle: BillingCycle): string {
-  return cycle === 'monthly' ? BILLING_WORDING[kind].monthly : BILLING_WORDING[kind].annual;
-}
-
-/**
  * The user-approved per-kind label shown in place of a blank end date when an item is
- * open-ended (the "no end date" / Lifetime checkbox, i.e. isLifetime = true). Deliberately a
- * SEPARATE matrix from KIND_WORDING's `openEnded` above: that one is the checkbox's own
- * label text ("Lifetime warranty", "Ongoing (no end date)", ...); this one is the short
- * word shown wherever the end date itself would otherwise render blank (list rows, the
- * detail page's end-date field) -- the two read very differently on purpose.
+ * open-ended (the "no end date" / Lifetime checkbox, i.e. isLifetime = true).
  */
 const OPEN_ENDED_DISPLAY_LABEL: Record<ItemKind, string> = {
   warranty: 'Lifetime',
@@ -476,48 +204,20 @@ export function openEndedDisplayLabel(kind: ItemKind): string {
 
 /**
  * v1.12.0: the four states an installment can be in. Declared HERE rather than beside the data
- * layer in installments.ts for the Ruling P4 reason that governs this whole module: the detail
- * page is a client component and calls installmentStateLabel(), so both the labels and the type
- * they are keyed by have to live somewhere that never imports @/db. installments.ts imports the
- * type from here; it does not redeclare it.
+ * layer in installments.ts for the Ruling P4 reason that governs this whole module: a client
+ * component words them, so the type has to live somewhere that never imports @/db.
  *
  * The state is DERIVED at read time, never stored -- see installmentStateFor() -- so there is no
  * column that can disagree with the dates it is computed from.
  */
 export type InstallmentState = 'paid' | 'overdue' | 'due_soon' | 'scheduled';
-export const INSTALLMENT_STATES: readonly InstallmentState[] = ['paid', 'overdue', 'due_soon', 'scheduled'];
-
-/** MUST-19.11: the one place the section is named. */
-export const INSTALLMENT_SECTION_LABEL = 'Installments';
-
-/** Spec 2026-09-30 §2.1. The create form's pair for a bill, and the detail page's add-installment form. */
-export const BILL_AMOUNT_DUE_LABEL = 'Amount due';
-export const BILL_DUE_DATE_LABEL = 'Due date';
-
-/** Spec 2026-09-30 §2.1. The bill detail page's summary rows, built from its installment rows. */
-export const BILL_NEXT_PAYMENT_LABEL = 'Next payment';
-export const BILL_OUTSTANDING_LABEL = 'Outstanding';
-
-/** Spec 2026-09-30 §2.1. Shown beside the add-installment form once an attached bill has filled it in. */
-export const BILL_INSTALLMENT_SUGGESTED_NOTICE = 'Suggested from the attached bill — check it and press Add installment.';
-
-const INSTALLMENT_STATE_LABELS: Record<InstallmentState, string> = {
-  paid: 'Paid',
-  overdue: 'Overdue',
-  due_soon: 'Due soon',
-  scheduled: 'Scheduled',
-};
-
-export function installmentStateLabel(state: InstallmentState): string {
-  return INSTALLMENT_STATE_LABELS[state];
-}
 
 /**
  * v1.12.0. Replaces the string literal 'Payment matching only applies to loans.' that was
- * hard-coded in warranties/actions.ts. Lives here with the rest of the kind wording, not in the
+ * hard-coded in the action. Lives here with the rest of the kind wording, not in the
  * action: MUST-19.11 keeps user-facing kind wording in one place, and actions.ts has a test
  * asserting its exports are all actions -- a string constant exported from there breaks that
- * guard for no reason. Same argument as ITEM_TYPE_IMMUTABLE_ERROR above.
+ * guard for no reason.
  */
 export const MATCHING_KIND_ERROR = 'Payment matching only applies to loans and bills.';
 
@@ -547,7 +247,7 @@ export const LOAN_ALREADY_LINKED_ERROR = 'That transaction is already assigned t
  * Feature-worded on purpose (MUST-19.11): the raw ItemTypeError clash message names a type by
  * ITS OWN name, which reads as an internal detail here, not an instruction anyone can act on.
  */
-export const LOAN_TYPE_UNAVAILABLE_ERROR = 'Add an item type of kind Loan under Settings → Item types first.';
+export const LOAN_TYPE_UNAVAILABLE_ERROR = 'Could not add that loan. Add it from Bills & loans instead.';
 
 /**
  * Addendum A, ruling A8. The wording 3efb23f wrote inline in assignToLoanAction, extracted so the

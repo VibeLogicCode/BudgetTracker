@@ -17,17 +17,20 @@ export interface ActionMenuItem {
 export function ActionMenu({
   label,
   subject,
+  primary = false,
   items,
 }: {
   label: string;
   /** What the menu acts on, read after the label: "More" for "Visa". Needed where a list repeats it. */
   subject?: string;
+  /** Filled, for a screen whose one main action is this menu. */
+  primary?: boolean;
   items: readonly ActionMenuItem[];
 }) {
   const safe = items.filter((item) => !item.danger);
   const danger = items.filter((item) => item.danger);
   return (
-    <RowMenu label={subject ? `${label} for ${subject}` : label} trigger={label}>
+    <RowMenu label={subject ? `${label} for ${subject}` : label} trigger={label} primary={primary}>
       {safe.map(menuItem)}
       {safe.length > 0 && danger.length > 0 ? <RowMenuDivider /> : null}
       {danger.map(menuItem)}

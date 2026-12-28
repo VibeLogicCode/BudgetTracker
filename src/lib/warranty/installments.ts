@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, isNotNull, isNull, lte } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { billInstallments, transactions, warrantyItemTypes, warrantyItems } from '@/db/schema';
 import { nowIso } from '@/lib/clock';
@@ -238,6 +238,44 @@ export function addInstallment(input: {
     .returning({ id: billInstallments.id })
     .get();
   return row.id;
+}
+
+/** Corrects a due date that is still to be paid. A paid one is a record of money that moved, so it stays. */
+export function updateInstallment(input: { id: number; dueDate: string; amountCents: number }): boolean {
+  assertInstallmentValues(input.dueDate, input.amountCents);
+  return (
+    getDb()
+      .update(billInstallments)
+      .set({ dueDate: input.dueDate, amountCents: input.amountCents })
+      .where(and(eq(billInstallments.id, input.id), isNull(billInstallments.paidAt), isNull(billInstallments.paidTxnId)))
+      .run().changes > 0
+  );
+}
+
+/**
+ * Takes back a mark a person just made. Not unmarkInstallmentPaid: that one also tells the payment
+ * rules to leave the due date alone from now on, which an undo has no business deciding.
+ */
+export function undoInstallmentPaid(id: number): boolean {
+  return (
+    getDb()
+      .update(billInstallments)
+      .set({ paidAt: null })
+      .where(and(eq(billInstallments.id, id), isNotNull(billInstallments.paidAt), isNull(billInstallments.paidTxnId)))
+      .run().changes > 0
+  );
+}
+
+/** The payment typed in with the mark, or null when nothing is linked or the bank sent it. */
+export function typedPaymentOf(installmentId: number): { txnId: number; addedAt: string } | null {
+  return (
+    getDb()
+      .select({ txnId: transactions.id, addedAt: transactions.createdAt })
+      .from(billInstallments)
+      .innerJoin(transactions, eq(transactions.id, billInstallments.paidTxnId))
+      .where(and(eq(billInstallments.id, installmentId), eq(transactions.origin, 'manual')))
+      .get() ?? null
+  );
 }
 
 /**

@@ -44,6 +44,12 @@ describe('Bar', () => {
     expect(container.querySelector('[data-part="within"]')?.className).toContain('bg-savings');
   });
 
+  it('is drawn thicker where it is the point of the page', () => {
+    const track = (ui: React.ReactElement) => render(ui).container.firstElementChild!.className;
+    expect(track(<Bar value={1} max={2} size="lg" />)).toContain('h-3');
+    expect(track(<Bar value={1} max={2} />)).not.toContain('h-3');
+  });
+
   it('is hidden from a screen reader unless it is given a name', () => {
     const { container } = render(<Bar value={1} max={2} />);
     expect(container.firstElementChild?.getAttribute('aria-hidden')).toBe('true');

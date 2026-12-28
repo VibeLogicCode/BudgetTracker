@@ -428,6 +428,11 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
         'decision on a review-by-merchant group reaches setRecurringMarks only, for the one merchant the group card names.',
     ],
     [
+      'src/app/(app)/bills/mark-actions.ts',
+      'Keep and Not a bill, on a line that names one store and asks whether its charges are a bill: a statement ' +
+        'about that MERCHANT. It reaches setRecurringMarks only, for a merchant the list is asking about right then.',
+    ],
+    [
       'src/lib/changes.ts',
       'Undo. It restores the exact rules one person\'s own change wrote or removed minutes ' +
         'earlier, and only through restoreExactRules: the rules it puts back are the ones a snapshot saw before ' +

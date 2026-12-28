@@ -77,7 +77,7 @@ describe("MUST-13.1' G1: the rate is multiplied in exactly two places", () => {
         if (relative === 'src/lib/loans/interest.ts') return false;
         // readInterestRateBps parses a typed percentage into basis points. That is a unit
         // conversion at the edge, not an interest calculation.
-        if (relative === 'src/app/(app)/warranties/actions.ts') return false;
+        if (relative === 'src/app/(app)/bills/item-actions.ts') return false;
         // formatRateBps: the single display division, which exists precisely so this guard has
         // one result to allow instead of three scattered through components.
         if (relative === 'src/lib/money.ts') return false;
@@ -261,17 +261,17 @@ describe("MUST-13.1' G4: the copy no longer claims the app does no interest math
       ['src/db/schema.ts', /interest_rate_bps is DISPLAY ONLY/],
       ['src/lib/loans.ts', /MUST-13\.1: interest_rate_bps is DISPLAY ONLY/],
       ['src/lib/warranty/items.ts', /interestRateBps is basis points and is DISPLAY ONLY/],
-      ['src/app/(app)/warranties/[id]/warranty-detail-client.tsx', /does no interest math/],
-      ['src/app/(app)/warranties/new/new-warranty-client.tsx', /does no interest math/],
+      ['src/app/(app)/bills/[id]/edit-item.tsx', /does no interest math/],
+      ['src/app/(app)/bills/new/loan-form.tsx', /does no interest math/],
       /*
         v1.48.0, D1. Ruling I5's "no default" is withdrawn, so the two hints that invited a person
         to leave the basis unset are now false as well: the form insists on one the moment a rate
         is typed. Same rule as the five above -- the specific stale sentence, not the words.
       */
-      ['src/app/(app)/warranties/new/new-warranty-client.tsx', /Leave unset to keep the rate for reference only/],
-      ['src/app/(app)/warranties/new/new-warranty-client.tsx', /Set how it is charged below to see interest estimates/],
+      ['src/app/(app)/bills/new/loan-form.tsx', /Leave unset to keep the rate for reference only/],
+      ['src/app/(app)/bills/new/loan-form.tsx', /Set how it is charged below to see interest estimates/],
       [
-        'src/app/(app)/warranties/[id]/warranty-detail-client.tsx',
+        'src/app/(app)/bills/[id]/edit-item.tsx',
         /Leave this unset and the rate is shown for reference only/,
       ],
     ];

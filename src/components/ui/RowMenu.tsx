@@ -63,11 +63,14 @@ const ROW_TRIGGER_CLASS =
 
 /** v1.59.0: the trigger when it is a labelled button ("Actions") rather than the kebab. */
 const LABELLED_TRIGGER_CLASS = buttonClass('secondary', 'sm', 'min-h-11 sm:min-h-0');
+/** When opening the menu is the one main action of the screen, like Add. */
+const PRIMARY_TRIGGER_CLASS = buttonClass('primary');
 
 export function RowMenu({
   label,
   row,
   trigger: triggerText,
+  primary = false,
   children,
 }: {
   label: string;
@@ -83,6 +86,8 @@ export function RowMenu({
    * stays the accessible name, so it should begin with the visible text ("Actions for Household").
    */
   trigger?: ReactNode;
+  /** With `trigger`: filled, for the one main action of a screen. */
+  primary?: boolean;
   children: ReactNode;
 }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -209,7 +214,7 @@ export function RowMenu({
             row
               ? (row.className ?? ROW_TRIGGER_CLASS)
               : triggerText !== undefined
-                ? LABELLED_TRIGGER_CLASS
+                ? primary ? PRIMARY_TRIGGER_CLASS : LABELLED_TRIGGER_CLASS
                 : 'inline-flex h-11 w-11 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-ink sm:h-8 sm:w-8'
           }
         >

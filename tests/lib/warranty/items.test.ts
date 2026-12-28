@@ -29,7 +29,7 @@ import { receiptFileExists } from '@/lib/warranty/receipts';
 import { findStagedReceipt, readSidecar, writeSidecar, writeStagedReceipt } from '@/lib/warranty/staging';
 import { drainOcrQueue, ocrQueueDepth, resetOcrQueueForTests } from '@/lib/warranty/ocr/queue';
 import { setOcrEngineForTests } from '@/lib/warranty/ocr/engine';
-import { createItemType, renameItemType } from '@/lib/warranty/types';
+import { createItemType } from '@/lib/warranty/types';
 import { MAX_RECEIPT_BYTES } from '@/lib/warranty/receipts';
 import { INSTALLMENT_KIND_ERROR, LOAN_DIRECTION_KIND_ERROR } from '@/lib/warranty/constants';
 
@@ -453,20 +453,6 @@ describe('item types (delta T6)', () => {
     expect(row.typeId).toBe(type.id);
     expect(row.typeName).toBe('Laptop Items');
     expect(row.isSubscription).toBe(false);
-  });
-
-  it('renaming a type changes typeName on the next read with no FTS row change', () => {
-    const type = createItemType('Gadget Items', 'warranty');
-    const id = createWarrantyItem(input({ typeId: type.id, name: 'Rename Probe Item' }));
-    const before = current!.db.get<{ c: number }>(
-      sql`select count(*) as c from warranty_search where warranty_search match ${'"Probe"'}`,
-    );
-    renameItemType(type.id, 'Gizmo Items');
-    expect(getWarrantyItem(id, HOUSEHOLD)?.typeName).toBe('Gizmo Items');
-    const after = current!.db.get<{ c: number }>(
-      sql`select count(*) as c from warranty_search where warranty_search match ${'"Probe"'}`,
-    );
-    expect(after.c).toBe(before.c);
   });
 });
 

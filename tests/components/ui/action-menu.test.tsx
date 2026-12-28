@@ -23,6 +23,17 @@ describe('ActionMenu', () => {
     expect(button.textContent).toBe('More');
   });
 
+  it('is filled when it is the main action of its screen, and plain otherwise', () => {
+    render(
+      <>
+        <ActionMenu label="Add" primary items={[{ label: 'Loan', href: '/bills/new?kind=loan' }]} />
+        <ActionMenu label="More" items={[{ label: 'Edit…', onSelect: () => {} }]} />
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'Add' }).className).toContain('btn--primary');
+    expect(screen.getByRole('button', { name: 'More' }).className).toContain('btn--secondary');
+  });
+
   it('draws a danger item last and red, under a divider, even when it was given first', () => {
     render(
       <ActionMenu

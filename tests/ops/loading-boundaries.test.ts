@@ -71,10 +71,10 @@ describe('a streaming boundary never swallows a 404', () => {
     const covers = (loadingDir: string, pageDir: string): boolean =>
       pageDir === loadingDir || pageDir.startsWith(`${loadingDir}/`);
 
-    expect(covers('src/app/(app)/warranties', 'src/app/(app)/warranties/[id]')).toBe(true);
-    expect(covers('src/app/(app)/warranties', 'src/app/(app)/warranties')).toBe(true);
+    expect(covers('src/app/(app)/bills', 'src/app/(app)/bills/[id]')).toBe(true);
+    expect(covers('src/app/(app)/bills', 'src/app/(app)/bills')).toBe(true);
     // And does not fire on a sibling, or on a directory that merely shares a prefix.
-    expect(covers('src/app/(app)/warranties', 'src/app/(app)/budgets')).toBe(false);
-    expect(covers('src/app/(app)/warrant', 'src/app/(app)/warranties/[id]')).toBe(false);
+    expect(covers('src/app/(app)/bills', 'src/app/(app)/budgets')).toBe(false);
+    expect(covers('src/app/(app)/bill', 'src/app/(app)/bills/[id]')).toBe(false);
   });
 });

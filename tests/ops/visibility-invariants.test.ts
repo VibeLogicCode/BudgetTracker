@@ -143,17 +143,17 @@ const EXEMPT: { file: string; fn: string; why: string }[] = [
   {
     file: 'src/lib/warranty/items.ts',
     fn: 'getWarrantyReceipt',
-    why: 'internal resolver: warranties/actions.ts (deleteReceiptAction, reRunOcrAction) and api/warranties/receipts/[id]/route.ts use it only to find the receipt\'s parent item id, then check canActOnOwner(getWarrantyItem(item.id, viewer)) before acting on or returning it.',
+    why: 'internal resolver: bills/item-actions.ts (deleteReceiptAction, reRunOcrAction) and api/warranties/receipts/[id]/route.ts use it only to find the receipt\'s parent item id, then check canActOnOwner(getWarrantyItem(item.id, viewer)) before acting on or returning it.',
   },
   {
     file: 'src/lib/warranty/items.ts',
     fn: 'listWarrantyReceipts',
-    why: 'internal resolver: warranties/[id]/page.tsx calls it only with item.id after getWarrantyItem(id, viewer) already returned non-null for this viewer, so the id it receives was already viewer-checked.',
+    why: 'internal resolver: bills/[id]/page.tsx calls it only with item.id after getWarrantyItem(id, viewer) already returned non-null for this viewer, so the id it receives was already viewer-checked.',
   },
   {
     file: 'src/lib/loans.ts',
     fn: 'listLoanRules',
-    why: 'internal resolver: warranties/[id]/page.tsx and warranties/actions.ts call it only with item.id after getWarrantyItem(id, viewer) already confirmed the viewer may see this item.',
+    why: 'internal resolver: bills/[id]/page.tsx and bills/item-actions.ts call it only with item.id after getWarrantyItem(id, viewer) already confirmed the viewer may see this item.',
   },
   {
     file: 'src/lib/transactions.ts',

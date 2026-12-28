@@ -51,7 +51,7 @@ function stripControlChars(value: string): string {
  *      survives term-splitting untouched and gets wrapped as its own literal quoted phrase;
  *      SQLite's FTS5 tokenizer then raises a genuine driver-level syntax error for that
  *      phrase (verified directly against better-sqlite3). Without this scrub, a request
- *      like GET /warranties?q=%00 would depend entirely on the safety net below instead of
+ *      like GET /bills?q=%00 would depend entirely on the safety net below instead of
  *      never producing a malformed query in the first place.
  *   1. trim, cap the raw input at 200 characters, split on whitespace
  *   2. drop empty terms; nothing left -> null (the caller omits MATCH entirely)

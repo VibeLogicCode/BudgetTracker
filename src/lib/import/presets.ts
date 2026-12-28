@@ -412,8 +412,7 @@ export interface DeleteProfileResult {
  * least one test import, so imports.profileId would already reference it and the refusal
  * reproduced the exact "stays forever" symptom being fixed. Both FK columns
  * (accounts.importProfileId, imports.profileId) are nullable, so instead of refusing this
- * clears them and deletes, all in one transaction (same idiom as
- * src/lib/warranty/types.ts's setItemTypeKind) so a crash mid-way never leaves a row nulled
+ * clears them and deletes, all in one transaction, so a crash mid-way never leaves a row nulled
  * out without the profile actually being gone, or vice versa. Built-ins are still refused --
  * they are shared rows, same guard as updateProfileMapping above.
  */

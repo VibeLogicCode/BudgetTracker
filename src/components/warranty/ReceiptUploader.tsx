@@ -103,7 +103,7 @@ function chipDate(iso: string, withYear = true): string {
 
 export const POLL_INTERVAL_MS = 1500;
 export const POLL_GIVE_UP_MS = 180_000;
-export const POLL_GIVE_UP_MESSAGE = 'Still processing — save now and re-run OCR from the item page.';
+export const POLL_GIVE_UP_MESSAGE = 'Still reading. Save now, and press Read again on its page later.';
 export const READING_MESSAGE =
   "Reading receipt… you can fill this in and save now; suggestions will appear when it's done.";
 /**

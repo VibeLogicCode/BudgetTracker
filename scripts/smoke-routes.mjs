@@ -26,7 +26,7 @@ export const SESSION_COOKIE_NAME = 'bt_session';
  */
 export const GARBAGE_TOKEN = 'not-a-real-session-token-00000000000000000000000';
 
-// 30 page routes (walked src/app/**/page.tsx). Default: 307 (-> /login) with no cookie, 200
+// Page routes (walked src/app/**/page.tsx). Default: 307 (-> /login) with no cookie, 200
 // with a valid session. Listed exceptions were derived by reading each page's own redirect
 // logic, not guessed -- see the smoke report for the source lines behind each one.
 export const DEFAULT_PAGES = [
@@ -34,14 +34,12 @@ export const DEFAULT_PAGES = [
   '/transactions',
   '/budgets',
   '/reports',
-  '/insights',
-  '/insights/recurring',
   '/goals',
   '/goals/new',
   '/import',
   '/import/wizard',
-  '/warranties',
-  '/warranties/new',
+  '/bills',
+  '/bills/new',
   '/help',
   '/settings',
   '/settings/about',
@@ -52,7 +50,6 @@ export const DEFAULT_PAGES = [
   '/settings/categories',
   '/settings/connections',
   '/settings/formats',
-  '/settings/item-types',
   '/settings/local-ai',
   '/settings/merchant-rules',
   '/settings/notifications',
@@ -84,8 +81,11 @@ export const SPECIAL_PAGES = [
   // anonymous GET to /login; requireUser() passes for the seeded admin but
   // mustChangePassword is false, so the page itself redirects to /dashboard.
   ['/change-password', [307], [307]],
-  // src/app/(app)/warranties/[id]/page.tsx: an id matching no row calls notFound().
-  ['/warranties/999999', [307], [404]],
+  // src/app/(app)/bills/[id]/page.tsx: an id matching no row calls notFound().
+  ['/bills/999999', [307], [404]],
+  // src/lib/old-addresses.ts: a bookmark from before the move, answered by next.config.ts.
+  ['/warranties', [307], [307]],
+  ['/insights', [307], [307]],
 ];
 
 // 8 safe API GETs (spec's "Proposed smoke test" route list; v1.63.0 adds the year-end pair;

@@ -15,9 +15,7 @@ import { BILL_ARCHIVED_CATEGORY_NOTE, findInstallmentItem, recordInstallmentPaym
 import { listCategories } from '@/lib/categories';
 
 /**
- * v1.13.0 rulings R8 and R11. Its own 'use server' file rather than an addition to
- * warranties/actions.ts because BOTH the dashboard's Coming-up card and the item detail page invoke
- * it, and a shared action that lives inside one page's folder reads as belonging to that page.
+ * v1.13.0 rulings R8 and R11. Paying a due date with one tap, and the category a bill files under.
  *
  * tests/ops/use-server-exports.test.ts requires every export here to be an async function -- so the
  * state interface below is a type, and CROSS_ORIGIN_ERROR is imported from @/lib/auth/csrf (the
@@ -100,8 +98,8 @@ export async function recordBillPaymentAction(
 
   revalidatePath('/dashboard');
   revalidatePath('/transactions');
-  revalidatePath('/warranties');
-  revalidatePath(`/warranties/${target.itemId}`);
+  revalidatePath('/bills');
+  revalidatePath(`/bills/${target.itemId}`);
   const recorded = 'Payment recorded and the installment marked paid.';
   return { message: result.categoryLeftForReview ? `${recorded} ${BILL_ARCHIVED_CATEGORY_NOTE}` : recorded };
 }
@@ -136,6 +134,7 @@ export async function setBillCategoryAction(
 
   setBudgetCategory(parsed.data, categoryId);
   revalidatePath('/budgets');
-  revalidatePath(`/warranties/${parsed.data}`);
+  revalidatePath('/bills');
+  revalidatePath(`/bills/${parsed.data}`);
   return { message: categoryId === null ? 'Budget link removed.' : 'Budget category linked.' };
 }

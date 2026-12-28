@@ -10,11 +10,9 @@ import type { WarrantyStatus } from '@/lib/warranty/expiry';
  * live" filter takes.
  *
  * MUST-2.2: SERVER-ONLY, and that is the entire reason this file exists instead of the ladder
- * living next to warrantyStatus(). Three `'use client'` files reach expiry.ts -- warranties-client
- * and new-warranty-client directly, warranty-detail-client through StatusBadge (which carries no
- * directive of its own but is only ever rendered from a client component, so it lands in the
- * bundle all the same) -- and exporting a drizzle predicate FROM expiry.ts would put @/db/schema
- * and drizzle's SQL builder in that bundle for the sake of a badge: the MUST-2.1 hazard, and
+ * living next to warrantyStatus(). A `'use client'` form reaches expiry.ts for the date it works
+ * out, and exporting a drizzle predicate FROM expiry.ts would put @/db/schema and drizzle's SQL
+ * builder in that bundle for the sake of one date: the MUST-2.1 hazard, and
  * controller ruling V2's reason for a new leaf module. The dependency runs ONE WAY: this module
  * imports expiry.ts, never the reverse.
  *

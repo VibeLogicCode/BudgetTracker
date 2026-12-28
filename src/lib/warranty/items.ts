@@ -510,7 +510,7 @@ function assertBalanceAnchorPairing(currentBalanceCents: number | null, balanceU
 
 /**
  * v1.13.0 ruling R2/R3: `viewer` is REQUIRED, and null for another owner id. That null is what turns
- * src/app/(app)/warranties/[id]/page.tsx into a notFound() with no extra branch on the page -- the
+ * src/app/(app)/bills/[id]/page.tsx into a notFound() with no extra branch on the page -- the
  * review's confirmed-exploitable finding (SEC-1) closes here, in the query, rather than in a check a
  * future page could forget to copy.
  */

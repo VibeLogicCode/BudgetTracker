@@ -15,8 +15,11 @@ import {
   markInstallmentPaid,
   recordInstallmentPayment,
   removeInstallment,
+  typedPaymentOf,
+  undoInstallmentPaid,
   unmarkInstallmentPaid,
   unpaidInstallments,
+  updateInstallment,
 } from '@/lib/warranty/installments';
 
 /** This suite is entirely about the installment/payment mechanics, not visibility. */
@@ -570,5 +573,42 @@ describe('recordInstallmentPayment vs the merchant matcher (fix round 2)', () =>
     expect(countTransactions()).toBe(before);
     expect(paidTxnIdOf(installmentId)).toBeNull();
     expect(listInstallments(itemId, '2026-08-27', 30).find((r) => r.id === installmentId)?.paidAt).toBeNull();
+  });
+});
+
+describe('updateInstallment', () => {
+  it('changes an unpaid due date, and leaves a paid one alone', () => {
+    const { userId } = setup();
+    const id = addInstallment({ itemId: billItem(userId), dueDate: '2026-09-30', amountCents: 95_000, at: NOW });
+    expect(updateInstallment({ id, dueDate: '2026-10-05', amountCents: 97_500 })).toBe(true);
+    markInstallmentPaid(id, NOW);
+    expect(updateInstallment({ id, dueDate: '2026-12-01', amountCents: 1 })).toBe(false);
+    expect(current!.sqlite.prepare('select due_date, amount_cents from bill_installments').get()).toEqual({ due_date: '2026-10-05', amount_cents: 97_500 });
+  });
+
+  it('holds a change to the rules a new one follows', () => {
+    const { userId } = setup();
+    const id = addInstallment({ itemId: billItem(userId), dueDate: '2026-09-30', amountCents: 95_000, at: NOW });
+    expect(() => updateInstallment({ id, dueDate: 'soon', amountCents: 95_000 })).toThrow('Due date must be YYYY-MM-DD');
+    expect(() => updateInstallment({ id, dueDate: '2026-09-30', amountCents: 0 })).toThrow('Amount must be more than zero.');
+  });
+});
+
+describe('undoInstallmentPaid', () => {
+  it('takes back a mark without telling the payment rules to stay away, and only a mark with no payment', () => {
+    const { userId } = setup();
+    const itemId = billItem(userId);
+    const id = addInstallment({ itemId, dueDate: '2026-09-30', amountCents: 95_000, at: NOW });
+    expect(undoInstallmentPaid(id)).toBe(false);
+    markInstallmentPaid(id, NOW);
+    expect(undoInstallmentPaid(id)).toBe(true);
+    expect(current!.sqlite.prepare('select paid_at, unlinked_at from bill_installments').get()).toEqual({ paid_at: null, unlinked_at: null });
+
+    const accountId = insertTestAccount(current!.db);
+    recordInstallmentPayment({ installmentId: id, accountId, userId, today: TODAY, actorRole: 'admin' });
+    expect(undoInstallmentPaid(id)).toBe(false);
+    expect(typedPaymentOf(id)).not.toBeNull();
+    current!.sqlite.prepare("update transactions set origin = 'csv'").run();
+    expect(typedPaymentOf(id)).toBeNull();
   });
 });

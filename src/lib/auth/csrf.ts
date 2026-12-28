@@ -6,7 +6,7 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * Canonical wording for a rejected cross-origin mutation. Lives here (a plain module, not a
  * 'use server' file) so every server-actions module can import it as a private constant —
  * Next 15 permits ONLY async function exports from a 'use server' file, so those modules may
- * never `export` this themselves (see src/app/(app)/warranties/actions.ts).
+ * never `export` this themselves (see src/app/(app)/bills/item-actions.ts).
  */
 export const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
 

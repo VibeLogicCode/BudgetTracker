@@ -10,11 +10,14 @@ export function Bar({
   value,
   max,
   tone = 'accent',
+  size = 'md',
   label,
 }: {
   value: number;
   max: number;
   tone?: BarFill;
+  /** `lg` for the one bar a page is about. */
+  size?: 'md' | 'lg';
   /** A sentence for a screen reader. Leave it out when the same figures are written beside the bar. */
   label?: string;
 }) {
@@ -24,7 +27,7 @@ export function Bar({
   return (
     <div
       {...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
-      className="flex h-2 w-full gap-0.5 overflow-hidden rounded-[3px] bg-bar-track"
+      className={`flex w-full gap-0.5 overflow-hidden rounded-[3px] bg-bar-track ${size === 'lg' ? 'h-3' : 'h-2'}`}
     >
       {within > 0 ? <span data-part="within" style={{ width: `${within}%` }} className={FILL[tone]} /> : null}
       {over ? <span data-part="over" style={{ width: `${100 - within}%` }} className="bg-negative-bar" /> : null}

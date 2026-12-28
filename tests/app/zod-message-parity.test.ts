@@ -34,10 +34,9 @@ const { createSession, SESSION_COOKIE_NAME } = await import('@/lib/auth/session'
 const notifications = await import('@/app/(app)/settings/notifications/actions');
 const backups = await import('@/app/(app)/settings/backups/actions');
 const accounts = await import('@/app/(app)/settings/accounts/actions');
-const itemTypes = await import('@/app/(app)/settings/item-types/actions');
 const users = await import('@/app/(app)/settings/users/actions');
 const transactions = await import('@/app/(app)/transactions/actions');
-const warranties = await import('@/app/(app)/warranties/actions');
+const items = await import('@/app/(app)/bills/item-actions');
 const { POST: previewRoute } = await import('@/app/api/import/preview/route');
 const { POST: commitRoute } = await import('@/app/api/import/commit/route');
 const { POST: batchCommitRoute } = await import('@/app/api/import/batch/commit/route');
@@ -153,12 +152,6 @@ describe('other settings actions', () => {
     expect(await accounts.createAccountAction({}, form(entries))).toEqual({ error: 'String must contain at most 80 character(s)' });
   });
 
-  it('createItemTypeAction with an unknown kind', async () => {
-    expect(await itemTypes.createItemTypeAction({}, form({ name: 'Boats', kind: 'boat' }))).toEqual({
-      error: "Invalid enum value. Expected 'warranty' | 'subscription' | 'contract' | 'loan' | 'bill', received 'boat'",
-    });
-  });
-
   it('createUserAction with an unknown role', async () => {
     const entries = { name: 'Alex', username: 'alex', password: 'long-enough-passphrase', role: 'root' };
     expect(await users.createUserAction({}, form(entries))).toEqual({
@@ -181,6 +174,7 @@ describe('transactions and items', () => {
 
   it('createWarrantyAction with a long name', async () => {
     const entries = {
+      kind: 'warranty',
       name: 'n'.repeat(201),
       vendor: 'Maple Appliances',
       model: '',
@@ -194,7 +188,7 @@ describe('transactions and items', () => {
       staged: '[]',
       interestRateBasis: 'apr_monthly',
     };
-    expect(await warranties.createWarrantyAction({}, form(entries))).toEqual({
+    expect(await items.createWarrantyAction({}, form(entries))).toEqual({
       error: 'String must contain at most 200 character(s)',
     });
   });

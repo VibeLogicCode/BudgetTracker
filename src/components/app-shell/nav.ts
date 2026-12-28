@@ -32,7 +32,7 @@ export const NAV: readonly NavItem[] = [
   place('home', DashboardIcon),
   place('transactions', TransactionsIcon, ['/import']),
   place('budget', BudgetsIcon, ['/goals']),
-  place('bills', BillsIcon, ['/warranties', '/insights']),
+  place('bills', BillsIcon),
   place('reports', ReportsIcon),
   place('settings', SettingsIcon),
   place('help', InfoIcon),

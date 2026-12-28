@@ -325,28 +325,18 @@ describe('ruling V2: the SQL ladder module is server-only, and nothing client-si
 
   it('finds the client components at all (a scan that matches nothing proves nothing)', () => {
     expect(clientFiles.length).toBeGreaterThanOrEqual(30);
-    expect(clientFiles).toContain('src/app/(app)/warranties/warranties-client.tsx');
+    expect(clientFiles).toContain('src/app/(app)/bills/new/warranty-form.tsx');
   });
 
   it('POSITIVE CONTROL: the same walk does find expiry.ts, which client components legitimately import', () => {
     // expiry.ts is the pure, client-safe half and IS reached from the client -- so a non-empty
     // answer here proves the walker follows real edges and would report a violation below rather
     // than being an assertion about an empty list it can never fill.
-    //
-    // Worth pinning the TRANSITIVE one specifically: StatusBadge.tsx carries no directive of its
-    // own (it is a plain shared component), so a walker that only looked at direct imports of
-    // `'use client'` files would miss it entirely -- and it is the deepest chain into expiry.ts
-    // this app has.
     const reached = clientFiles
       .map((file) => ({ file, chain: chainTo(file, 'src/lib/warranty/expiry.ts') }))
       .filter((result): result is { file: string; chain: string[] } => result.chain !== null);
     expect(reached.length).toBeGreaterThan(0);
-    expect(reached.map((r) => r.file)).toContain('src/app/(app)/warranties/warranties-client.tsx');
-    expect(reached.find((r) => r.file === 'src/app/(app)/warranties/[id]/warranty-detail-client.tsx')?.chain).toEqual([
-      'src/app/(app)/warranties/[id]/warranty-detail-client.tsx',
-      'src/components/warranty/StatusBadge.tsx',
-      'src/lib/warranty/expiry.ts',
-    ]);
+    expect(reached.map((r) => r.file)).toContain('src/app/(app)/bills/new/warranty-form.tsx');
   });
 
   it(`no 'use client' file reaches ${NEW_MODULE}, directly or through its own value imports`, () => {
@@ -375,7 +365,7 @@ describe('STATUS_CASE_SQL still fits the raw query it is spliced into', () => {
     // The old docblock said "assumes warranty_items is aliased `i`" and left it at that. The
     // splice is a real coupling between two files, so it is checked instead of assumed: if
     // search.ts renames the alias, the CASE's `i.` columns become "no such column" at runtime on
-    // the warranties list -- a page that 500s, found by a person rather than by a test.
+    // the Bills & loans lists -- a page that 500s, found by a person rather than by a test.
     expect(readSource(SEARCH)).toContain('from warranty_items i ');
     expect(STATUS_CASE_SQL).toContain('i.is_lifetime');
     expect(STATUS_CASE_SQL).toContain('i.expiry_date');

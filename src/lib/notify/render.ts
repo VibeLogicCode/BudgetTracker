@@ -940,7 +940,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
           ...lines,
           ...more(input.more),
           '',
-          'Open the loan and use Reconcile to a statement. Until then its figures are an estimate on top of an old one.',
+          'Open the loan and use Update balance. Until then its figures are an estimate on top of an old one.',
         ].join('\n'),
       };
     }

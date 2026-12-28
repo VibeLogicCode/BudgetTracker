@@ -6,7 +6,7 @@ import { OLD_ADDRESSES } from '@/lib/old-addresses';
 import { PLACES } from '@/lib/places';
 
 /** Pages a later part of the redesign creates. Empty once every page exists. */
-const PENDING: readonly string[] = ['/bills'];
+const PENDING: readonly string[] = [];
 
 const pathOf = (address: string) => address.split(/[?#]/)[0];
 
@@ -59,6 +59,19 @@ describe('old addresses', () => {
 
   it('sends /review to the Review tab', () => {
     expect(OLD_ADDRESSES).toContainEqual({ source: '/review', destination: PLACES.review.href });
+  });
+
+  it('sends each old bills, loans and insights address to its new page', () => {
+    const to = (source: string) => OLD_ADDRESSES.find((entry) => entry.source === source)?.destination;
+    expect(to('/warranties')).toBe('/bills');
+    expect(to('/warranties/new')).toBe('/bills/new?kind=warranty');
+    expect(to('/warranties/:id')).toBe('/bills/:id');
+    expect(to('/insights')).toBe('/bills');
+    expect(to('/insights/recurring')).toBe('/bills');
+    expect(to('/settings/item-types')).toBe('/settings');
+    // First match wins, and "new" also looks like an id.
+    const order = OLD_ADDRESSES.map((entry) => entry.source);
+    expect(order.indexOf('/warranties/new')).toBeLessThan(order.indexOf('/warranties/:id'));
   });
 
   it('is what the server redirects by, and never permanently', async () => {
