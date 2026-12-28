@@ -342,9 +342,9 @@ export function createProfile(input: { name: string; institution: string; mappin
 
 export function updateProfileMapping(profileId: number, mapping: ImportMapping): void {
   const existing = getProfile(profileId);
-  if (!existing) throw new Error(`No import profile ${profileId}`);
+  if (!existing) throw new Error(`No bank file format ${profileId}`);
   if (existing.isBuiltin) {
-    throw new Error('Built-in profiles are shared and cannot be edited in place — fork it instead');
+    throw new Error('A format that came with the app cannot be changed; save a copy instead');
   }
   getDb()
     .update(importProfiles)
@@ -369,7 +369,7 @@ export function updateProfileMapping(profileId: number, mapping: ImportMapping):
  */
 export function setProfileActive(profileId: number, isActive: boolean): void {
   const existing = getProfile(profileId);
-  if (!existing) throw new Error(`No import profile ${profileId}`);
+  if (!existing) throw new Error(`No bank file format ${profileId}`);
   getDb().update(importProfiles).set({ isActive }).where(eq(importProfiles.id, profileId)).run();
 }
 
@@ -418,9 +418,9 @@ export interface DeleteProfileResult {
  */
 export function deleteProfile(profileId: number): DeleteProfileResult {
   const existing = getProfile(profileId);
-  if (!existing) throw new Error(`No import profile ${profileId}`);
+  if (!existing) throw new Error(`No bank file format ${profileId}`);
   if (existing.isBuiltin) {
-    throw new Error('Built-in profiles are shared and cannot be deleted');
+    throw new Error('A format that came with the app cannot be deleted');
   }
 
   return getDb().transaction((tx) => {
@@ -451,7 +451,7 @@ export function mappingsEqual(a: ImportMapping, b: ImportMapping): boolean {
  */
 export function forkProfileIfBuiltin(input: { profileId: number; accountId?: number; accountName: string; mapping: ImportMapping }): number {
   const existing = getProfile(input.profileId);
-  if (!existing) throw new Error(`No import profile ${input.profileId}`);
+  if (!existing) throw new Error(`No bank file format ${input.profileId}`);
   // existing.mapping is only null for a row whose stored JSON is unreadable (see
   // ProfileRecord's doc comment) — the profile picker never offers one of those, so this is
   // a defensive fallthrough, not the normal path: treat it the same as "different mapping"

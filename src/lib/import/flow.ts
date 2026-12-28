@@ -134,7 +134,7 @@ export function commitStagedImport(input: {
   // columns are to be saved as a new one; any other CSV posted without one is refused here, so the
   // route's relaxed check cannot let one through.
   if (!ofx && (input.mapping === null || (input.profileId === null && input.newFormatFor === undefined))) {
-    throw new Error('Choose an import profile for this file.');
+    throw new Error('Choose a bank file format for this file.');
   }
   const parsed = ofx ?? parseCsv(buf, input.mapping as ImportMapping);
   const hashed = computeRowHashes(input.accountId, parsed.rows);

@@ -465,7 +465,7 @@ export function parseProfilesPack(input: unknown): ProfilesPack {
   const declared = Array.isArray(record.profiles) ? record.profiles.length : 0;
   if (declared > MAX_PACK_PROFILES) {
     throw new PackFormatError(
-      `This profiles pack has ${declared} profiles, more than this install will import at once (${MAX_PACK_PROFILES}). Split it into smaller packs.`,
+      `This pack has ${declared} bank file formats, more than this install will import at once (${MAX_PACK_PROFILES}). Split it into smaller packs.`,
     );
   }
   const parsed = z
@@ -481,7 +481,7 @@ export function parseProfilesPack(input: unknown): ProfilesPack {
     })
     .safeParse(record);
   if (!parsed.success) {
-    throw new PackFormatError(`This profiles pack is malformed: ${parsed.error.issues[0]?.message ?? 'unexpected shape'}.`);
+    throw new PackFormatError(`This pack of bank file formats is malformed: ${parsed.error.issues[0]?.message ?? 'unexpected shape'}.`);
   }
   return {
     format: PROFILES_PACK_FORMAT,

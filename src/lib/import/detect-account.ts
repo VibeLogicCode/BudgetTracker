@@ -101,7 +101,7 @@ function decide(input: {
       return {
         account: { id: only.id, name: only.name },
         confidence: 'likely',
-        reason: `${only.name} is the only account that uses this import profile.`,
+        reason: `${only.name} is the only account that uses this bank file format.`,
         scores,
       };
     }
@@ -109,7 +109,7 @@ function decide(input: {
       return {
         account: null,
         confidence: 'none',
-        reason: `${pinned.length} accounts use this import profile (${pinned.map((a) => a.name).join(', ')}) — more than one could be right, so pick the account yourself.`,
+        reason: `${pinned.length} accounts use this bank file format (${pinned.map((a) => a.name).join(', ')}) — more than one could be right, so pick the account yourself.`,
         scores,
       };
     }

@@ -185,6 +185,6 @@ describe('pack parsing', () => {
       skipRules: null,
     };
     const profiles = { format: PROFILES_PACK_FORMAT, version: 1, profiles: [{ name: 'Maple CU', institution: 'Maple Credit Union', mapping: noDateCol }] };
-    expect(thrown(() => parseProfilesPack(profiles))).toBe('This profiles pack is malformed: Required.');
+    expect(thrown(() => parseProfilesPack(profiles))).toBe('This pack of bank file formats is malformed: Required.');
   });
 });

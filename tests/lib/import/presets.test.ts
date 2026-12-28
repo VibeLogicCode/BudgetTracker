@@ -305,7 +305,7 @@ describe('deleteProfile (a mapping could not previously be deleted by anyone; cl
   it('refuses to delete a built-in profile', () => {
     current = createSeededTestDb();
     const builtin = getProfileByName('TD Visa')!;
-    expect(() => deleteProfile(builtin.id)).toThrowError(/built-in/i);
+    expect(() => deleteProfile(builtin.id)).toThrowError(/came with the app/i);
     expect(listProfiles()).toHaveLength(7);
   });
 
@@ -385,7 +385,7 @@ describe('deleteProfile (a mapping could not previously be deleted by anyone; cl
 
   it('throws for an unknown profile id', () => {
     current = createSeededTestDb();
-    expect(() => deleteProfile(999999)).toThrowError(/no import profile/i);
+    expect(() => deleteProfile(999999)).toThrowError(/no bank file format/i);
   });
 });
 
@@ -503,7 +503,7 @@ describe('isActive / setProfileActive (spec 2026-08-22 v1.6.0, MUST-4.1-4.3: map
 
   it('throws for an unknown profile id instead of silently no-op-ing', () => {
     current = createSeededTestDb();
-    expect(() => setProfileActive(999999, false)).toThrowError(/no import profile/i);
+    expect(() => setProfileActive(999999, false)).toThrowError(/no bank file format/i);
   });
 
   it('leaves an account pinned to the profile UNTOUCHED in the database -- deactivation is reversible, not destructive (MUST-4.3)', () => {

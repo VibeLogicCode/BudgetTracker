@@ -256,7 +256,7 @@ describe('commitStagedImport - OFX without a profile', () => {
     const stagingId = writeStagedFile(fixture('td-chequing.csv'), userId);
 
     expect(() => commitStagedImport({ stagingId, filename: 'td.csv', accountId, profileId: null, mapping: null, userId })).toThrow(
-      /profile/,
+      /bank file format/,
     );
     expect((sqlite.prepare('select count(*) as c from imports').get() as { c: number }).c).toBe(0);
     expect(fs.existsSync(stagedFilePath(stagingId))).toBe(true);
