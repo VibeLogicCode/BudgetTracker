@@ -42,11 +42,8 @@ export function NotificationsClient(data: NotificationsPageData) {
           {NOTHING_YET}
           {data.tab === 'events' ? (
             <span className="mt-1.5 flex flex-wrap gap-2">
-              {(['email', 'telegram'] as const).map((channel) => (
-                <Link key={channel} href={tabHref(channel)} className={buttonClass('secondary')}>
-                  Set up {CHANNEL_LABEL[channel] === 'Email' ? 'email' : CHANNEL_LABEL[channel]}
-                </Link>
-              ))}
+              <Link href={tabHref('email')} className={buttonClass('secondary')}>Set up email</Link>
+              <Link href={tabHref('telegram')} className={buttonClass('secondary')}>Set up Telegram</Link>
             </span>
           ) : null}
         </Notice>

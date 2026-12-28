@@ -126,7 +126,7 @@ function BrevoGuide() {
   return (
     <>
       <p className="text-sm text-muted">
-        Brevo sends the email for you. The free plan is enough for a household: around{' '}
+        Brevo sends the email for you. The free plan is enough for a family: around{' '}
         <strong className="font-semibold text-ink">300 emails a day</strong>.
       </p>
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
@@ -181,7 +181,7 @@ function Smtp2goGuide() {
     <>
       <p className="text-sm text-muted">
         SMTP2GO sends the email for you. The free plan allows around{' '}
-        <strong className="font-semibold text-ink">1,000 emails a month</strong>, which is far more than a household will use.
+        <strong className="font-semibold text-ink">1,000 emails a month</strong>, which is far more than a family will use.
       </p>
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
         <li>

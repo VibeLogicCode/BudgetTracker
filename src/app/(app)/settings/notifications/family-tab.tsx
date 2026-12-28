@@ -53,7 +53,7 @@ export function FamilyTab(data: NotificationsPageData) {
   return (
     <>
       <Outcome state={removeState} />
-      <Section title="Family Telegram" description="One chat for the whole household.">
+      <Section title="Family Telegram" description="One chat for the whole family.">
         <FamilyTelegram
           key={telegram ? 'set' : 'unset'}
           telegram={telegram}
@@ -63,7 +63,7 @@ export function FamilyTab(data: NotificationsPageData) {
         />
         <p className={hintClass}>{BACKUP_SENTENCE}</p>
       </Section>
-      <Section title="Family email" description="One address for the whole household.">
+      <Section title="Family email" description="One address for the whole family.">
         <FamilyEmail
           key={email ? 'set' : 'unset'}
           email={email}
@@ -75,19 +75,23 @@ export function FamilyTab(data: NotificationsPageData) {
 
       {data.household.eligibleEvents.length > 0 ? (
         <Section title="Send here instead" description={HOUSEHOLD_INSTEAD_OF_SENTENCE}>
-          <SavingForm label="Send here instead" action={saveHouseholdPreferencesAction}>
-            <div className="flex flex-col gap-3">
-              <MissingChannels id={whyNot} missing={CHANNELS.filter((channel) => !isSet(channel))} setUpIn={() => 'family'} />
-              <EventTable
-                events={data.household.eligibleEvents}
-                boxName={(eventId, channel) => `household-pref:${eventId}:${channel}`}
-                boxLabel={(event, channel) => `${event.label} to the family channel on ${channel}`}
-                checked={(event, channel) => data.household.prefs[event.id]?.[channel] ?? false}
-                enabled={isSet}
-                whyNot={whyNot}
-              />
-            </div>
-          </SavingForm>
+          {anySet ? (
+            <SavingForm label="Send here instead" action={saveHouseholdPreferencesAction}>
+              <div className="flex flex-col gap-3">
+                <MissingChannels id={whyNot} missing={CHANNELS.filter((channel) => !isSet(channel))} setUpIn={() => 'family'} />
+                <EventTable
+                  events={data.household.eligibleEvents}
+                  boxName={(eventId, channel) => `household-pref:${eventId}:${channel}`}
+                  boxLabel={(event, channel) => `${event.label} to the family channel on ${channel}`}
+                  checked={(event, channel) => data.household.prefs[event.id]?.[channel] ?? false}
+                  enabled={isSet}
+                  whyNot={whyNot}
+                />
+              </div>
+            </SavingForm>
+          ) : (
+            <p className="text-sm text-muted">Set up the family chat or address above first.</p>
+          )}
         </Section>
       ) : null}
 
@@ -115,20 +119,20 @@ function RemoveDialog({
   return (
     <RowDialog
       dialogId="remove-household-channel-dialog"
-      title={`Remove the family ${channel === 'telegram' ? 'Telegram' : 'email'} channel?`}
+      title={`Delete the family ${channel === 'telegram' ? 'Telegram' : 'email'} channel?`}
       onClose={onClose}
     >
       <p className="text-sm text-ink">
         {routed.length > 0
-          ? `${routed.map((event) => event.label).join(', ')} ${one ? 'is' : 'are'} sent here. Once this is removed, ${
+          ? `${routed.map((event) => event.label).join(', ')} ${one ? 'is' : 'are'} sent here. Once this is deleted, ${
               one ? 'it goes' : 'they go'
             } back to each person.`
-          : 'Nothing is sent to it now, so removing it changes nothing anyone receives.'}
+          : 'Nothing is sent to it now, so deleting it changes nothing anyone receives.'}
       </p>
       <div className="flex gap-2">
         <form action={remove} onSubmit={onClose}>
           <input type="hidden" name="channel" value={channel} />
-          <SubmitButton variant="danger">Remove</SubmitButton>
+          <SubmitButton variant="danger">Delete</SubmitButton>
         </form>
         <button type="button" className={buttonClass('secondary')} onClick={onClose}>
           Cancel
@@ -221,7 +225,7 @@ function FamilyTelegram({
         </form>
         {telegram ? (
           <Button variant="danger" onClick={onRemove}>
-            Remove
+            Delete
           </Button>
         ) : null}
       </div>
@@ -276,7 +280,7 @@ function FamilyEmail({
           </form>
           {email ? (
             <Button variant="danger" onClick={onRemove}>
-              Remove
+              Delete
             </Button>
           ) : null}
         </div>

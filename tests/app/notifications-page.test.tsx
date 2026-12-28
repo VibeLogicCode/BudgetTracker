@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { SESSION_COOKIE_NAME, createSession } from '@/lib/auth/session';
 import { createUser, setUserVisibility } from '@/lib/auth/users';
+import { saveEmailTarget } from '@/lib/notify/config';
 import { createTestDb, type TestDb } from '../helpers/db';
 
 const cookieJar = new Map<string, string>();
@@ -44,7 +45,8 @@ const views = () =>
 
 describe('What I am told about', () => {
   it('opens on what and when, with a way to send a summary now', async () => {
-    await signIn('admin');
+    const id = await signIn('admin');
+    saveEmailTarget({ userId: id, destination: 'alex@example.com', enabled: true });
     await open();
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('What I am told about');
     expect(screen.getByRole('heading', { name: 'Tell me when' })).toBeTruthy();
@@ -56,7 +58,14 @@ describe('What I am told about', () => {
     await signIn('member');
     await open('family');
     expect(views()).toEqual(['What and when', 'Email', 'Telegram', 'Sent']);
-    expect(screen.getByRole('heading', { name: 'Tell me when' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Family Telegram' })).toBeNull();
+  });
+
+  it('offers no summary while there is nowhere to send one', async () => {
+    await signIn('admin');
+    await open();
+    expect(screen.queryByRole('button', { name: 'Send me a summary now' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Set up email' })).toBeTruthy();
   });
 
   it('sends a member who sees only their own things Home', async () => {

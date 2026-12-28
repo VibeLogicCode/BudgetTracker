@@ -134,7 +134,7 @@ function TelegramFields({
         {telegram ? (
           <form action={remove}>
             <input type="hidden" name="channel" value="telegram" />
-            <SubmitButton variant="danger">Remove</SubmitButton>
+            <SubmitButton variant="danger">Delete</SubmitButton>
           </form>
         ) : null}
       </div>

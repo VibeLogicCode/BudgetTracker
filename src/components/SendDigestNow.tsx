@@ -36,7 +36,7 @@ export function SendDigestNow({ canNotifyHousehold }: { canNotifyHousehold: bool
       </button>
       {state.sent !== undefined ? (
         <span role="status" className="text-xs text-muted">
-          {state.sent === 'household' ? 'Summary sent to you and the household channel.' : 'Summary sent to you.'}
+          {state.sent === 'household' ? 'Summary sent to you and the family channel.' : 'Summary sent to you.'}
         </span>
       ) : null}
       {!open && state.error !== undefined ? <span className="text-xs text-danger">{state.error}</span> : null}
@@ -49,7 +49,7 @@ export function SendDigestNow({ canNotifyHousehold }: { canNotifyHousehold: bool
         >
           <div className="flex flex-col gap-3">
             <p className="text-sm text-ink">
-              It covers the last seven days, ending yesterday — spending by category, top merchants,
+              It covers the last seven days, ending yesterday: spending by category, top stores,
               budget progress, and anything waiting to be reviewed.
             </p>
             <div className="flex flex-wrap gap-2">
@@ -61,7 +61,7 @@ export function SendDigestNow({ canNotifyHousehold }: { canNotifyHousehold: bool
                 <form action={dispatch}>
                   <input type="hidden" name="scope" value="household" />
                   <SubmitButton variant="secondary" size="sm">
-                    Everyone in the household
+                    Everyone in the family
                   </SubmitButton>
                 </form>
               ) : null}
@@ -71,7 +71,7 @@ export function SendDigestNow({ canNotifyHousehold }: { canNotifyHousehold: bool
             </div>
             {canNotifyHousehold ? (
               <p className="text-xs text-muted">
-                The household copy goes to the family channel, if an admin has set one up.
+                The family copy goes to the family channel, if an admin has set one up.
               </p>
             ) : null}
             <FormError message={state.error} />

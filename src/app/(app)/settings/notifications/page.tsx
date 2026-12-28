@@ -118,8 +118,9 @@ export default async function NotificationsPage({
     when,
   };
 
+  const canSend = targets.telegram?.enabled || targets.email?.enabled || householdList.length > 0;
   return (
-    <SettingsFrame title={PLACES.notifications.label} actions={<SendDigestNow canNotifyHousehold />}>
+    <SettingsFrame title={PLACES.notifications.label} actions={canSend ? <SendDigestNow canNotifyHousehold /> : undefined}>
       <NotificationsClient {...data} />
     </SettingsFrame>
   );

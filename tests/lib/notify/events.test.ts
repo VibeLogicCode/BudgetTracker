@@ -126,6 +126,13 @@ describe('the thirty registered events', () => {
       expect(event.blurb.length).toBeGreaterThan(0);
     }
   });
+
+  it('says what each one is in a first sentence that fits one line of a phone, in the app’s own words', () => {
+    for (const event of NOTIFICATION_EVENTS) {
+      expect(event.blurb.split('. ')[0]!.length, event.id).toBeLessThanOrEqual(52);
+      expect(`${event.label} ${event.blurb}`, event.id).not.toMatch(/merchant|[Tt]wo-factor|SimpleFIN|unattended|[—–]|MAJOR/);
+    }
+  });
 });
 
 describe('lookup helpers', () => {
@@ -196,7 +203,7 @@ describe('MUST-6.1: the update_available registry entry', () => {
     expect(entry).toEqual({
       id: 'update_available',
       label: 'An update is available',
-      blurb: 'A new MAJOR version of Budget Tracker is published and needs your say-so. Smaller releases are shown in Settings only.',
+      blurb: 'A major new version needs your say-so. Smaller ones are shown in Settings only.',
       audience: 'admin',
       trigger: 'tick',
       defaultEnabled: true,
@@ -225,8 +232,8 @@ describe('Task 8 (v1.7.0): the sync_failed registry entry', () => {
     const entry = eventDef('sync_failed');
     expect(entry).toEqual({
       id: 'sync_failed',
-      label: 'A SimpleFIN sync failed',
-      blurb: 'The unattended sync could not finish and needs a look.',
+      label: 'A bank sync failed',
+      blurb: 'The automatic sync did not finish and needs a look.',
       audience: 'admin',
       trigger: 'immediate',
       defaultEnabled: true,
@@ -289,8 +296,8 @@ describe('Task 16 (v1.7.0): the monthly_digest registry entry', () => {
     const entry = eventDef('monthly_digest');
     expect(entry).toEqual({
       id: 'monthly_digest',
-      label: 'Monthly household summary',
-      blurb: 'Income, spending and budgets for the month that just ended.',
+      label: 'Monthly summary for everyone',
+      blurb: 'Income, spending and budgets for last month.',
       audience: 'all',
       trigger: 'daily_slot',
       defaultEnabled: false,
