@@ -48,6 +48,8 @@ const ALLOWED_BARE_TRANSFER_FILTERS: Record<string, string> = {
   'src/lib/predict/history.ts': 'firstDataMonth() is the same kind of has-any-data probe',
   'src/lib/categorize/engine.ts': 'ELIGIBLE/REVIEW_WHERE gate the review queue and auto-categorisation eligibility, not a money total',
   'src/lib/loans.ts': 'a loan/warranty read keyed on transfer status, not a spend or income aggregate',
+  'src/lib/categorize/next-time.ts': 'counts how often a store was filed under each category, never an amount',
+  'src/lib/upgrade.ts': 'reads which categories a person filed a store under, never an amount',
   'src/lib/transactions.ts': 'listTransactions\' transferView filter and duplicate-merchant lookup are row filters/lookups, not money aggregates',
 };
 

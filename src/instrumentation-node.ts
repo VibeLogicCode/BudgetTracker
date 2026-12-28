@@ -11,6 +11,7 @@ import { raiseRestoreOutcome } from '@/lib/notify/raise';
 import { issueSetupTokenOnBoot } from '@/lib/auth/setup-token';
 import { startScheduler } from '@/lib/scheduler';
 import { reconcileApplyOnBoot } from '@/lib/update/state';
+import { runUpgradeSteps } from '@/lib/upgrade';
 import { clearOcrInFlightMarkerOnShutdown } from '@/lib/warranty/ocr/onnx/probe';
 import { assertOcrAssets, resolveOcrAssets } from '@/lib/warranty/ocr/assets';
 import { reconcileOcrCrashOnBoot } from '@/lib/warranty/ocr/queue';
@@ -117,6 +118,15 @@ try {
   reconcileOcrCrashOnBoot();
 } catch (error) {
   console.error('[ocr] crash reconciliation failed', error);
+}
+
+// The one-time steps of an upgrade: AFTER the database is open and BEFORE the scheduler, whose
+// first tick would otherwise send a summary for every month nobody ever closed. Each step is
+// guarded inside; this catch is for the reads around them.
+try {
+  runUpgradeSteps(new Date());
+} catch (error) {
+  console.error('[upgrade] the one-time steps failed; they are tried again at the next start', error);
 }
 
 startScheduler();

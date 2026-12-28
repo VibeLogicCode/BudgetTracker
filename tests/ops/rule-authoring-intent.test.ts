@@ -109,8 +109,13 @@ const RULE_AUTHORING_HELPERS: readonly string[] = [
   'setRecurringMarks',
   // Spec 2026-10-21 §2.1: writes (and re-enables) one Always ask rule.
   'setAlwaysAskRule',
-  // v1.62.0 (bulk undo): deletes, re-inserts and rewrites exact rules from a snapshot.
+  // v1.62.0 (undo): deletes, re-inserts and rewrites exact rules from a snapshot.
   'restoreExactRules',
+  // What a store does next time: its one exact rule, and the app's own switch to asking.
+  'writeStoreRule',
+  'setStoreRuleState',
+  'switchToAsk',
+  'setNextTime',
 ];
 
 /** `input.deleteRule` (a FLAG read) must never read as `deleteRule(...)` (a helper CALL) -- the
@@ -423,10 +428,31 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
         'decision on a review-by-merchant group reaches setRecurringMarks only, for the one merchant the group card names.',
     ],
     [
-      'src/lib/bulk-undo.ts',
-      'v1.62.0 bulk undo. It restores the exact rules one person\'s own bulk change wrote or removed minutes ' +
+      'src/lib/changes.ts',
+      'Undo. It restores the exact rules one person\'s own change wrote or removed minutes ' +
         'earlier, and only through restoreExactRules: the rules it puts back are the ones a snapshot saw before ' +
         'that change, and the ones it deletes are the ones that change created. It authors nothing new.',
+    ],
+    [
+      'src/lib/categorize/stores.ts',
+      'Owns the one exact rule that says what a store does next time. writeStoreRule is the only place that ' +
+        'writes it, for every caller, with the ownership refusal and the clean-up of other spellings beside it.',
+    ],
+    [
+      'src/lib/categorize/next-time.ts',
+      '"Next time" is a statement about a STORE: the person picks what it does from now on (setNextTime), or takes ' +
+        'the app\'s own switch back (keepFiling). The switch itself (noteCorrections, switchToAsk) only ever turns a ' +
+        'store that files into one that asks, so the app never decides by itself where money goes.',
+    ],
+    [
+      'src/lib/review.ts',
+      'fileReview writes a store\'s rule only for an item that says so (nextTime "file" or "ask", shown on the card ' +
+        'as Next time), and "keep" writes none. Filing one purchase therefore never teaches unless the person chose it.',
+    ],
+    [
+      'src/lib/upgrade.ts',
+      'The one-time step at upgrade: a store a person filed under two or more categories asks from now on, through ' +
+        'switchToAsk, which remembers where it filed before. It writes no category rule.',
     ],
     [
       'src/lib/packs.ts',
