@@ -10,7 +10,7 @@ import { setTransactionSplits } from '@/lib/splits';
 import { ALWAYS_ASK_NO_RULE, ARCHIVED_CATEGORY_NO_RULE, ARCHIVED_GUESS_ERROR, confirmCategory, runEngine, upsertRenameRule } from '@/lib/categorize/engine';
 import { listRules, ruleOwnedError, setAlwaysAskRule, setRuleDisabledFlag, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { archiveCategory } from '@/lib/categories';
-import { NOT_YOURS_ERROR } from '@/lib/auth/viewer';
+import { NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { commitImport } from '@/lib/import/commit';
 import { computeRowHashes } from '@/lib/import/dedup';
 import { createManualTransaction } from '@/lib/transactions';
@@ -416,8 +416,8 @@ describe('MUST-14.8 … MUST-14.11: assign and unassign', () => {
   /**
    * Review D3. This test used to assert that the assign SUCCEEDED -- a self-visibility member
    * linking another member's transaction to another member's loan, and being told how the balance
-   * moved. That was the hole: the action gated neither row. It is refused now, in the same words a
-   * transaction that does not exist gets, so the refusal says nothing about whose it is.
+   * moved. That was the hole: the action gated neither row. It is refused now, as
+   * every loan link is for them, so the refusal says nothing about whose it is.
    */
   it('refuses a self viewer assigning a transaction and a loan that are not theirs', async () => {
     const { sqlite } = setup();
@@ -432,7 +432,7 @@ describe('MUST-14.8 … MUST-14.11: assign and unassign', () => {
 
     const result = await assignToLoanAction(formData({ transactionId: String(txn.id), itemId: String(itemId) }));
 
-    expect(result.error).toBe('That transaction no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(result.message).toBeUndefined();
     expect(sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 0 });
   });
@@ -1253,7 +1253,7 @@ describe('ruling R2 fix round 2 -- a self viewer cannot write another persons tr
 
     const result = await bulkTransferAction({}, formData({ ids: String(foreignTxnId), isTransfer: '1' }));
 
-    expect(result.error).toBe(NOT_YOURS_ERROR);
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     const row = sqlite.prepare('select is_transfer as t from transactions where id = ?').get(foreignTxnId) as { t: number };
     expect(row.t).toBe(0);
   });
@@ -1263,7 +1263,7 @@ describe('ruling R2 fix round 2 -- a self viewer cannot write another persons tr
 
     const result = await setAttributionAction({}, formData({ ids: String(foreignTxnId), attributedUserId: '' }));
 
-    expect(result.error).toBe(NOT_YOURS_ERROR);
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     const row = sqlite.prepare('select attributed_user_id as a from transactions where id = ?').get(foreignTxnId) as {
       a: number | null;
     };
@@ -1287,12 +1287,8 @@ describe('ruling R2 fix round 2 -- a self viewer cannot write another persons tr
   });
 });
 
-// v1.13.0 whole-branch review, item I3. manualEntryAction used unscoped getAccount() and trusted
-// whatever attributedUserId a self viewer's form posted; setAttributionAction checked that every
-// TARGET ROW resolved through the viewer, but never checked the DESTINATION PERSON. Both let a
-// self viewer write into someone else's account, or attribute a row to someone else, despite R2's
-// "no household figure leaves this file" posture.
-describe('ruling R2 fix round 3 -- a self viewer writes are forced to their own scope (item I3)', () => {
+// A self-only member adds no transaction and names no person, whatever the form claims.
+describe('a self-only member adds no transaction and names no person', () => {
   function setupSelfViewer() {
     const { db, sqlite, userId, accountId } = setup(); // accountId: Alice's Joint Chequing (owner null)
     const selfUserId = insertTestUser(db, { name: 'Kid', username: 'kid', role: 'member' });
@@ -1302,40 +1298,19 @@ describe('ruling R2 fix round 3 -- a self viewer writes are forced to their own 
     return { db, sqlite, foreignAccountId: accountId, selfOwnAccountId, selfUserId, otherUserId: userId };
   }
 
-  it("manualEntryAction refuses an account outside the self viewer's own scope, and inserts no row", async () => {
-    const { sqlite, foreignAccountId } = setupSelfViewer();
+  it("manualEntryAction refuses any account, their own included, and inserts no row", async () => {
+    const { sqlite, foreignAccountId, selfOwnAccountId } = setupSelfViewer();
     const before = (sqlite.prepare('select count(*) as c from transactions').get() as { c: number }).c;
 
-    const result = await manualEntryAction(
-      {},
-      formData({ amount: '12.34', direction: 'spend', accountId: String(foreignAccountId), date: '2026-03-02', description: 'Sneaky' }),
-    );
-
-    expect(result.error).toBe(NOT_YOURS_ERROR);
+    for (const accountId of [foreignAccountId, selfOwnAccountId]) {
+      const result = await manualEntryAction(
+        {},
+        formData({ amount: '12.34', direction: 'spend', accountId: String(accountId), date: '2026-03-02', description: 'Sneaky' }),
+      );
+      expect(result.error).toBe(SELF_ONLY_ERROR);
+    }
     const after = (sqlite.prepare('select count(*) as c from transactions').get() as { c: number }).c;
     expect(after).toBe(before);
-  });
-
-  it("manualEntryAction forces attribution to the self viewer's own id, ignoring a posted attributedUserId", async () => {
-    const { sqlite, selfOwnAccountId, selfUserId, otherUserId } = setupSelfViewer();
-
-    const result = await manualEntryAction(
-      {},
-      formData({
-        amount: '12.34',
-        direction: 'spend',
-        accountId: String(selfOwnAccountId),
-        date: '2026-03-02',
-        description: 'Coffee',
-        attributedUserId: String(otherUserId),
-      }),
-    );
-
-    expect(result.message).toBeTruthy();
-    const row = sqlite
-      .prepare('select attributed_user_id as a from transactions where account_id = ? order by id desc limit 1')
-      .get(selfOwnAccountId) as { a: number | null };
-    expect(row.a).toBe(selfUserId);
   });
 
   it("setAttributionAction refuses attributing the viewer's OWN row to anyone but themself -- another person, or back to household", async () => {
@@ -1346,10 +1321,10 @@ describe('ruling R2 fix round 3 -- a self viewer writes are forced to their own 
       returning id`).id;
 
     const toOther = await setAttributionAction({}, formData({ ids: String(ownTxnId), attributedUserId: String(otherUserId) }));
-    expect(toOther.error).toBe(NOT_YOURS_ERROR);
+    expect(toOther.error).toBe(SELF_ONLY_ERROR);
 
     const toHousehold = await setAttributionAction({}, formData({ ids: String(ownTxnId), attributedUserId: '' }));
-    expect(toHousehold.error).toBe(NOT_YOURS_ERROR);
+    expect(toHousehold.error).toBe(SELF_ONLY_ERROR);
 
     const row = sqlite.prepare('select attributed_user_id as a from transactions where id = ?').get(ownTxnId) as {
       a: number | null;
@@ -1357,21 +1332,6 @@ describe('ruling R2 fix round 3 -- a self viewer writes are forced to their own 
     expect(row.a).toBe(selfUserId);
   });
 
-  it('setAttributionAction still allows a self viewer to attribute their own row to themself', async () => {
-    const { db, sqlite, selfOwnAccountId, selfUserId } = setupSelfViewer();
-    const ownTxnId = db.get<{ id: number }>(sql`
-      insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, attributed_user_id, created_by, created_at, updated_at)
-      values (${selfOwnAccountId}, '2026-03-02', 'OWN ROW', ${normalizeMerchant('OWN ROW')}, -500, ${selfUserId}, ${selfUserId}, ${nowIso()}, ${nowIso()})
-      returning id`).id;
-
-    const result = await setAttributionAction({}, formData({ ids: String(ownTxnId), attributedUserId: String(selfUserId) }));
-
-    expect(result.message).toBeTruthy();
-    const row = sqlite.prepare('select attributed_user_id as a from transactions where id = ?').get(ownTxnId) as {
-      a: number | null;
-    };
-    expect(row.a).toBe(selfUserId);
-  });
 });
 
 describe('bulk ownership pre-check (item BL, ruling P14)', () => {
@@ -1581,19 +1541,17 @@ describe('createLoanFromTransactionAction — scope (rulings A10, A12)', () => {
     expect(loanItems()).toEqual([]);
   });
 
-  it("a self viewer's own loan is owned by them, never by the row's attribution", async () => {
-    const { db, accountId } = setup();
+  it("a self viewer makes no loan from their own row either", async () => {
+    setup();
     const txnId = addSigned(-50_000);
     current!.sqlite.prepare('update transactions set attributed_user_id = ? where id = ?').run(currentUser.id, txnId);
     currentUser = { ...currentUser, role: 'member', visibility: 'self' };
-    await createLoanFromTransactionAction(
+    const result = await createLoanFromTransactionAction(
       {},
       formData({ transactionId: String(txnId), loanName: 'Loan to Sam', loanDirection: 'lent' }),
     );
-    const owner = current!.sqlite
-      .prepare('select owner_user_id as o from warranty_items order by id desc limit 1')
-      .get() as { o: number };
-    expect(owner.o).toBe(currentUser.id);
+    expect(result.error).toBe(SELF_ONLY_ERROR);
+    expect(loanItems()).toEqual([]);
   });
 
   it('a household MEMBER is refused a row attributed to someone else', async () => {
@@ -1914,23 +1872,18 @@ describe('setRowTransferAction (ported from review/actions.ts, renamed, both dir
     expect(result.error).toBe(CROSS_ORIGIN_ERROR);
   });
 
-  /**
-   * v1.14.1 fix round: the ported guard refused every self-scoped viewer with the review page's
-   * own sentence. As a per-row control offered on EVERY row that was both wrong and confusing --
-   * bulkTransferAction already lets a self viewer flip their own rows. These two pin the model
-   * this action now shares with it: scoped by visibility, not by a blanket refusal.
-   */
+  /** The rule this learns decides for the whole household, so a self-only member never reaches it. */
   it('refuses a self-scoped viewer a row that is not theirs, and writes nothing', async () => {
     const { sqlite, addTxn } = setup();
     const id = addTxn();
     currentUser = { ...currentUser, role: 'member', visibility: 'self' };
     const result = await setRowTransferAction({}, formData({ transactionId: String(id), isTransfer: '1' }));
-    expect(result.error).toBe(NOT_YOURS_ERROR);
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     const row = sqlite.prepare('select is_transfer from transactions where id = ?').get(id) as { is_transfer: number };
     expect(row.is_transfer).toBe(0);
   });
 
-  it('lets a self-scoped viewer flip a row attributed to them, exactly as the bulk toolbar does', async () => {
+  it('refuses a self-scoped viewer their own row too, and learns no rule', async () => {
     const { db, sqlite, accountId, userId } = setup();
     const own = db.get<{ id: number }>(sql`
       insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, attributed_user_id, created_by, created_at, updated_at)
@@ -1938,9 +1891,10 @@ describe('setRowTransferAction (ported from review/actions.ts, renamed, both dir
       returning id`).id;
     currentUser = { ...currentUser, role: 'member', visibility: 'self' };
     const result = await setRowTransferAction({}, formData({ transactionId: String(own), isTransfer: '1' }));
-    expect(result.error).toBeUndefined();
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     const row = sqlite.prepare('select is_transfer from transactions where id = ?').get(own) as { is_transfer: number };
-    expect(row.is_transfer).toBe(1);
+    expect(row.is_transfer).toBe(0);
+    expect(listRules('transfer')).toEqual([]);
   });
 
   it('surfaces the rule-ownership refusal as the row error and writes nothing', async () => {
@@ -2315,7 +2269,7 @@ describe('bulkConfirmGroupAction / bulkRecategorizeGroupAction (Lane 3a item 4)'
     ).toEqual({ c: 2 });
   });
 
-  it('cannot be widened past a self viewer’s own rows by a tampered scope', async () => {
+  it('is closed to a self-only member, own rows included', async () => {
     const { db, accountId } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const importId = seedImport('march.csv');
@@ -2328,21 +2282,15 @@ describe('bulkConfirmGroupAction / bulkRecategorizeGroupAction (Lane 3a item 4)'
       insert into transactions (account_id, import_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, attributed_user_id, created_by, created_at, updated_at)
       values (${accountId}, ${importId}, '2026-03-02', 'THEIRS', 'THEIRS', -200, ${groceries}, 'rule', ${other}, ${currentUser.id}, ${nowIso()}, ${nowIso()})
       returning id`).id;
-    // A self-scoped MEMBER: ownerScope (src/lib/auth/viewer.ts) is `visibility === 'self' && role
-    // !== 'admin'`, so an admin is never scoped down whatever their visibility says -- setting only
-    // `visibility` here would have tested a household viewer and passed for the wrong reason.
     currentUser = { ...currentUser, role: 'member', visibility: 'self' };
 
-    // The posted scope asks for the OTHER person's rows. readFilter forces a self viewer's own id
-    // over any `?person=` (ruling R2), and listTransactions applies ownerScope on top, so the
-    // sweep can only ever return rows this viewer already owns.
     const result = await bulkConfirmGroupAction(
       {},
       formData({ scope: `import=${importId}&person=${other}`, groupCategoryId: String(groceries) }),
     );
 
-    expect(result.message).toContain('Confirmed 1 transaction');
-    expect(sourceOf(mine)).toBe('manual');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
+    expect(sourceOf(mine)).toBe('rule');
     expect(sourceOf(theirs)).toBe('rule');
   });
 
@@ -2488,7 +2436,7 @@ describe('bulkConfirmGroupAction / bulkRecategorizeGroupAction (Lane 3a item 4)'
     });
 
     /** Final review F7: the same pin bulkConfirmGroupAction carries just above this describe. */
-    it('cannot be widened past a self viewer’s own rows by a tampered scope', async () => {
+    it('is closed to a self-only member, own rows included', async () => {
       const { db, accountId } = setup();
       const groceries = categoryIdByName(db, 'Groceries');
       const importId = seedImport('march.csv');
@@ -2501,13 +2449,12 @@ describe('bulkConfirmGroupAction / bulkRecategorizeGroupAction (Lane 3a item 4)'
         insert into transactions (account_id, import_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, attributed_user_id, created_by, created_at, updated_at)
         values (${accountId}, ${importId}, '2026-03-02', 'THEIRS', 'THEIRS', -200, ${groceries}, 'rule', ${other}, ${currentUser.id}, ${nowIso()}, ${nowIso()})
         returning id`).id;
-      // A self-scoped MEMBER, for the reason the group-action test above gives.
       currentUser = { ...currentUser, role: 'member', visibility: 'self' };
 
       const result = await bulkConfirmViewAction({}, formData({ scope: `import=${importId}&person=${other}&group=category` }));
 
-      expect(result.message).toBe('Confirmed 1 transaction across 1 category. Rules will leave it alone from now on.');
-      expect(sourceOf(mine)).toBe('manual');
+      expect(result.error).toBe(SELF_ONLY_ERROR);
+      expect(sourceOf(mine)).toBe('rule');
       expect(sourceOf(theirs)).toBe('rule');
     });
 
@@ -2529,9 +2476,8 @@ describe('bulkConfirmGroupAction / bulkRecategorizeGroupAction (Lane 3a item 4)'
 });
 
 /**
- * Review D2/D3. Both loan-link actions, exercised as a member who can see neither row. The rows
- * belong to someone else; the refusal is worded as though they do not exist, which is
- * getTransaction's own documented convention for an out-of-scope row.
+ * Review D2/D3. Both loan-link actions, exercised as a member who can see neither row. They are
+ * closed to a self-only member altogether, so the refusal says nothing about the rows.
  */
 describe('D2/D3: the loan-link actions resolve both rows through the viewer', () => {
   function asStranger(): { itemId: number; txnId: number } {
@@ -2550,7 +2496,7 @@ describe('D2/D3: the loan-link actions resolve both rows through the viewer', ()
   it('assign refuses and writes no link', async () => {
     const { itemId, txnId } = asStranger();
     const result = await assignToLoanAction(formData({ transactionId: String(txnId), itemId: String(itemId) }));
-    expect(result.error).toBe('That transaction no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(current!.sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 0 });
   });
 
@@ -2561,7 +2507,7 @@ describe('D2/D3: the loan-link actions resolve both rows through the viewer', ()
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
 
     const result = await unassignFromLoanAction(formData({ transactionId: String(txnId), itemId: String(itemId) }));
-    expect(result.error).toBe('That belongs to someone else in the household.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(current!.sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 1 });
     expect(balanceOf(itemId)).toBe(1_955_000);
   });
@@ -2650,7 +2596,7 @@ describe('setRecurringMarkAction', () => {
     const { addTxn } = setup();
     const id = addTxn('RIVERSIDE GYM', -4500);
     currentUser = { ...currentUser, role: 'member', visibility: 'self' };
-    expect((await setRecurringMarkAction({}, formData({ transactionId: String(id), mark: 'recurring' }))).error).toBe(NOT_YOURS_ERROR);
+    expect((await setRecurringMarkAction({}, formData({ transactionId: String(id), mark: 'recurring' }))).error).toBe(SELF_ONLY_ERROR);
     expect(listRules('recurring')).toEqual([]);
   });
 
@@ -2728,7 +2674,7 @@ describe('bulkRecurringMarkAction', () => {
     expect(await bulkRecurringMarkAction({}, formData({ ids: '', mark: 'recurring' }))).toEqual({ error: 'Invalid request.' });
   });
 
-  it('refuses the whole batch when any row is not the viewer own, and writes nothing', async () => {
+  it('refuses a self-only member, and writes nothing', async () => {
     const { db, accountId, userId, addTxn } = setup();
     const own = db.get<{ id: number }>(sql`
       insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, attributed_user_id, created_by, created_at, updated_at)
@@ -2736,7 +2682,7 @@ describe('bulkRecurringMarkAction', () => {
       returning id`).id;
     const theirs = addTxn('CEDAR PHONE CO', -6200);
     currentUser = { ...currentUser, role: 'member', visibility: 'self' };
-    expect((await bulkRecurringMarkAction({}, formData({ ids: `${own},${theirs}`, mark: 'recurring' }))).error).toBe(NOT_YOURS_ERROR);
+    expect((await bulkRecurringMarkAction({}, formData({ ids: `${own},${theirs}`, mark: 'recurring' }))).error).toBe(SELF_ONLY_ERROR);
     expect(listRules('recurring')).toEqual([]);
   });
 
@@ -2986,11 +2932,11 @@ describe('v1.58.1: assignToBillAction resolves the bill through the viewer', () 
     const { itemId, installmentId } = seedBill(alexId, 'Alex Secret Bill');
 
     const nearest = await assignToBillAction(formData({ transactionId: String(txnId), itemId: String(itemId) }));
-    expect(nearest.error).toBe('That item no longer exists.');
+    expect(nearest.error).toBe(SELF_ONLY_ERROR);
     const named = await assignToBillAction(
       formData({ transactionId: String(txnId), itemId: String(itemId), installmentId: String(installmentId) }),
     );
-    expect(named.error).toBe('That item no longer exists.');
+    expect(named.error).toBe(SELF_ONLY_ERROR);
     expect(paid(installmentId)).toEqual({ paidAt: null, paidTxnId: null });
   });
 
@@ -3004,7 +2950,7 @@ describe('v1.58.1: assignToBillAction resolves the bill through the viewer', () 
   });
 });
 
-describe('v1.58.1: renameTransactionAction scope all is household-wide', () => {
+describe('renameTransactionAction is closed to a self-only member', () => {
   it('refuses a self viewer, writes no rule and renames no other row', async () => {
     const { db, sqlite, addTxn } = setup();
     const samId = insertTestUser(db, { name: 'Sam', username: 'sam', role: 'member' });
@@ -3022,13 +2968,13 @@ describe('v1.58.1: renameTransactionAction scope all is household-wide', () => {
       formData({ transactionId: String(own), displayName: 'Grocer Co-op', scope: 'all' }),
     );
 
-    expect(result.error).toBe('Rules are set up for the whole household, so this is not available here.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect((sqlite.prepare('select count(*) as c from merchant_rules').get() as { c: number }).c).toBe(0);
     const row = sqlite.prepare('select display_description as d from transactions where id = ?').get(other) as { d: string | null };
     expect(row.d).toBeNull();
 
     const one = await renameTransactionAction({}, formData({ transactionId: String(own), displayName: 'Mine', scope: 'one' }));
-    expect(one.error).toBeUndefined();
+    expect(one.error).toBe(SELF_ONLY_ERROR);
   });
 });
 

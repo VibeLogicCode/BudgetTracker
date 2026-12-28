@@ -3,14 +3,14 @@ import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { nowIso } from '@/lib/clock';
-import { HOUSEHOLD_VIEWER, NOT_YOURS_ERROR } from '@/lib/auth/viewer';
+import { HOUSEHOLD_VIEWER, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { assignTransactionToLoan } from '@/lib/loans';
-import { listRules, RULE_OWNED_BY_ANOTHER_ERROR, ruleOwnedError, setRecurringMarks, upsertRuleFromCorrection } from '@/lib/categorize/rules';
+import { listRules, ruleOwnedError, setRecurringMarks, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
- * v1.64.1. Transactions actions: the rule-owner wording a self viewer gets, unassigning a loan the
- * viewer cannot open, and the Create a rule dialog's amount bounds.
+ * v1.64.1. Transactions actions: what a self viewer gets where a rule or a loan is involved, and the
+ * Create a rule dialog's amount bounds.
  */
 
 let currentUser: SessionUser = { id: 1, name: 'Alex', username: 'alex', role: 'admin', visibility: 'household' };
@@ -66,7 +66,7 @@ function setup() {
   return { db: current.db, admin, alex, sam, account, addTxn, as };
 }
 
-describe('the rule-owner refusal names nobody to a self viewer', () => {
+describe('a self viewer never meets the rule-owner refusal', () => {
   it('setRecurringMarkAction', async () => {
     const s = setup();
     expect(setRecurringMarks({ merchants: ['MAPLE GROCER'], mark: 'recurring', userId: s.sam, actorRole: 'member' }).ok).toBe(true);
@@ -74,8 +74,7 @@ describe('the rule-owner refusal names nobody to a self viewer', () => {
 
     s.as(s.alex, 'Alex', 'member', 'self');
     const result = await setRecurringMarkAction({}, formData({ transactionId: String(own), mark: 'not_recurring' }));
-    expect(result).toEqual({ error: RULE_OWNED_BY_ANOTHER_ERROR });
-    expect(result.error).not.toContain('Sam');
+    expect(result).toEqual({ error: SELF_ONLY_ERROR });
 
     // A household member is still told whose rule it is.
     s.as(s.alex, 'Alex', 'member', 'household');
@@ -100,18 +99,19 @@ describe('the rule-owner refusal names nobody to a self viewer', () => {
 
     s.as(s.alex, 'Alex', 'member', 'self');
     const result = await bulkCategorizeAction({}, formData({ ids: String(own), categoryId: String(coffee), createRules: 'on' }));
-    expect(result).toEqual({ error: RULE_OWNED_BY_ANOTHER_ERROR });
+    // Their own purchase moves, and the rule that files the rest of the household's does not.
+    expect(result.error).toBeUndefined();
     expect(JSON.stringify(result)).not.toContain('Sam');
     expect(listRules('category').map((rule) => rule.categoryId)).toEqual([groceries]);
 
     s.as(s.alex, 'Alex', 'member', 'household');
-    expect(await bulkCategorizeAction({}, formData({ ids: String(own), categoryId: String(coffee), createRules: 'on' }))).toEqual({
+    expect(await bulkCategorizeAction({}, formData({ ids: String(own), categoryId: String(categoryIdByName(s.db, 'Restaurants')), createRules: 'on' }))).toEqual({
       error: ruleOwnedError('Sam'),
     });
   });
 });
 
-describe('unassignFromLoanAction: the loan must resolve for the viewer', () => {
+describe('unassignFromLoanAction', () => {
   function seedLoan(db: TestDb['db'], owner: number, name: string): number {
     const now = '2026-03-01T00:00:00.000Z';
     const type = db.get<{ id: number }>(sql`
@@ -130,7 +130,7 @@ describe('unassignFromLoanAction: the loan must resolve for the viewer', () => {
     expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: own, itemId: samLoan }).linked).toBe(true);
 
     s.as(s.alex, 'Alex', 'member', 'self');
-    expect(await unassignFromLoanAction(formData({ transactionId: String(own), itemId: String(samLoan) }))).toEqual({ error: NOT_YOURS_ERROR });
+    expect(await unassignFromLoanAction(formData({ transactionId: String(own), itemId: String(samLoan) }))).toEqual({ error: SELF_ONLY_ERROR });
     expect(s.db.get<{ c: number }>(sql`select count(*) as c from loan_payments where txn_id = ${own}`).c).toBe(1);
   });
 

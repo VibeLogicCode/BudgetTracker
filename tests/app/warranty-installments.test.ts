@@ -24,6 +24,7 @@ import {
   setInstallmentPaidAction,
   saveLoanRuleAction,
 } from '@/app/(app)/warranties/actions';
+import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { INSTALLMENT_KIND_ERROR, MATCHING_KIND_ERROR } from '@/lib/warranty/constants';
 import { listInstallments } from '@/lib/warranty/installments';
 
@@ -147,7 +148,7 @@ describe('setInstallmentPaidAction', () => {
     expect(strangerId).not.toBe(userId);
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await setInstallmentPaidAction({}, fd({ id: String(id), itemId: String(itemId), paid: 'true' }));
-    expect(result.error).toBe('That item no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(listInstallments(itemId, TODAY, 30)[0]!.state).not.toBe('paid');
   });
 
@@ -162,7 +163,7 @@ describe('setInstallmentPaidAction', () => {
     expect(strangerId).not.toBe(userId);
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await setInstallmentPaidAction({}, fd({ id: String(id), itemId: String(itemId), paid: 'false' }));
-    expect(result.error).toBe('That item no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(listInstallments(itemId, TODAY, 30)[0]!.paidAt).not.toBeNull();
   });
 });
@@ -191,7 +192,7 @@ describe('removeInstallmentAction', () => {
     expect(strangerId).not.toBe(userId);
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await removeInstallmentAction({}, fd({ id: String(id), itemId: String(itemId) }));
-    expect(result.error).toBe('That item no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(listInstallments(itemId, TODAY, 30)).toHaveLength(1);
   });
 });

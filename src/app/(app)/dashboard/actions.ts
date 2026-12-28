@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { z } from '@/lib/zod';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
-import { isSelfScoped } from '@/lib/auth/viewer';
+import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { todayIso } from '@/lib/dates';
 import { dismissInsight, dismissalIsInScope, isDismissalKey } from '@/lib/insight-dismissals';
 import { markImportRulesReviewed } from '@/lib/import/commit';
@@ -292,6 +292,7 @@ export async function unlinkRulePaymentAction(
   // D4: the session was resolved and dropped on the floor here, so this action -- the same write
   // as the gated unlinkLedgerTransactionAction on the item page -- checked nothing at all.
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = z
     .object({ txnId: z.coerce.number().int().positive(), itemId: z.coerce.number().int().positive() })

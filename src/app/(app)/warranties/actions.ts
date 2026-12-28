@@ -12,8 +12,8 @@ import BetterSqlite3 from 'better-sqlite3';
 import { appendAudit } from '@/lib/audit';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
-import { NOT_YOURS_ERROR, canActOnOwner, isSelfScoped } from '@/lib/auth/viewer';
-import { listAccounts, transactionAccountError } from '@/lib/accounts';
+import { NOT_YOURS_ERROR, SELF_ONLY_ERROR, canActOnOwner, isSelfScoped } from '@/lib/auth/viewer';
+import { transactionAccountError } from '@/lib/accounts';
 import { nowIso } from '@/lib/clock';
 import { isIsoDate, todayIso } from '@/lib/dates';
 import {
@@ -97,8 +97,9 @@ export interface WarrantyActionState {
  *
  * What changed, and only this: the two DESTRUCTIVE actions are now owner-or-admin, via
  * canActOnOwner() in @/lib/auth/viewer, and both append an audit_log row. Creating and EDITING an
- * item stay open to every member -- a household shares its subscriptions and its contracts, and
- * requiring an admin to fix a typo would be the wrong lesson from a deletion problem. There is still
+ * item stay open to every member who sees the whole household -- a household shares its
+ * subscriptions and its contracts, and requiring an admin to fix a typo would be the wrong lesson
+ * from a deletion problem. A self-only member changes no item at all. There is still
  * no requireAdmin() in this file, and that is still deliberate. Changing an item's type is likewise
  * not an admin action (type-deltas.md T8 / MUST-19.15). Only the type LIST is admin-maintained
  * (settings/item-types).
@@ -458,6 +459,7 @@ export async function createWarrantyAction(
   // MUST-13.1: origin FIRST, before auth, before validation, before any read.
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   let itemId: number;
   try {
@@ -488,6 +490,7 @@ export async function updateWarrantyAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const id = idField.safeParse(formData.get('itemId'));
   if (!id.success) return { error: 'Invalid request.' };
@@ -549,6 +552,7 @@ export async function reconcileLoanAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const id = idField.safeParse(formData.get('itemId'));
   if (!id.success) return { error: 'Invalid request.' };
@@ -676,6 +680,7 @@ export async function recordLoanPaymentAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = z
     .object({
@@ -745,6 +750,7 @@ export async function deleteWarrantyAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const id = idField.safeParse(formData.get('itemId'));
   if (!id.success) return { error: 'Invalid request.' };
@@ -779,6 +785,7 @@ export async function attachReceiptsAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const id = idField.safeParse(formData.get('itemId'));
   if (!id.success) return { error: 'Invalid request.' };
@@ -814,6 +821,7 @@ export async function deleteReceiptAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const id = idField.safeParse(formData.get('receiptId'));
   if (!id.success) return { error: 'Invalid request.' };
@@ -848,6 +856,7 @@ export async function reRunOcrAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const id = idField.safeParse(formData.get('receiptId'));
   if (!id.success) return { error: 'Invalid request.' };
@@ -894,6 +903,7 @@ const loanRuleSchema = z.object({
 export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: FormData): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const accountRaw = str(formData, 'accountId').trim();
   const parsed = loanRuleSchema.safeParse({
@@ -909,14 +919,6 @@ export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: F
 
   const item = getWarrantyItem(parsed.data.itemId, user);
   if (!item) return { error: 'That item no longer exists.' };
-  // v1.58.1: a rule scoped to one account must name an account this self-scoped viewer can use.
-  if (
-    isSelfScoped(user) &&
-    parsed.data.accountId !== null &&
-    !listAccounts({}, user).some((a) => a.id === parsed.data.accountId)
-  ) {
-    return { error: NOT_YOURS_ERROR };
-  }
   // v1.12.0: bills carry matching rules too -- a match marks their earliest unpaid installment
   // paid instead of moving a balance. MUST-19.11: the sentence lives in constants.ts now.
   if (!matchingAllowedForKind(item.kind)) return { error: MATCHING_KIND_ERROR };
@@ -976,6 +978,7 @@ export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: F
 export async function deleteLoanRuleAction(formData: FormData): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = z
     .object({ id: z.coerce.number().int().positive(), itemId: z.coerce.number().int().positive() })
     .safeParse({ id: formData.get('id'), itemId: formData.get('itemId') });
@@ -1026,6 +1029,7 @@ export async function addInstallmentAction(
   // MUST-13.1: origin FIRST, before auth, before validation, before any read.
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = z
     .object({ itemId: z.coerce.number().int().positive() })
@@ -1058,6 +1062,7 @@ export async function removeInstallmentAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = installmentRefSchema.safeParse({ id: formData.get('id'), itemId: formData.get('itemId') });
   if (!parsed.success) return { error: 'Invalid request.' };
   // S-02 fix: the viewer gate every sibling action in this file uses, BEFORE findInstallment --
@@ -1092,6 +1097,7 @@ export async function setInstallmentPaidAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = installmentRefSchema.safeParse({ id: formData.get('id'), itemId: formData.get('itemId') });
   if (!parsed.success) return { error: 'Invalid request.' };
   const paid = str(formData, 'paid') === 'true';
@@ -1142,6 +1148,7 @@ export async function unlinkLedgerTransactionAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = unlinkFieldsSchema.safeParse({
     itemId: formData.get('itemId'),
@@ -1178,6 +1185,7 @@ const recomputeBalanceSchema = z.object({ itemId: z.coerce.number().int().positi
 export async function recomputeLoanBalanceAction(_prev: WarrantyActionState, formData: FormData): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = recomputeBalanceSchema.safeParse({ itemId: formData.get('itemId') });
   if (!parsed.success) return { error: 'Invalid request.' };
@@ -1246,6 +1254,7 @@ export async function retractLoanAnchorAction(
 ): Promise<WarrantyActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = z
     .object({ itemId: z.coerce.number().int().positive(), anchorId: z.coerce.number().int().positive() })

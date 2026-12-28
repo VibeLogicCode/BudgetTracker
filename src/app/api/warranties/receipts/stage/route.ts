@@ -1,6 +1,7 @@
 import { z } from '@/lib/zod';
 import { CsrfError, assertSameOrigin } from '@/lib/auth/csrf';
 import { userFromRequest } from '@/lib/auth/session';
+import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { UPLOAD_BODY_LIMIT_BYTES, declaredLengthOver, readFormOrNull, uploadTooLargeResponse } from '@/lib/upload-limits';
 import { enqueueOcrJob, ocrQueueWouldOverflow } from '@/lib/warranty/ocr/queue';
 import { MAX_FILES_PER_UPLOAD, MAX_RECEIPT_BYTES, sha256Bytes } from '@/lib/warranty/receipts';
@@ -52,6 +53,8 @@ export async function POST(request: Request): Promise<Response> {
 
   const user = userFromRequest(request);
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  // A receipt belongs to an item, and a self-only member can change none.
+  if (isSelfScoped(user)) return Response.json({ error: SELF_ONLY_ERROR }, { status: 403 });
 
   // MUST-6.5(a): refuse on the DECLARED size before formData() buffers the whole body —
   // the same pre-check the import routes already make.

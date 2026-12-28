@@ -281,7 +281,7 @@ describe('saveSplitsAction', () => {
 
 // v1.63.0 (plan 2026-11-12, D2): a part's person, and who may set it.
 import { buildSplitPersonFixture, type SplitPersonFixture } from '../helpers/split-person-fixture';
-import { NOT_YOURS_ERROR } from '@/lib/auth/viewer';
+import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { UNKNOWN_SPLIT_PERSON_ERROR } from '@/lib/splits';
 
 describe('saveSplitsAction: a part belongs to a person (v1.63.0)', () => {
@@ -327,49 +327,18 @@ describe('saveSplitsAction: a part belongs to a person (v1.63.0)', () => {
     expect(getSplits(f.maple)[1]).toMatchObject({ personSet: true, attributedUserId: f.sam });
   });
 
-  it('a self viewer splits his own row with parts following or set to himself', async () => {
-    const f = buildSplitPersonFixture();
-    as(f, f.sam, 'Sam', 'member', 'self');
-    const body = (persons: [unknown, unknown]) =>
-      formData({ txnId: String(f.fuel), parts: JSON.stringify([
-        { categoryId: f.transport, amountCents: -3000, person: persons[0] },
-        { categoryId: f.dining, amountCents: -3130, person: persons[1] },
-      ]) });
-    expect((await saveSplitsAction({}, body(['follow', f.sam]))).error).toBeUndefined();
-    expect(getSplits(f.fuel)[1]).toMatchObject({ personSet: true, attributedUserId: f.sam });
-  });
-
-  it('a self viewer is refused setting a part to someone else', async () => {
-    const f = buildSplitPersonFixture();
-    as(f, f.sam, 'Sam', 'member', 'self');
-    const result = await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: JSON.stringify([
-      { categoryId: f.transport, amountCents: -3000, person: f.alex },
-      { categoryId: f.dining, amountCents: -3130, person: 'follow' },
-    ]) }));
-    expect(result.error).toBe(NOT_YOURS_ERROR);
-    expect(getSplits(f.fuel)).toHaveLength(0);
-  });
-
-  it('a self viewer is refused editing a row that is not his, even though a part of it is his', async () => {
+  it('a self-only member splits nothing: not his own row, not one a part of which is his', async () => {
     const f = buildSplitPersonFixture();
     as(f, f.sam, 'Sam', 'member', 'self');
     const before = getSplits(f.maple);
-    const result = await saveSplitsAction({}, formData({ txnId: String(f.maple), parts: '[]' }));
-    expect(result.error).toBe(NOT_YOURS_ERROR);
-    expect(getSplits(f.maple)).toEqual(before);
-  });
-
-  it('a self viewer is refused editing his own row once a part is set to someone else', async () => {
-    const f = buildSplitPersonFixture();
-    as(f, f.alex, 'Alex', 'admin', 'household');
-    await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: JSON.stringify([
+    const own = JSON.stringify([
       { categoryId: f.transport, amountCents: -3000, person: 'follow' },
-      { categoryId: f.dining, amountCents: -3130, person: f.alex },
-    ]) }));
-    as(f, f.sam, 'Sam', 'member', 'self');
-    const result = await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: '[]' }));
-    expect(result.error).toBe(NOT_YOURS_ERROR);
-    expect(getSplits(f.fuel)).toHaveLength(2);
+      { categoryId: f.dining, amountCents: -3130, person: f.sam },
+    ]);
+    expect((await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: own }))).error).toBe(SELF_ONLY_ERROR);
+    expect(getSplits(f.fuel)).toHaveLength(0);
+    expect((await saveSplitsAction({}, formData({ txnId: String(f.maple), parts: '[]' }))).error).toBe(SELF_ONLY_ERROR);
+    expect(getSplits(f.maple)).toEqual(before);
   });
 
   it('a person who is not in the household is refused and nothing is written', async () => {
@@ -381,32 +350,13 @@ describe('saveSplitsAction: a part belongs to a person (v1.63.0)', () => {
   });
 });
 
-// v1.63.0 fix round: an editor that cannot choose a person (a self viewer's) posts `keep` for a
-// stored part, and the part keeps the person it has instead of being reset to follow.
+// v1.63.0 fix round: an editor that does not offer a person posts `keep` for a stored part, and the
+// part keeps the person it has instead of being reset to follow.
 describe('saveSplitsAction: keep (v1.63.0 fix round)', () => {
   function as(f: SplitPersonFixture, id: number, name: string, role: 'admin' | 'member', visibility: 'household' | 'self') {
     current = f.t;
     currentUser = { id, name, username: name.toLowerCase(), role, visibility };
   }
-
-  it("a self viewer's re-save keeps a part set to himself set, not following", async () => {
-    const f = buildSplitPersonFixture();
-    as(f, f.sam, 'Sam', 'member', 'self');
-    await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: JSON.stringify([
-      { categoryId: f.transport, amountCents: -3000, person: 'follow' },
-      { categoryId: f.dining, amountCents: -3130, person: f.sam },
-    ]) }));
-    const [transport, dining] = getSplits(f.fuel);
-    const result = await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: JSON.stringify([
-      { categoryId: f.transport, amountCents: -4000, person: 'keep', splitId: transport.id },
-      { categoryId: f.dining, amountCents: -2130, person: 'keep', splitId: dining.id },
-    ]) }));
-    expect(result.error).toBeUndefined();
-    expect(getSplits(f.fuel).map((p) => [p.amountCents, p.personSet, p.attributedUserId])).toEqual([
-      [-4000, false, null],
-      [-2130, true, f.sam],
-    ]);
-  });
 
   it("keep holds a household viewer's stored people too, and an id that is not this charge's part reads as follow", async () => {
     const f = buildSplitPersonFixture();
@@ -424,22 +374,6 @@ describe('saveSplitsAction: keep (v1.63.0 fix round)', () => {
     ]);
   });
 
-  it("keep gives a self viewer nothing the gates refuse: another charge's part set to him is not his to keep here", async () => {
-    const f = buildSplitPersonFixture();
-    as(f, f.sam, 'Sam', 'member', 'self');
-    // MAPLE GROCER's Dining part is set to Sam; naming it on his own FUEL STOP 12 keeps nothing.
-    const result = await saveSplitsAction({}, formData({ txnId: String(f.fuel), parts: JSON.stringify([
-      { categoryId: f.transport, amountCents: -3000, person: 'keep', splitId: f.parts.dining },
-      { categoryId: f.dining, amountCents: -3130, person: 'follow' },
-    ]) }));
-    expect(result.error).toBeUndefined();
-    expect(getSplits(f.fuel).every((p) => p.personSet === false)).toBe(true);
-    // And his refusal on MAPLE GROCER itself stands, keep or not.
-    const refused = await saveSplitsAction({}, formData({ txnId: String(f.maple), parts: JSON.stringify([
-      { categoryId: f.dining, amountCents: -15000, person: 'keep', splitId: f.parts.dining },
-    ]) }));
-    expect(refused.error).toBe(NOT_YOURS_ERROR);
-  });
 });
 
 describe('saveSplitsAction: part count and note length (v1.64.1)', () => {

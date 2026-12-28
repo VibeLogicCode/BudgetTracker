@@ -7,7 +7,7 @@ import { runEngine } from '@/lib/categorize/engine';
 import { setAlwaysAskRule, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { setTransactionSplits } from '@/lib/splits';
 import { setUserVisibility } from '@/lib/auth/users';
-import { NOT_YOURS_ERROR } from '@/lib/auth/viewer';
+import { NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 
 let currentUser: {
   id: number;
@@ -682,15 +682,8 @@ describe('categoryHistoryAction — F-06: the six-month spend/limit strip', () =
   });
 });
 
-/**
- * Review D5, the same rule as D1 applied to the writes beside the suggestions. The budgets page
- * hides the household scope from a self-visibility member; nothing stopped them posting it. Either
- * the hiding means something or it does not, and one rule stated once is the only version of this
- * anybody can act on: household budget rows are household figures, so a self-visibility member
- * neither reads nor writes them.
- */
-describe('D5: the household scope is closed to a self-visibility member on every budget write', () => {
-  const NOT_YOURS = 'That belongs to someone else in the household.';
+/** A self-only member sets a category and a note on their own purchases, and changes no budget. */
+describe('D5: every budget write is closed to a self-only member', () => {
 
   function asSelfMember(): { alice: number; groceries: number } {
     const { alice, groceries } = setup();
@@ -705,25 +698,25 @@ describe('D5: the household scope is closed to a self-visibility member on every
       {},
       formData({ scope: 'household', userId: '', month: '2026-03', categoryId: String(groceries), amount: '500' }),
     );
-    expect(state.error).toBe(NOT_YOURS);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
     expect(resolveBudget('household', null, groceries, '2026-03')).toBeNull();
   });
 
-  it('setLimitAction still writes their own personal budget', async () => {
+  it('setLimitAction refuses their own personal budget too', async () => {
     const { alice, groceries } = asSelfMember();
     const state = await setLimitAction(
       {},
       formData({ scope: 'personal', userId: '', month: '2026-03', categoryId: String(groceries), amount: '500' }),
     );
-    expect(state.error).toBeUndefined();
-    expect(resolveBudget('personal', alice, groceries, '2026-03')).toBe(50000);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
+    expect(resolveBudget('personal', alice, groceries, '2026-03')).toBeNull();
   });
 
   it('copyPreviousMonthAction refuses household scope', async () => {
     const { groceries } = asSelfMember();
     upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-02', amountCents: 40000 });
     const state = await copyPreviousMonthAction({}, formData({ scope: 'household', userId: '', month: '2026-03' }));
-    expect(state.error).toBe(NOT_YOURS);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
     expect(resolveBudget('household', null, groceries, '2026-03')).toBe(40000);
   });
 
@@ -733,7 +726,7 @@ describe('D5: the household scope is closed to a self-visibility member on every
       {},
       formData({ scope: 'household', userId: '', month: '2026-03', categoryId: String(groceries), enabled: 'on' }),
     );
-    expect(state.error).toBe(NOT_YOURS);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
     expect(rolloverStartMonth('household', null, groceries)).toBeNull();
   });
 
@@ -741,7 +734,7 @@ describe('D5: the household scope is closed to a self-visibility member on every
   it('setSavingsTargetAction refuses a self-visibility member outright', async () => {
     asSelfMember();
     const state = await setSavingsTargetAction({}, formData({ month: '2026-03', mode: 'percent', value: '10' }));
-    expect(state.error).toBe(NOT_YOURS);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
     expect(getSavingsTarget('2026-03')).toBeNull();
   });
 

@@ -6,7 +6,7 @@ import { revalidatePath } from 'next/cache';
 import { errorText, z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
-import { canActOnOwner } from '@/lib/auth/viewer';
+import { canActOnOwner, isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { addContribution, archiveGoal, createGoal, deleteContribution, getGoal, listContributions } from '@/lib/goals';
 import { isIsoDate } from '@/lib/dates';
 import { parseAmountToCents } from '@/lib/money';
@@ -25,6 +25,7 @@ const idField = z.coerce.number().int().positive();
 export async function createGoalAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const ownerParsed = ownerField.safeParse(String(formData.get('owner') ?? 'shared'));
   if (!ownerParsed.success) return { error: 'Invalid request.' };
@@ -60,6 +61,7 @@ export async function createGoalAction(_prev: GoalActionState, formData: FormDat
 export async function addContributionAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const goalIdParsed = idField.safeParse(formData.get('goalId'));
   if (!goalIdParsed.success) return { error: 'Invalid goal.' };
@@ -82,6 +84,7 @@ export async function addContributionAction(_prev: GoalActionState, formData: Fo
 export async function archiveGoalAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const goalIdParsed = idField.safeParse(formData.get('goalId'));
   if (!goalIdParsed.success) return { error: 'Invalid goal.' };
@@ -99,6 +102,7 @@ export async function archiveGoalAction(_prev: GoalActionState, formData: FormDa
 export async function deleteContributionAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const goalIdParsed = idField.safeParse(formData.get('goalId'));
   const contributionIdParsed = idField.safeParse(formData.get('contributionId'));

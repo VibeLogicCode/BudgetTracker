@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { errorText, z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser, type SessionUser } from '@/lib/auth/session';
-import { isSelfScoped, NOT_YOURS_ERROR, ownerScope } from '@/lib/auth/viewer';
+import { isSelfScoped, NOT_YOURS_ERROR, ownerScope, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { getOrCreateCashAccount, transactionAccountError } from '@/lib/accounts';
 import { listAttributablePeople, setLastAccountId } from '@/lib/auth/users';
 import {
@@ -18,7 +18,7 @@ import {
 } from '@/lib/loans';
 import { formatCents, parseAmountToCents } from '@/lib/money';
 import { getSplits, setTransactionSplits, UNKNOWN_SPLIT_PERSON_ERROR } from '@/lib/splits';
-import { effectivePartPerson, splitPersonOf, type SplitPerson } from '@/lib/split-person';
+import { splitPersonOf, type SplitPerson } from '@/lib/split-person';
 import { getWarrantyItem } from '@/lib/warranty/items';
 import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
 import { isIsoDate } from '@/lib/dates';
@@ -63,6 +63,7 @@ import {
   applyRenameRules,
   ARCHIVED_CATEGORY_NO_RULE,
   ARCHIVED_GUESS_ERROR,
+  buildContext,
   clearCategory,
   confirmCategory,
   createRulesFromRow,
@@ -76,7 +77,6 @@ import {
   type RuleGuardedWriteResult,
 } from '@/lib/categorize/engine';
 import {
-  alwaysAskRuleFor,
   listRules,
   ruleOwnedError,
   AMOUNT_BOUND_ORDER_ERROR,
@@ -85,8 +85,10 @@ import {
   type RecurringMark,
 } from '@/lib/categorize/rules';
 import { boundsProblem } from '@/lib/categorize/amount-bounds';
+import { purchaseAsks } from '@/lib/categorize/stores';
 import { isCategoryArchived, listCategories } from '@/lib/categories';
 import { dismissSetAsideRow, releaseSetAsideRow } from '@/lib/import/set-aside';
+import { editRows } from '@/lib/row-edits';
 
 /**
  * A pick that would normally also teach a rule writes none when the category is archived (the
@@ -98,14 +100,14 @@ function archivedNoRuleNote(categoryId: number, ruleAsked: boolean): string {
 }
 
 /**
- * Spec 2026-10-21 §2.1. A pick that would teach a category rule writes none on a row an enabled
- * Always ask rule covers. This is the sentence that says so, or nothing when no rule was asked
- * for or no merchant is covered. Appended after archivedNoRuleNote when both apply.
+ * Spec 2026-10-21 §2.1. A pick that would teach a category rule writes none for a store that asks.
+ * This is the sentence that says so, or nothing when no rule was asked for or no store asks.
+ * Appended after archivedNoRuleNote when both apply.
  */
 function alwaysAskNoRuleNote(merchants: readonly string[], ruleAsked: boolean): string {
   if (!ruleAsked || merchants.length === 0) return '';
-  const rules = listRules('always_ask');
-  return merchants.some((merchant) => alwaysAskRuleFor(merchant, rules) !== null) ? ` ${ALWAYS_ASK_NO_RULE}` : '';
+  const ctx = buildContext();
+  return merchants.some((merchant) => purchaseAsks(merchant, null, ctx)) ? ` ${ALWAYS_ASK_NO_RULE}` : '';
 }
 
 /** v1.57.1. A teach found its exact rule disabled and turned it back on (confirmCategory); this says so. */
@@ -221,6 +223,7 @@ export async function manualEntryAction(_prev: ActionState, formData: FormData):
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const rawAmount = String(formData.get('amount') ?? '');
   const amountCents = parseAmountToCents(rawAmount);
   if (amountCents === null) return { error: 'Amount is not a number.' };
@@ -230,11 +233,9 @@ export async function manualEntryAction(_prev: ActionState, formData: FormData):
 
   const accountRaw = String(formData.get('accountId') ?? '');
   const accountId = accountRaw === 'cash' ? getOrCreateCashAccount(user.id, user.name) : Number(accountRaw);
-  // Ruling R10 (asset accounts hold a typed balance only) and the v1.13.0 self-viewer account
-  // scope (item I3), as one shared check: a select is a suggestion and a POST is a fact.
+  // Ruling R10: asset accounts hold a typed balance only. A select is a suggestion and a POST is a fact.
   const accountError = transactionAccountError(accountId, user);
   if (accountError !== null) return { error: accountError };
-  const scope = ownerScope(user);
 
   const date = String(formData.get('date') ?? '');
   if (!isIsoDate(date)) return { error: 'Date must be YYYY-MM-DD.' };
@@ -250,11 +251,7 @@ export async function manualEntryAction(_prev: ActionState, formData: FormData):
       description: String(formData.get('description') ?? ''),
       amountCents: signed,
       categoryId: categoryRaw === '' ? null : Number(categoryRaw),
-      // v1.13.0 ruling R2 fix round 3 (item I3): a self viewer's attribution is always and only
-      // themselves -- forced here, server-side, rather than trusted from whatever
-      // `attributedUserId` a hand-crafted request claims. QuickAddTransaction already hides the
-      // person picker for a self viewer, so this is the write-side backstop for that same rule.
-      attributedUserId: scope !== null ? scope : attributedRaw === '' ? null : Number(attributedRaw),
+      attributedUserId: attributedRaw === '' ? null : Number(attributedRaw),
       // Ruling R13: the column, the action and the help page's promise all existed; only this
       // line was missing. It was `notes: null` from v1.0.0 to v1.12.1. F-10 (v1.31.0) gave
       // quick-add its own optional Note field (QuickAddTransaction.tsx), so `rawNote` can now
@@ -280,6 +277,20 @@ export async function manualEntryAction(_prev: ActionState, formData: FormData):
 }
 
 /**
+ * A self-only member's category pick. editRows takes their own rows only, and writes no rule and
+ * links no loan or bill, whatever else the form asked for.
+ */
+function fileOwnRows(user: SessionUser, ids: number[], categoryId: number | null, done: (changed: number) => string): ActionState {
+  const result = editRows({ viewer: user, rowIds: ids, edit: { categoryId }, at: new Date() });
+  if (!result.ok) return { error: result.error };
+  if (result.skipped === ids.length) return { error: SPLIT_ROW_ERROR };
+  for (const path of ['/transactions', '/budgets', '/dashboard', '/reports']) revalidatePath(path);
+  const skipped = splitSkipSentence(result.skipped);
+  const message = done(ids.length - result.skipped);
+  return { message: skipped === null ? message : `${message} ${skipped}` };
+}
+
+/**
  * clearCategory (src/lib/categorize/engine.ts) now refuses -- returns false, writes nothing --
  * for a split transaction, the same guard confirmCategory below it already had. In normal use
  * this branch is unreachable for a split row: the transactions page shows a "Split" badge
@@ -299,6 +310,8 @@ export async function setCategoryAction(_prev: ActionState, formData: FormData):
   // Ruling R2 fix round 2: resolve the row through the viewer BEFORE either write path below.
   const pickedRow = getTransaction(transactionId, user);
   if (pickedRow === null) return { error: NOT_YOURS_ERROR };
+
+  if (isSelfScoped(user)) return fileOwnRows(user, [transactionId], raw === '' ? null : Number(raw), () => 'Category updated.');
 
   let ruleEnabledAgain = false;
   if (raw === '') {
@@ -461,18 +474,14 @@ export async function applyToAllMatchingAction(_prev: ActionState, formData: For
  * this on EVERY row, not just review mode, so it now reads an `isTransfer` field instead of
  * hardcoding `true`, and works both ways ("Mark as transfer" / "Not a transfer").
  *
- * The ONE guard that could not come across byte-identical is the viewer check. The original
- * refused every self-scoped viewer outright ("Review is not available on this account.") because
- * it only ever ran on /review, a household-only page. As a per-row control on every row that
- * refusal is both wrong and confusing: bulkTransferAction (below) already lets a self viewer flip
- * their OWN rows, scoped by allTransactionsVisible. This mirrors that model exactly -- same
- * visibility check, same NOT_YOURS_ERROR -- so the two transfer paths cannot disagree about who
- * may do what. setTransferFlag's rule-ownership refusal is unchanged and still applies on top.
+ * A self-only member is refused, here and in bulkTransferAction: the rule this learns decides for
+ * the whole household.
  */
 export async function setRowTransferAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = z.object({ transactionId: z.coerce.number().int().positive() }).safeParse({
     transactionId: formData.get('transactionId'),
   });
@@ -509,15 +518,10 @@ export async function setAttributionAction(_prev: ActionState, formData: FormDat
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const ids = idList.parse(String(formData.get('ids') ?? ''));
   const parsed = attributedUserIdField.safeParse(String(formData.get('attributedUserId') ?? ''));
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'Invalid person selection.' };
-  // v1.13.0 ruling R2 fix round 3 (item I3): a self viewer may attribute a row to nobody but
-  // themself -- not to another person, and not back to household/unattributed either, both of
-  // which would move money the viewer supposedly owns off of them. allTransactionsVisible below
-  // already keeps them off ROWS outside their scope; this keeps them off DESTINATION people too.
-  const scope = ownerScope(user);
-  if (scope !== null && parsed.data !== String(scope)) return { error: NOT_YOURS_ERROR };
   // Ruling R2 fix round 2: every id must resolve through the viewer, or nothing is written.
   if (!allTransactionsVisible(ids, user)) return { error: NOT_YOURS_ERROR };
   // v1.62.0 (plan item 3): only the bulk bar's Person form posts `bulk=1`, and only it records an
@@ -538,6 +542,9 @@ export async function bulkCategorizeAction(_prev: ActionState, formData: FormDat
   if (!Number.isInteger(categoryId) || categoryId <= 0) return { error: 'Pick a category first.' };
   // Ruling R2 fix round 2: every id must resolve through the viewer, or nothing is written.
   if (!allTransactionsVisible(ids, user)) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) {
+    return fileOwnRows(user, ids, categoryId, (changed) => `Categorized ${transactionCount(changed)} as ${categoryName(categoryId)}.`);
+  }
   const createRules = formData.get('createRules') === 'on';
   const before = captureBulkBefore({ ids });
   // Ruling R4 fix round 2 (controller finding): actorRole threaded through -- bulkSetCategory
@@ -558,6 +565,7 @@ export async function bulkTransferAction(_prev: ActionState, formData: FormData)
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const ids = idList.parse(String(formData.get('ids') ?? ''));
   const isTransfer = formData.get('isTransfer') === '1';
   // Ruling R2 fix round 2: every id must resolve through the viewer, or nothing is written.
@@ -586,14 +594,14 @@ function markOf(choice: RecurringMarkChoice): RecurringMark | null {
 
 /**
  * Spec 2026-10-05 §2.2. The row menu's "Mark recurring" / "Not recurring" and the Insights card's
- * buttons, which post the merchant's newest charge. Same visibility model as setRowTransferAction:
- * a self viewer may mark a merchant from their own rows. The mark is a merchant rule, so
- * setRecurringMarks' ownership refusal applies on top; nothing on the row itself changes.
+ * buttons, which post the merchant's newest charge. The mark is a merchant rule, so
+ * setRecurringMarks' ownership refusal applies; nothing on the row itself changes.
  */
 export async function setRecurringMarkAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = z
     .object({ transactionId: z.coerce.number().int().positive(), mark: recurringMarkField })
     .safeParse({ transactionId: formData.get('transactionId'), mark: formData.get('mark') });
@@ -622,6 +630,7 @@ export async function bulkRecurringMarkAction(_prev: ActionState, formData: Form
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const ids = idList.parse(String(formData.get('ids') ?? ''));
   const mark = recurringMarkField.safeParse(formData.get('mark'));
   if (ids.length === 0 || !mark.success) return { error: 'Invalid request.' };
@@ -682,6 +691,7 @@ export async function bulkAssignToLoanAction(_prev: ActionState, formData: FormD
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const ids = idList.parse(String(formData.get('ids') ?? ''));
   if (ids.length === 0) return { error: 'Nothing selected.' };
   // F12-style fix-round courtesy (assignToLoanAction, above, does the same): checked before the
@@ -859,6 +869,7 @@ export async function bulkConfirmGroupAction(_prev: ActionState, formData: FormD
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = groupScopeSchema.safeParse({
     scope: String(formData.get('scope') ?? ''),
     groupCategoryId: String(formData.get('groupCategoryId') ?? ''),
@@ -915,6 +926,7 @@ export async function bulkRecategorizeGroupAction(_prev: ActionState, formData: 
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = groupScopeSchema.safeParse({
     scope: String(formData.get('scope') ?? ''),
     groupCategoryId: String(formData.get('groupCategoryId') ?? ''),
@@ -963,6 +975,7 @@ export async function bulkConfirmViewAction(_prev: ActionState, formData: FormDa
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = viewScopeSchema.safeParse({ scope: String(formData.get('scope') ?? '') });
   if (!parsed.success) return { error: 'Invalid request.' };
 
@@ -1153,6 +1166,7 @@ export async function renameTransactionAction(_prev: ActionState, formData: Form
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const transactionId = Number(formData.get('transactionId'));
   if (!Number.isInteger(transactionId) || transactionId <= 0) return { error: 'Invalid request.' };
 
@@ -1178,8 +1192,6 @@ export async function renameTransactionAction(_prev: ActionState, formData: Form
     return { message: 'Renamed this transaction only.' };
   }
 
-  // v1.58.1: a rename rule covers every matching row in the household.
-  if (isSelfScoped(user)) return { error: RULES_ARE_HOUSEHOLD_WIDE };
   if (row.normalizedMerchant.length === 0) {
     return { error: 'This transaction has no merchant to match on — use "this transaction only".' };
   }
@@ -1219,6 +1231,7 @@ const loanLinkSchema = z.object({
 export async function assignToLoanAction(formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   // F12 fix-round: checked BEFORE the generic schema parse so an omitted/blank selection (the
   // client now also guards this with `required`, but a stripped or hand-crafted request can
@@ -1357,6 +1370,7 @@ const newLoanSchema = z.object({
 export async function createLoanFromTransactionAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = newLoanSchema.safeParse({
     transactionId: formData.get('transactionId'),
@@ -1394,6 +1408,7 @@ export async function createLoanFromTransactionAction(_prev: ActionState, formDa
 export async function unassignFromLoanAction(formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = loanLinkSchema.safeParse({
     transactionId: formData.get('transactionId'),
     itemId: formData.get('itemId'),
@@ -1491,38 +1506,18 @@ const splitPartsSchema = z.array(splitPartSchema).max(MAX_SPLIT_PARTS);
  * the information (the sum mismatch and its size, which category is archived, that a
  * transfer cannot be split) a person needs in order to fix the form.
  *
- * Who may act: any signed-in member, the same as every other action in this file. The spec
- * originally asked for "admin OR the account's owner", and that was withdrawn on review: a
- * member can already recategorize, rename and reattribute a transaction on someone else's
- * account through the actions above, so restricting only splits would add household friction
- * ("why can you not split the charge on my card?") while protecting nothing a member cannot
- * already change. If transaction editing is ever scoped per account, it has to be scoped for
- * all of these together, not for splits alone.
+ * Who may act: anyone who sees the whole household, the same as every other action in this file.
  */
 export async function saveSplitsAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const txnIdParsed = z.coerce.number().int().positive().safeParse(formData.get('txnId'));
   if (!txnIdParsed.success) return { error: 'Invalid request.' };
 
-  // v1.63.0 (S4): the transaction's own person decides who may edit it, ahead of anything else. A
-  // self viewer reaches a row through a part of theirs only to READ it (getTransactionShare), never
-  // to write it.
-  const owners = transactionOwners([txnIdParsed.data]);
-  if (!owners.has(txnIdParsed.data)) return { error: 'That transaction no longer exists.' };
-  const owner = owners.get(txnIdParsed.data) ?? null;
-  const scope = ownerScope(user);
-  if (scope !== null && owner !== scope) return { error: NOT_YOURS_ERROR };
-
-  const row = getTransaction(txnIdParsed.data, user);
-  if (!row) return { error: 'That transaction no longer exists.' };
-
+  if (!getTransaction(txnIdParsed.data, user)) return { error: 'That transaction no longer exists.' };
   const existing = getSplits(txnIdParsed.data);
-  // A self viewer cannot rewrite a split that holds someone else's part: saving would drop it.
-  if (scope !== null && existing.some((part) => effectivePartPerson(part, owner) !== scope)) {
-    return { error: NOT_YOURS_ERROR };
-  }
 
   let rawParts: unknown;
   try {
@@ -1533,8 +1528,8 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
 
   const partsParsed = splitPartsSchema.safeParse(rawParts);
   if (!partsParsed.success) return { error: 'Invalid split parts.' };
-  // `keep` resolves to the stored part's own person BEFORE the gates below, so it passes exactly
-  // where posting that person outright would: a self viewer keeps only what is already theirs.
+  // `keep` resolves to the stored part's own person BEFORE the gate below, so it passes exactly
+  // where posting that person outright would.
   const stored = new Map(existing.map((part) => [part.id, part]));
   const personOf = (part: (typeof partsParsed.data)[number]): SplitPerson => {
     if (part.person !== 'keep') return part.person ?? 'follow';
@@ -1548,18 +1543,13 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
     person: personOf(part),
   }));
 
-  if (scope !== null) {
-    if (parts.some((part) => part.person !== 'follow' && part.person !== scope)) return { error: NOT_YOURS_ERROR };
-  } else {
-    // A household viewer may name anyone attributable, or whoever a part already carries (a member
-    // deactivated since keeps their part).
-    const allowed = new Set<number>(listAttributablePeople().map((person) => person.id));
-    for (const part of existing) {
-      if (part.personSet === true && part.attributedUserId != null) allowed.add(part.attributedUserId);
-    }
-    if (parts.some((part) => typeof part.person === 'number' && !allowed.has(part.person))) {
-      return { error: UNKNOWN_SPLIT_PERSON_ERROR };
-    }
+  // Anyone attributable, or whoever a part already carries (a member deactivated since keeps theirs).
+  const allowed = new Set<number>(listAttributablePeople().map((person) => person.id));
+  for (const part of existing) {
+    if (part.personSet === true && part.attributedUserId != null) allowed.add(part.attributedUserId);
+  }
+  if (parts.some((part) => typeof part.person === 'number' && !allowed.has(part.person))) {
+    return { error: UNKNOWN_SPLIT_PERSON_ERROR };
   }
 
   try {
@@ -1590,6 +1580,7 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
 export async function deleteTransactionAction(formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = z.coerce.number().int().positive().safeParse(formData.get('transactionId'));
   if (!parsed.success) return { error: 'Invalid request.' };
 
@@ -1623,6 +1614,7 @@ function revalidatePossibleDuplicatePages(): void {
 export async function keepPossibleDuplicateAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = setAsideIdSchema.safeParse(formData.get('setAsideId'));
   if (!parsed.success) return { error: 'Invalid request.' };
 
@@ -1642,6 +1634,7 @@ export async function keepPossibleDuplicateAction(_prev: ActionState, formData: 
 export async function dismissPossibleDuplicateAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = setAsideIdSchema.safeParse(formData.get('setAsideId'));
   if (!parsed.success) return { error: 'Invalid request.' };
 
@@ -1661,6 +1654,7 @@ export async function dismissPossibleDuplicateAction(_prev: ActionState, formDat
 export async function assignToBillAction(formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = z
     .object({
       transactionId: z.coerce.number().int().positive(),

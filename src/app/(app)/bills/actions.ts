@@ -7,7 +7,7 @@ import { acceptsTransactions, getAccount, listAccounts } from '@/lib/accounts';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { findUserById, setLastAccountId } from '@/lib/auth/users';
-import { canActOnOwner, NOT_YOURS_ERROR } from '@/lib/auth/viewer';
+import { canActOnOwner, isSelfScoped, NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { getWarrantyItem, setBudgetCategory } from '@/lib/warranty/items';
@@ -52,6 +52,7 @@ export async function recordBillPaymentAction(
   // MUST-13.1: origin FIRST, before auth, before validation, before any read.
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = idField.safeParse(formData.get('installmentId'));
   if (!parsed.success) return { error: 'Invalid request.' };
@@ -111,6 +112,7 @@ export async function setBillCategoryAction(
 ): Promise<BillActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = idField.safeParse(formData.get('itemId'));
   if (!parsed.success) return { error: 'Invalid request.' };

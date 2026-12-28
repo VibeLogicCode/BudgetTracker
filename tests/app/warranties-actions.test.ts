@@ -78,7 +78,7 @@ import { writeSidecar, writeStagedReceipt } from '@/lib/warranty/staging';
 import { OCR_QUEUE_MAX_DEPTH, enqueueOcrJob, resetOcrQueueForTests } from '@/lib/warranty/ocr/queue';
 import { setOcrEngineForTests } from '@/lib/warranty/ocr/engine';
 import { createItemType, listItemTypes } from '@/lib/warranty/types';
-import { HOUSEHOLD_VIEWER, NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
+import { HOUSEHOLD_VIEWER, NOT_YOURS_ERROR, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { listAudit } from '@/lib/audit';
 
 // v1.13.0 ruling R3: a household-visibility, admin-role stand-in used ONLY to read back state for
@@ -871,7 +871,7 @@ describe('attachReceiptsAction / deleteReceiptAction / reRunOcrAction', () => {
     const strangerId = insertTestUser(current!.db, { name: 'Stranger', role: 'member' });
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await reRunOcrAction({}, formData({ receiptId: String(receipt.id) }));
-    expect(result.error).toBe('That receipt no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(getWarrantyReceipt(receipt.id)?.ocrStatus).toBe('failed');
   });
 });
@@ -1165,7 +1165,7 @@ describe('F10 fix-round: deleteLoanRuleAction verifies the rule belongs to itemI
     const strangerId = insertTestUser(current!.db, { name: 'Stranger', role: 'member' });
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await deleteLoanRuleAction(formData({ id: String(ruleId), itemId: String(itemId) }));
-    expect(result.error).toBe('That item no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
     expect(listLoanRules(itemId)).toHaveLength(1);
   });
 });
@@ -1311,16 +1311,14 @@ describe('unlinkLedgerTransactionAction (item 6, v1.16.0 plan)', () => {
     expect(result.error).toBe('That transaction is no longer linked to this item.');
   });
 
-  // Authorization: the SAME viewer guard every other action in this file uses (getWarrantyItem),
-  // not a new one -- a self-scoped viewer who cannot see the item at all must be refused exactly
-  // like every other action's "unknown item" case, never widened into a different message that
-  // would leak whether the item exists.
+  // Every action on an item is closed to a self-only member, with one sentence that says nothing
+  // about whether the item exists.
   it('refuses for a self-scoped viewer who cannot see the item', async () => {
     const itemId = seedLoanItem();
     const strangerId = insertTestUser(current!.db, { name: 'Stranger', role: 'member' });
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await unlinkLedgerTransactionAction({}, formData({ itemId: String(itemId), txnId: '1' }));
-    expect(result.error).toBe('That item no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
   });
 });
 
@@ -1369,7 +1367,7 @@ describe('recomputeLoanBalanceAction (item 6, v1.21.0 backlog)', () => {
     const strangerId = insertTestUser(current!.db, { name: 'Stranger', role: 'member' });
     currentUser = { id: strangerId, name: 'Stranger', username: 'stranger', role: 'member', visibility: 'self' };
     const result = await recomputeLoanBalanceAction({}, formData({ itemId: String(itemId) }));
-    expect(result.error).toBe('That item no longer exists.');
+    expect(result.error).toBe(SELF_ONLY_ERROR);
   });
 });
 
@@ -1530,19 +1528,18 @@ describe('recordLoanPaymentAction: a payment entered by hand', () => {
     expect((await recordLoanPaymentAction({}, payment(warrantyId))).error).toBe('Only a loan takes payments this way.');
   });
 
-  it("v1.58.1: a self member cannot record a payment against an account they do not own, and no row is written", async () => {
+  it("a self-only member records no payment, from their own account either", async () => {
     const itemId = loanWithLedger();
     currentUser = { ...currentUser, visibility: 'self' };
     const fd = payment(itemId); // an unowned (household) account
     const own = insertTestAccount(current!.db, { name: 'Own Cash', type: 'cash', ownerUserId: ownerId });
 
     const refused = await recordLoanPaymentAction({}, fd);
-    expect(refused.error).toBe(NOT_YOURS_ERROR);
+    expect(refused.error).toBe(SELF_ONLY_ERROR);
     expect(current!.db.get<{ n: number }>(sql`select count(*) as n from transactions`).n).toBe(0);
 
-    const accepted = await recordLoanPaymentAction({}, payment(itemId, { accountId: String(own) }));
-    expect(accepted.error).toBeUndefined();
-    expect(current!.db.get<{ n: number }>(sql`select count(*) as n from transactions`).n).toBe(1);
+    expect((await recordLoanPaymentAction({}, payment(itemId, { accountId: String(own) }))).error).toBe(SELF_ONLY_ERROR);
+    expect(current!.db.get<{ n: number }>(sql`select count(*) as n from transactions`).n).toBe(0);
   });
 
   it('v1.58.1: an account that only holds a typed balance is refused for everyone', async () => {
@@ -1633,8 +1630,8 @@ describe('v1.58.1: retractLoanAnchorAction binds the anchor to the gated item', 
   });
 });
 
-describe('v1.58.1: saveLoanRuleAction account scope for a self-scoped viewer', () => {
-  it('refuses an account outside the viewer\'s own list and writes no rule; own account and no account pass', async () => {
+describe('saveLoanRuleAction is closed to a self-only member', () => {
+  it('refuses every account and none, and writes no rule', async () => {
     const itemId = seedLoanItem();
     currentUser = { ...currentUser, visibility: 'self' };
     const foreign = insertTestAccount(current!.db, { name: 'Joint Chequing' });
@@ -1645,16 +1642,15 @@ describe('v1.58.1: saveLoanRuleAction account scope for a self-scoped viewer', (
       {},
       formData({ itemId: String(itemId), merchantContains: 'FUEL STOP', accountId: String(foreign) }),
     );
-    expect(refused.error).toBe(NOT_YOURS_ERROR);
-    expect(rules()).toBe(0);
+    expect(refused.error).toBe(SELF_ONLY_ERROR);
 
     const ownRule = await saveLoanRuleAction(
       {},
       formData({ itemId: String(itemId), merchantContains: 'FUEL STOP', accountId: String(own) }),
     );
-    expect(ownRule.error).toBeUndefined();
+    expect(ownRule.error).toBe(SELF_ONLY_ERROR);
     const anyRule = await saveLoanRuleAction({}, formData({ itemId: String(itemId), merchantContains: 'MAPLE GROCER' }));
-    expect(anyRule.error).toBeUndefined();
-    expect(rules()).toBe(2);
+    expect(anyRule.error).toBe(SELF_ONLY_ERROR);
+    expect(rules()).toBe(0);
   });
 });
