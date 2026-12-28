@@ -1,12 +1,13 @@
-import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { billInstallments, loanPayments, transactions, warrantyItems, warrantyItemTypes } from '@/db/schema';
+import { listAccounts } from '@/lib/accounts';
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { COMING_UP_OVERDUE_DAYS } from '@/lib/bills';
 import { withinRecordedAmountBand } from '@/lib/categorize/amount-bounds';
 import { buildContext } from '@/lib/categorize/engine';
 import { storeName } from '@/lib/categorize/stores';
-import { addDaysIso, addMonths, addMonthsClamped, daysBetweenIso, monthEnd, monthOf, monthsBetween, monthStart, todayIso } from '@/lib/dates';
+import { addDaysIso, addMonths, addMonthsClamped, daysBetweenIso, monthEnd, monthOf, monthsBetween, todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { sumCents } from '@/lib/money';
 import { PLACES } from '@/lib/places';
@@ -21,6 +22,7 @@ import {
 } from '@/lib/predict/constants';
 import { divRound, medianCents } from '@/lib/predict/stats';
 import { chargeHistory, type ChargeHistory, type PaidCharge, type RepeatingCharge } from '@/lib/recurring';
+import { soleOwnerClause } from '@/lib/splits';
 import { notEnded } from '@/lib/warranty/expiry-sql';
 
 /**
@@ -112,6 +114,10 @@ interface Installment {
   amountCents: number;
   paidAt: string | null;
   paidTxnId: number | null;
+  /** Of the linked row, when there is one. */
+  paidTxnDate: string | null;
+  paidTxnMerchant: string | null;
+  paidByTransfer: boolean | null;
   unlinkedAt: string | null;
 }
 
@@ -182,11 +188,15 @@ function installmentsOf(today: string, scope: number | null): Installment[] {
       amountCents: billInstallments.amountCents,
       paidAt: billInstallments.paidAt,
       paidTxnId: billInstallments.paidTxnId,
+      paidTxnDate: transactions.date,
+      paidTxnMerchant: transactions.normalizedMerchant,
+      paidByTransfer: transactions.isTransfer,
       unlinkedAt: billInstallments.unlinkedAt,
     })
     .from(billInstallments)
     .innerJoin(warrantyItems, eq(warrantyItems.id, billInstallments.itemId))
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
+    .leftJoin(transactions, eq(transactions.id, billInstallments.paidTxnId))
     .where(and(...clauses))
     .orderBy(billInstallments.dueDate, billInstallments.id)
     .all();
@@ -225,6 +235,65 @@ function linkedRows(since: string): { loan: LoanPaymentRow[]; installmentTxnIds:
       .map((row) => row.id as number),
   );
   return { loan, installmentTxnIds };
+}
+
+/** Money out filed as a transfer, by the bank's text. The charge history holds spending only. */
+function transfersOut(since: string, viewer: Viewer): Map<string, PaidCharge[]> {
+  const own = ownerScope(viewer);
+  const clauses = [eq(transactions.isTransfer, true), lt(transactions.amountCents, 0), gte(transactions.date, since)];
+  if (own !== null) clauses.push(soleOwnerClause(own));
+  const out = new Map<string, PaidCharge[]>();
+  const rows = getDb()
+    .select({
+      id: transactions.id,
+      date: transactions.date,
+      merchant: transactions.normalizedMerchant,
+      amountCents: transactions.amountCents,
+      accountId: transactions.accountId,
+    })
+    .from(transactions)
+    .where(and(...clauses))
+    .orderBy(asc(transactions.date), asc(transactions.id))
+    .all();
+  for (const row of rows) {
+    const known = out.get(row.merchant) ?? [];
+    known.push({ ...row, amountCents: Math.abs(row.amountCents) });
+    out.set(row.merchant, known);
+  }
+  return out;
+}
+
+/** Said of any card's bill, so they do not say which card. */
+const CARD_BILL_WORDS = ['BILL', 'PAYMENT', 'PAYMENTS', 'STATEMENT', 'BALANCE', 'MONTHLY', 'MY', 'THE', 'CREDIT', 'CARD'];
+const CARD_NETWORKS = ['VISA', 'MASTERCARD', 'AMEX'];
+
+/** The words that tell one card from another, and whether the text says it is a card at all. */
+function cardName(text: string): { words: string[]; saysCard: boolean } {
+  const all = text.toUpperCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== '' && !/^\d+$/.test(word));
+  return {
+    words: all.filter((word) => !CARD_BILL_WORDS.includes(word)),
+    saysCard: all.includes('CARD') || CARD_NETWORKS.some((network) => all.includes(network)),
+  };
+}
+
+/**
+ * Is this the bill of a card whose purchases are in the app? Its name or payee has to say so. The
+ * bank's name alone does not, since its other accounts have bills too, and a fee is money spent
+ * whoever charges it.
+ */
+function ownCardBills(viewer: Viewer): (bill: { name: string; vendor: string | null }) => boolean {
+  const cards = listAccounts({}, viewer)
+    .filter((account) => account.type === 'credit')
+    .map((account) => ({ ...cardName(account.name), bank: cardName(account.institution).words }));
+  const isCard = (text: string): boolean => {
+    const { words, saysCard } = cardName(text);
+    return cards.some((card) => {
+      const within = (names: readonly string[]) => words.every((word) => names.includes(word));
+      if (saysCard) return words.length === 0 ? card.words.length === 0 : within([...card.words, ...card.bank]);
+      return words.length > 0 && !card.saysCard && within(card.words) && card.words.every((word) => words.includes(word)) && !within(card.bank);
+    });
+  };
+  return ({ name, vendor }) => !/\b(fees?|insurance)\b/i.test(name) && (isCard(name) || (vendor !== null && isCard(vendor)));
 }
 
 const dayOf = (date: string): number => Number(date.slice(8, 10));
@@ -392,17 +461,28 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
   const used = new Set<number>(linked.installmentTxnIds);
 
   const since = addDaysIso(today, -NEXT_DATE_DAYS);
+  const transfers = transfersOut(since, input.viewer);
+  /** Payments that are not spending, so the bills they pay are never due out of income. */
+  const transferIds = new Set([...[...transfers.values()].flat(), ...linked.loan.filter((row) => row.isTransfer)].map((row) => row.id));
+  const isOwnCard = ownCardBills(input.viewer);
+  const isCardItem = (item: TypedItem) => !item.isLoan && item.cadence === 'monthly' && isOwnCard(item);
   const sparseSince = addDaysIso(today, -SPARSE_DAYS);
   const sparse = (merchant: string): boolean =>
     (history.chargesByMerchant.get(merchant) ?? []).filter((row) => row.date >= sparseSince).length <= SPARSE_CHARGES;
-  /** Is this charge that bill's, given the store's name already fits? */
+  /**
+   * Is this charge that bill's, given the store's name already fits? A transfer has to be its price:
+   * savings moved at the same bank fit the name too.
+   */
   const paysAmount = (row: PaidCharge, amountCents: number, near: boolean): boolean =>
     row.amountCents === amountCents ||
     (samePrice(row.amountCents, amountCents) && (near || sparse(row.merchant))) ||
-    (sparse(row.merchant) && withinRecordedAmountBand(row.amountCents, amountCents));
+    (!transferIds.has(row.id) && sparse(row.merchant) && withinRecordedAmountBand(row.amountCents, amountCents));
 
   const billItems = new Map<number, Installment[]>();
   for (const row of installments) billItems.set(row.itemId, [...(billItems.get(row.itemId) ?? []), row]);
+  /** A loan or plan typed without an amount: the charge says what it costs, the item says what it is. */
+  const standInFor = ({ tracked }: RepeatingCharge['row']) =>
+    tracked !== null && !items.some((typed) => typed.itemId === tracked.itemId) && !billItems.has(tracked.itemId) ? tracked : null;
 
   // Which charge that comes back is which typed bill: by name, then by the same amount on the same days.
   const running = history.repeating.filter((charge) => charge.running && charge.row.cadence !== null);
@@ -414,18 +494,30 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
       history.itemCovers(item.itemId, charge.row.merchant),
   );
   const claimed = new Set([...paired.values()].map((charge) => charge.row.merchant));
+  /** Monthly schedules no charge fits by name: the amount each asks for next, and the store already tied to it. */
+  const unnamed: { itemId: number; amountCents: number; paidAt: string | null }[] = [];
   for (const [itemId, schedule] of billItems) {
     // A schedule that has run out no longer stands for the store's charges.
-    const lastDue = schedule[schedule.length - 1].dueDate;
-    if (scheduleCadence(schedule) !== 'yearly' && lastDue < addDaysIso(today, -YEARLY_SLACK_DAYS)) continue;
+    const last = schedule[schedule.length - 1];
+    const cadence = scheduleCadence(schedule);
+    if (cadence !== 'yearly' && last.dueDate < addDaysIso(today, -YEARLY_SLACK_DAYS)) continue;
+    let named = false;
     for (const { row } of history.repeating) {
       if (!history.itemCovers(itemId, row.merchant)) continue;
       const cents = row.typicalCents ?? row.lastAmountCents;
-      if (schedule.some((due) => withinRecordedAmountBand(cents, due.amountCents))) claimed.add(row.merchant);
+      if (!schedule.some((due) => withinRecordedAmountBand(cents, due.amountCents))) continue;
+      claimed.add(row.merchant);
+      named = true;
     }
+    if (named || cadence !== 'monthly' || isOwnCard(last)) continue;
+    unnamed.push({
+      itemId,
+      amountCents: (schedule.find((due) => due.paidAt === null) ?? last).amountCents,
+      paidAt: schedule.findLast((due) => due.paidTxnMerchant !== null)?.paidTxnMerchant ?? null,
+    });
   }
   const byAmount = pairByAmount(
-    items.filter((item) => !paired.has(item.itemId)),
+    items.filter((item) => !paired.has(item.itemId) && !isCardItem(item)),
     running.filter((charge) => !claimed.has(charge.row.merchant)),
     (item, charge) => charge.row.typicalCents === item.amountCents && dayGap(dayOf(item.anchor), dayOf(charge.row.lastDate)) <= SAME_BILL_DAYS,
   );
@@ -437,8 +529,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
   // The other stores a typed bill's name fits: the rows there that are its price pay it.
   const ownRun = new Set(running.map((charge) => charge.row.merchant));
   const paidBy = new Map<number, PaidCharge[]>(items.map((item) => [item.itemId, []]));
-  for (const [merchant, charges] of history.chargesByMerchant) {
-    if (ownRun.has(merchant)) continue;
+  for (const [merchant, charges] of [...[...history.chargesByMerchant].filter(([text]) => !ownRun.has(text)), ...transfers]) {
     const recent = charges.filter((row) => row.date >= since && !used.has(row.id) && !loanTxnIds.has(row.id));
     if (recent.length === 0) continue;
     const covering = items.filter((item) => history.itemCovers(item.itemId, merchant));
@@ -446,36 +537,87 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     for (const row of recent) {
       const near = (item: TypedItem) => dayGap(dayOf(item.anchor), dayOf(row.date)) <= SAME_BILL_DAYS;
       const [best] = covering
-        .filter((item) => paysAmount(row, item.amountCents, near(item)))
+        // A payment on a loan that is a transfer counts once it is tied to the loan.
+        .filter((item) => !(item.isLoan && transferIds.has(row.id)) && paysAmount(row, item.amountCents, near(item)))
         .sort((a, b) => Math.abs(a.amountCents - row.amountCents) - Math.abs(b.amountCents - row.amountCents) || Number(near(b)) - Number(near(a)));
       if (best === undefined) continue;
       paidBy.get(best.itemId)?.push(row);
       used.add(row.id);
     }
   }
+
+  // The only bill of an amount and the only charge of exactly that amount are one bill, whatever day was typed.
+  const lone = <T extends { amountCents: number }>(all: readonly T[], amountCents: number): T | null => {
+    const same = all.filter((one) => one.amountCents === amountCents);
+    return same.length === 1 ? same[0] : null;
+  };
+  const unpaired = [
+    ...items
+      .filter(
+        (item) =>
+          item.cadence === 'monthly' &&
+          !paired.has(item.itemId) &&
+          !isCardItem(item) &&
+          paidBy.get(item.itemId)?.length === 0 &&
+          !linked.loan.some((row) => row.itemId === item.itemId),
+      )
+      .map(({ itemId, amountCents }) => ({ itemId, amountCents, paidAt: null })),
+    ...unnamed,
+  ];
+  // Only charges that count: one that varies is a question, and one an item with no amount explains is that item's.
+  const free = running
+    .filter(({ row }) => !claimed.has(row.merchant) && row.tier !== 'looks' && row.cadence === 'monthly' && standInFor(row) === null)
+    .map((charge) => ({ charge, amountCents: charge.row.typicalCents ?? charge.row.lastAmountCents }));
+  const chargeOfSchedule = new Map<number, string>();
+  for (const { itemId, amountCents, paidAt } of unpaired) {
+    const match = lone(unpaired, amountCents) === null ? null : lone(free, amountCents);
+    if (match === null || (paidAt !== null && paidAt !== match.charge.row.merchant)) continue;
+    claimed.add(match.charge.row.merchant);
+    if (billItems.has(itemId)) chargeOfSchedule.set(itemId, match.charge.row.merchant);
+    else paired.set(itemId, match.charge);
+  }
   for (const charge of paired.values()) runOf(charge, today).forEach((row) => used.add(row.id));
 
   // Due dates. The bank's row for one settles it, whether or not a person marked it paid.
-  const settled = new Set<number>();
+  const settled = new Map<number, PaidCharge>();
   for (const [itemId, schedule] of billItems) {
     const open = schedule.filter((due) => due.paidTxnId === null && due.unlinkedAt === null);
     if (open.length === 0) continue;
-    const rows = [...history.chargesByMerchant.values()]
-      .filter((charges) => charges[charges.length - 1].date >= since && history.itemCovers(itemId, charges[0].merchant))
-      .flat()
+    const own = chargeOfSchedule.get(itemId);
+    const rows = [...history.chargesByMerchant, ...transfers]
+      .filter(([merchant, charges]) => charges[charges.length - 1].date >= since && (merchant === own || history.itemCovers(itemId, merchant)))
+      .flatMap(([, charges]) => charges)
       .filter((row) => row.date >= since && !used.has(row.id) && !loanTxnIds.has(row.id))
       .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
     for (const row of rows) {
+      // A charge known by its amount alone may fall on any day of the month it pays.
+      const itsMonth = (due: Installment) => row.merchant === own && monthOf(due.dueDate) === monthOf(row.date);
       const [best] = open
         .filter((due) => {
           const after = daysBetweenIso(due.dueDate, row.date);
-          return !settled.has(due.id) && after >= -INSTALLMENT_EARLY_DAYS && after <= INSTALLMENT_LATE_DAYS && paysAmount(row, due.amountCents, true);
+          const inTime = after >= -INSTALLMENT_EARLY_DAYS && after <= INSTALLMENT_LATE_DAYS;
+          return !settled.has(due.id) && (inTime || itsMonth(due)) && paysAmount(row, due.amountCents, true);
         })
-        .sort((a, b) => Math.abs(daysBetweenIso(a.dueDate, row.date)) - Math.abs(daysBetweenIso(b.dueDate, row.date)));
+        .sort(
+          (a, b) =>
+            Number(itsMonth(b)) - Number(itsMonth(a)) || Math.abs(daysBetweenIso(a.dueDate, row.date)) - Math.abs(daysBetweenIso(b.dueDate, row.date)),
+        );
       if (best === undefined) continue;
-      settled.add(best.id);
+      settled.set(best.id, row);
       used.add(row.id);
     }
+  }
+
+  /** Bills with due dates that are paid by moving money: the last payment says, and before any the name does. */
+  const movesMoney = new Set<number>();
+  for (const [itemId, schedule] of billItems) {
+    const payments = schedule.flatMap((due) => {
+      const row = settled.get(due.id);
+      if (row !== undefined) return [{ date: row.date, isTransfer: transferIds.has(row.id) }];
+      return due.paidTxnDate === null ? [] : [{ date: due.paidTxnDate, isTransfer: due.paidByTransfer === true }];
+    });
+    const last = payments.reduce<(typeof payments)[number] | null>((newest, one) => (newest === null || one.date >= newest.date ? one : newest), null);
+    if (last === null ? scheduleCadence(schedule) !== 'yearly' && isOwnCard(schedule[0]) : last.isTransfer) movesMoney.add(itemId);
   }
 
   // Under a name nothing here knows, a row of exactly the amount at the right time is the payment.
@@ -492,7 +634,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
 
   let markedPaidCents = 0;
   for (const due of installments) {
-    if (due.paidAt === null || due.paidTxnId !== null || settled.has(due.id)) continue;
+    if (due.paidAt === null || due.paidTxnId !== null || settled.has(due.id) || movesMoney.has(due.itemId)) continue;
     const paidOn = todayIso(new Date(due.paidAt), tz);
     if (monthOf(paidOn) !== month) continue;
     const from = due.dueDate < paidOn ? due.dueDate : paidOn;
@@ -522,7 +664,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
       }
     }
     noteRise(charge, item.name);
-    const newestLoanRow = loanRows[loanRows.length - 1];
+    const lastPayment = loanRows[loanRows.length - 1] ?? charges[charges.length - 1];
     const inParts =
       item.isLoan && item.cadence === 'monthly' && loanRows.length > 0 && loanRows.slice(-3).every((row) => row.amountCents < item.amountCents * PART_PAYMENT_SHARE);
     // What the bank takes every month is what the bill costs, whatever was typed when it was added.
@@ -546,15 +688,14 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
       endsOn: item.endsOn,
       everyDays: inParts ? null : everyDaysOf(charge),
       inParts,
-      outsideSpending: newestLoanRow?.isTransfer ?? false,
+      outsideSpending: lastPayment === undefined ? isCardItem(item) : transferIds.has(lastPayment.id),
     });
   }
 
   const found = (charge: RepeatingCharge): RepeatingBill => {
     const { row } = charge;
     const store = storeName(row.merchant, names);
-    // A loan or plan typed without an amount: the charge says what it costs, the item says what it is.
-    const item = row.tracked !== null && !items.some((typed) => typed.itemId === row.tracked?.itemId) && !billItems.has(row.tracked.itemId) ? row.tracked : null;
+    const item = standInFor(row);
     return {
       row: {
         id: `found:${row.merchant}`,
@@ -635,7 +776,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     for (const due of schedule) {
       if (isPaid(due) || due.dueDate < oldest || due.dueDate > horizon) continue;
       upcoming.push({ ...base, id: `installment:${due.id}`, amountCents: due.amountCents, cadence: cadence ?? 'once', nextDate: due.dueDate, paid: false });
-      if (monthOf(due.dueDate) <= month) dueCents += due.amountCents;
+      if (monthOf(due.dueDate) <= month && !movesMoney.has(itemId)) dueCents += due.amountCents;
     }
     const next = schedule.find((due) => !isPaid(due) && due.dueDate >= oldest);
     if (cadence === null || next === undefined) continue;

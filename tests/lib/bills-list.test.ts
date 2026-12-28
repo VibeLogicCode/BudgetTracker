@@ -169,6 +169,88 @@ describe('a typed bill', () => {
     expect(due(s)).toBe(5500);
   });
 
+  it('is that one bill on any day of the month, when nothing else has the amount', () => {
+    const s = setup();
+    const id = s.item({ name: 'Internet', cycle: 'monthly', cents: 9200, since: '2026-10-18' });
+    s.monthly('FASTNET 4417', '2026-11-03', 9200);
+    expect(due(s, '2026-12-02')).toBe(9200);
+    s.row({ merchant: 'FASTNET 4417', date: '2026-12-03', cents: -9200 });
+    expect(due(s)).toBe(0);
+    expect(overview(s)).toMatchObject({ everyMonth: [{ id: `item:${id}`, name: 'Internet', paid: true, nextDate: '2027-01-03' }], everyMonthCents: 9200 });
+    expect(overview(s).everyMonth).toHaveLength(1);
+  });
+
+  it('is that one bill too when its due dates were typed one by one, marked paid or not', () => {
+    const s = setup();
+    const internet = s.item({ name: 'Internet', kind: 'bill' });
+    const [, , december] = ['2026-10-28', '2026-11-28', '2026-12-28', '2027-01-28'].map((date) => s.installment(internet, date, 9200));
+    s.monthly('FASTNET 4417', '2026-11-03', 9200);
+    expect(due(s, '2026-12-02')).toBe(9200);
+    s.row({ merchant: 'FASTNET 4417', date: '2026-12-03', cents: -9200 });
+    expect(due(s)).toBe(0);
+    expect(overview(s)).toMatchObject({ everyMonth: [{ name: 'Internet', paid: true, nextDate: '2027-01-28' }], everyMonthCents: 9200 });
+    s.db.run(`update bill_installments set paid_at = '2026-12-10T15:00:00.000Z' where id = ${december}`);
+    expect(billsFor({ today: TODAY, ownerUserId: null, viewer: s.household })).toMatchObject({ dueCents: 0, markedPaidCents: 0 });
+  });
+
+  it('stays apart on another day when two bills or two charges have the amount, or the charge varies', () => {
+    const twoTyped = setup();
+    for (const name of ['Internet', 'Cell plan']) twoTyped.item({ name, cycle: 'monthly', cents: 9200, since: '2026-10-18' });
+    twoTyped.monthly('FASTNET 4417', '2026-12-03', 9200);
+    expect(overview(twoTyped).everyMonth).toHaveLength(3);
+    twoTyped.cleanup();
+    const twoCharges = setup();
+    twoCharges.item({ name: 'Internet', cycle: 'monthly', cents: 9200, since: '2026-10-18' });
+    for (const merchant of ['FASTNET 4417', 'IRONWORKS GYM']) twoCharges.monthly(merchant, '2026-12-03', 9200);
+    expect(overview(twoCharges).everyMonth).toHaveLength(3);
+    twoCharges.cleanup();
+    const varies = setup();
+    varies.item({ name: 'Internet', cycle: 'monthly', cents: 9200, since: '2026-10-18' });
+    varies.monthly('LAKE HYDRO', '2026-12-03', [4100, 9200, 14000]);
+    expect(overview(varies)).toMatchObject({ everyMonth: [{ name: 'Internet' }], ask: [{ merchant: 'LAKE HYDRO' }] });
+  });
+
+  it('due dates already paid at one store do not take another store’s charge of the same amount', () => {
+    const s = setup();
+    const water = s.item({ name: 'Water', kind: 'bill' });
+    s.installment(water, '2026-10-20', 5500);
+    s.installment(water, '2026-11-20', 5500, { txnId: s.row({ merchant: 'CITY HALL', date: '2026-11-19', cents: -5500 }) });
+    s.installment(water, '2026-12-20', 5500);
+    s.monthly('IRONWORKS GYM', '2026-12-03', 5500);
+    expect(names(overview(s).everyMonth)).toEqual(['IRONWORKS GYM', 'Water']);
+    expect(due(s)).toBe(5500 + 5500);
+  });
+
+  it.each([1, 3, 31])('typed for the 18th and charged on day %i, spent and still due add up to the same every day', (day) => {
+    for (const dated of [false, true]) {
+      const s = setup();
+      const on = (month: string, wanted: number) => `${month}-${String(Math.min(wanted, Number(monthEnd(month).slice(8)))).padStart(2, '0')}`;
+      const months = ['2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04'];
+      if (dated) {
+        const internet = s.item({ name: 'Internet', kind: 'bill' });
+        for (const month of months) s.installment(internet, on(month, 18), 9200);
+      } else s.item({ name: 'Internet', cycle: 'monthly', cents: 9200, since: '2026-08-18' });
+      for (const month of months.slice(0, 5)) s.row({ merchant: 'FASTNET 4417', date: on(month, day), cents: -9200 });
+      for (let today = '2027-01-01'; today <= '2027-02-28'; today = addDaysIso(today, 1)) {
+        const month = today.slice(0, 7);
+        if (today === on(month, day)) s.row({ merchant: 'FASTNET 4417', date: today, cents: -9200 });
+        s.row({ merchant: 'TFR', date: today, cents: -100, transfer: true });
+        expect([dated, today, due(s, today)]).toEqual([dated, today, today >= on(month, day) ? 0 : 9200]);
+      }
+      s.cleanup();
+      f = null;
+    }
+  });
+
+  it('leaves the charge of a loan typed without a payment to the loan', () => {
+    const s = setup();
+    const id = s.item({ name: 'Car loan', kind: 'loan', balanceCents: 1_000_000 });
+    s.rule(id, 'NORTH AUTO');
+    s.monthly('NORTH AUTO FINANCE', '2026-12-03', 30000);
+    s.item({ name: 'Music lessons', cycle: 'monthly', cents: 30000, since: '2026-10-18' });
+    expect(names(overview(s).everyMonth)).toEqual(['Car loan', 'Music lessons']);
+  });
+
   it('leaves a second charge from the same company its own row', () => {
     const s = setup();
     s.item({ name: 'Phone', vendor: 'Maple Telecom', cycle: 'monthly', cents: 5000, since: '2025-01-20' });
