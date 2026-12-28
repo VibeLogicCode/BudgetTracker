@@ -480,5 +480,5 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'){if(S.menu)S.menu=
 let w=0;const ro=new ResizeObserver(()=>{const n=$('.app').clientWidth;if(n!==w){w=n;draw()}});
 fresh();
 const start=d=>{w=$('.app').clientWidth;if(d?.who){S.who=d.who;S.dev=d.dev;S.view=d.view}draw(1);ro.observe($('.app'))};
-hot?.ready?hot.ready(start):start({});
+start({});
 }</script></body></html>
