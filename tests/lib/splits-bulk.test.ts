@@ -4,7 +4,8 @@ import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser
 import { clearCategory, confirmCategory, setTransferFlag } from '@/lib/categorize/engine';
 import { listRules } from '@/lib/categorize/rules';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
-import { bulkSetAttribution, bulkSetCategory, bulkSetTransfer } from '@/lib/transactions';
+import { editRows, type RowEdit } from '@/lib/row-edits';
+import { bulkSetAttribution } from '@/lib/transactions';
 import type { Viewer } from '@/lib/auth/viewer';
 import { categoryBreakdown } from '@/lib/reports';
 
@@ -19,8 +20,7 @@ import { nowIso } from '@/lib/clock';
  * Adversarial-review fix (2026-08-22): two holes in the transaction-splits feature that Task
  * 2b (spec ruling 2a) never covered, because Task 2b only guarded the AUTOMATIC engine path
  * (ELIGIBLE/REVIEW_WHERE in src/lib/categorize/engine.ts). Neither confirmCategory nor
- * setTransferFlag -- the two functions behind the MANUAL bulk "Categorize" and "Mark
- * transfer" actions -- had ever been told a split transaction is off-limits.
+ * setTransferFlag -- the manual writers -- had ever been told a split transaction is off-limits.
  *
  * Defect 1 (serious, data loss): bulkSetTransfer -> setTransferFlag wrote is_transfer = 1 on
  * a split transaction's PARENT row. Every split-aware aggregate (categoryBreakdown included)
@@ -246,104 +246,43 @@ describe('clearCategory refuses a split transaction (defect 3 fix, the third sib
   });
 });
 
-describe('bulkSetTransfer (defect 1, the actual reported path): skips split rows and reports both counts', () => {
-  it("reviewer's exact reproduction: bulkSetTransfer no longer erases a split's money from categoryBreakdown", () => {
+const editAs = (userId: number, rowIds: number[], edit: RowEdit) =>
+  editRows({ viewer: { id: userId, role: 'admin', visibility: 'household' }, rowIds, edit, at: new Date('2026-03-20T12:00:00Z') });
+
+describe('editing several rows at once leaves split rows alone and counts them', () => {
+  it('marking as a transfer keeps a split in the reports and flags the others', () => {
     const { db, alice, add, readTxn } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const gas = categoryIdByName(db, 'Gas');
-    const id = add();
-    splitSeventyThirty(id, groceries, gas, alice);
+    const splitId = add({ description: 'ACME SPLIT MERCHANT' });
+    splitSeventyThirty(splitId, groceries, gas, alice);
+    const a = add({ description: 'CONTROL A' });
 
-    expect(spentAt(groceries)).toBe(7000);
-    expect(spentAt(gas)).toBe(3000);
-
-    const result = bulkSetTransfer([id], true, alice, 'admin');
-
-    expect(result).toEqual({ ok: true, changed: 0, skipped: 1 });
-    expect(readTxn(id).is_transfer).toBe(0);
+    expect(editAs(alice, [splitId, a], { kind: 'transfer' })).toMatchObject({ ok: true, skipped: 1 });
+    expect(readTxn(splitId).is_transfer).toBe(0);
+    expect(readTxn(a).is_transfer).toBe(1);
     expect(spentAt(groceries)).toBe(7000);
     expect(spentAt(gas)).toBe(3000);
     expect(listRules('transfer')).toHaveLength(0);
   });
 
-  it('mixed batch: two unsplit rows are changed, the split one is skipped, counts are 2 changed / 1 skipped', () => {
-    const { db, alice, add, readTxn } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    const gas = categoryIdByName(db, 'Gas');
-    const splitId = add({ description: 'ACME SPLIT MERCHANT' });
-    splitSeventyThirty(splitId, groceries, gas, alice);
-    const a = add({ description: 'CONTROL A' });
-    const b = add({ description: 'CONTROL B' });
-
-    const result = bulkSetTransfer([splitId, a, b], true, alice, 'admin');
-
-    expect(result).toEqual({ ok: true, changed: 2, skipped: 1 });
-    expect(readTxn(splitId).is_transfer).toBe(0);
-    expect(readTxn(a).is_transfer).toBe(1);
-    expect(readTxn(b).is_transfer).toBe(1);
-    expect(listRules('transfer')).toHaveLength(2); // the two controls, never the split row
-  });
-
-  it('an all-split batch changes nothing and reports every row skipped', () => {
-    const { db, alice, add } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    const gas = categoryIdByName(db, 'Gas');
-    const first = add({ description: 'ACME SPLIT MERCHANT ONE' });
-    const second = add({ description: 'ACME SPLIT MERCHANT TWO' });
-    splitSeventyThirty(first, groceries, gas, alice);
-    splitSeventyThirty(second, groceries, gas, alice);
-
-    expect(bulkSetTransfer([first, second], true, alice, 'admin')).toEqual({ ok: true, changed: 0, skipped: 2 });
-  });
-
-  it('an empty id list reports zero changed and zero skipped', () => {
-    const { alice } = setup();
-    expect(bulkSetTransfer([], true, alice, 'admin')).toEqual({ ok: true, changed: 0, skipped: 0 });
-  });
-});
-
-describe('bulkSetCategory (defect 2, the actual reported path): skips split rows and reports both counts', () => {
-  it('a bulk categorize attempt on a split row writes no rule, no Bayes tokens, and leaves category_id unchanged', () => {
+  it('choosing a category writes nothing on a split, and files the others', () => {
     const { db, sqlite, alice, add, readTxn } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const gas = categoryIdByName(db, 'Gas');
     const coffee = categoryIdByName(db, 'Coffee');
-    const id = add();
-    splitSeventyThirty(id, groceries, gas, alice);
-    const before = readTxn(id);
-
-    const result = bulkSetCategory([id], coffee, alice, true, 'admin');
-
-    expect(result).toEqual({ ok: true, changed: 0, skipped: 1 });
-    expect(readTxn(id)).toEqual(before);
-    expect(listRules('category')).toHaveLength(0);
-    expect((sqlite.prepare('select count(*) as c from bayes_tokens').get() as { c: number }).c).toBe(0);
-  });
-
-  it('mixed batch: two unsplit rows are changed, the split one is skipped, counts are 2 changed / 1 skipped', () => {
-    const { db, alice, add, readTxn } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    const gas = categoryIdByName(db, 'Gas');
-    const coffee = categoryIdByName(db, 'Coffee');
-    const splitId = add({ description: 'ACME SPLIT MERCHANT' });
+    const splitId = add();
     splitSeventyThirty(splitId, groceries, gas, alice);
+    const before = readTxn(splitId);
+
+    expect(editAs(alice, [splitId], { categoryId: coffee })).toMatchObject({ ok: true, skipped: 1 });
+    expect((sqlite.prepare('select count(*) as c from bayes_tokens').get() as { c: number }).c).toBe(0);
+
     const a = add({ description: 'CONTROL A' });
-    const b = add({ description: 'CONTROL B' });
-
-    const result = bulkSetCategory([splitId, a, b], coffee, alice, true, 'admin');
-
-    expect(result).toEqual({ ok: true, changed: 2, skipped: 1 });
+    expect(editAs(alice, [splitId, a], { categoryId: coffee })).toMatchObject({ ok: true, skipped: 1 });
     expect(readTxn(a).category_id).toBe(coffee);
-    expect(readTxn(b).category_id).toBe(coffee);
-    expect(readTxn(splitId).category_id).toBeNull();
-    expect(listRules('category').map((r) => r.pattern).sort()).toEqual(
-      [normalizeMerchant('CONTROL A'), normalizeMerchant('CONTROL B')].sort(),
-    );
-  });
-
-  it('an empty id list reports zero changed and zero skipped', () => {
-    const { alice } = setup();
-    expect(bulkSetCategory([], 1, alice, true, 'admin')).toEqual({ ok: true, changed: 0, skipped: 0 });
+    expect(readTxn(splitId)).toEqual(before);
+    expect(listRules('category')).toHaveLength(0);
   });
 });
 

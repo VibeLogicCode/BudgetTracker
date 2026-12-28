@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createAccount } from '@/lib/accounts';
 import { createUser } from '@/lib/auth/users';
 import type { Viewer } from '@/lib/auth/viewer';
-import { createManualTransaction, getTransaction, listTransactions, updateTransactionNotes, type TransactionRow } from '@/lib/transactions';
+import { createManualTransaction, getTransaction, listTransactions, bulkSetNotes, type TransactionRow } from '@/lib/transactions';
 import { createTestDb, type TestDb } from '../../helpers/db';
 import { buildSplitPersonFixture } from '../../helpers/split-person-fixture';
 import { setTransactionSplits } from '@/lib/splits';
@@ -79,7 +79,7 @@ describe('ruling R2: listTransactions and getTransaction take a viewer', () => {
 
   it('ruling R13: the search box matches a note as well as a description', async () => {
     await setup();
-    updateTransactionNotes(adultTxn, 'reimbursed by the school trip fund');
+    bulkSetNotes([adultTxn], 'reimbursed by the school trip fund');
     const page = listTransactions({ search: 'school trip' }, HOUSEHOLD);
     expect(page.rows.map((row) => row.id)).toEqual([adultTxn]);
   });
@@ -176,8 +176,8 @@ describe('v1.63.0 fix round: rows reached through a part, and the share in searc
   it('a self viewer gets no note, account name or person id on a row that is not theirs, and keeps their own', () => {
     const fx = buildSplitPersonFixture();
     current = fx.t;
-    updateTransactionNotes(fx.maple, 'reimburse from the trip fund');
-    updateTransactionNotes(fx.fuel, 'work trip');
+    bulkSetNotes([fx.maple], 'reimburse from the trip fund');
+    bulkSetNotes([fx.fuel], 'work trip');
     const rows = listTransactions({}, fx.self(fx.sam)).rows;
     expect(rows.find((row) => row.id === fx.maple)).toMatchObject({ notes: null, attributedUserId: null, attributedUserName: null, accountName: '—' });
     expect(rows.find((row) => row.id === fx.fuel)).toMatchObject({ notes: 'work trip', attributedUserId: fx.sam, accountName: 'Joint chequing' });

@@ -2,7 +2,7 @@ import { budgetFigureSeries, budgetProgress, budgetScopeFor, budgetTotals } from
 import { viewerFor } from '@/lib/auth/users';
 import { HOUSEHOLD_VIEWER, isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { listCategories } from '@/lib/categories';
-import { addMonths, currentMonth, monthEnd, monthStart, todayIso } from '@/lib/dates';
+import { addMonths, monthEnd, monthStart } from '@/lib/dates';
 import { latestImportIso } from '@/lib/import/freshness';
 import { isEventEnabled } from '@/lib/notify/config';
 import { familyChannelNeedsOwnPass } from '@/lib/notify/family-pass';
@@ -12,7 +12,6 @@ import { householdRoutedChannels } from '@/lib/notify/household';
 import { enqueue, enqueuedAnything } from '@/lib/notify/outbox';
 import { renderEvent, type DigestLine, type PredictedLine, type RefreshLine } from '@/lib/notify/render';
 import {
-  MONTH_REPORT_DAY_MAX,
   MONTH_REPORT_MAX_LINES,
   SUGGEST_REFRESH_MIN_DELTA_CENTS,
   SUGGEST_REFRESH_MIN_DELTA_PCT,

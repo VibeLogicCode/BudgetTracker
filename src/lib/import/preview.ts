@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { categories } from '@/db/schema';
 import { normalizeMerchant } from '@/lib/categorize/normalize';

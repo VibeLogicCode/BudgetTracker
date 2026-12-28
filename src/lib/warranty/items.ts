@@ -5,7 +5,7 @@ import { getDb } from '@/db/client';
 import { addRateChange, setLoanAnchor } from '@/lib/loans';
 import type { InterestBasis } from '@/lib/loans/interest';
 import {
-  billInstallments, loanAnchors, users, warrantyItemTypes, warrantyItems, warrantyReceipts } from '@/db/schema';
+  billInstallments, users, warrantyItemTypes, warrantyItems, warrantyReceipts } from '@/db/schema';
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { nowIso } from '@/lib/clock';
 import { todayIso, isIsoDate } from '@/lib/dates';

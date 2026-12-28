@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { z } from '@/lib/zod';
 import { getDb } from '@/db/client';
 import { accounts, categories, imports, loanPayments, transactions, transactionSplits, users, warrantyItems } from '@/db/schema';
@@ -13,7 +13,6 @@ import {
   buildContext,
   confirmCategory,
   runEngine,
-  setTransferFlag,
 } from '@/lib/categorize/engine';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { ruleOwnedError } from '@/lib/categorize/rules';
@@ -36,8 +35,6 @@ import { transactionImports } from '@/db/schema';
 // feature needs -- the split editor already proved this parser handles a person's typed amount.
 import { parseAmountToCents } from '@/lib/money';
 import {
-  EFFECTIVE_AMOUNT,
-  EFFECTIVE_CATEGORY,
   effectivePersonIs,
   hasPartOutsideSql,
   personRowClause,
@@ -123,7 +120,7 @@ export interface TransactionFilter {
   /**
    * v1.14.1 ruling R1. `?review=1` is a filter, not a page: this pushes engine.ts's own
    * REVIEW_WHERE into buildWhere (never restated here) and flips listTransactions to oldest-first
-   * order, same as listReviewQueue below always has. Ruling R2 (a self viewer never sees the
+   * order. Ruling R2 (a self viewer never sees the
    * household-wide queue) is enforced by the CALLER forcing this false, not here -- buildWhere's
    * ownerScope clause below is unconditional regardless, so even an unforced call still narrows to
    * the viewer's own rows.
@@ -216,8 +213,7 @@ export interface TransactionFilter {
    * shows would put it somewhere the reader cannot account for. In practice a split row's own
    * category_id is usually NULL (setTransactionSplits never invents or overwrites it, see
    * src/lib/splits.ts), so it lands with the uncategorized rows -- last, per `direction` below.
-   * The GROUPED aggregate is the surface that decomposes a split across its parts'
-   * categories (groupTransactionsByCategory, below); the flat list is one row per transaction.
+   * The flat list is one row per transaction; the reports decompose a split across its parts.
    */
   sort?: TransactionSort;
   /**
@@ -307,17 +303,13 @@ export interface TransactionPage {
    * (or zero). `inCents` is the sum of every POSITIVE row. Two figures, never netted into one,
    * because a `transferView: 'all'` view of a credit card includes the payment TO the card as a
    * positive row -- netting it against the card's own spending would make that payment vanish
-   * into a smaller "spent" number instead of showing up as the money it plainly is. See
-   * groupTransactionsByCategory's own doc comment for why this pair is NOT `SPEND_ROW_WHERE`
-   * (src/lib/spend-where.ts): that module answers "does this count as spend at all" for budgets
-   * and reports, a question this filtered view deliberately does not ask -- a `transfers=all`
-   * reader wants to see every row the list shows summed, not a curated subset of them.
+   * into a smaller "spent" number instead of showing up as the money it plainly is. This
+   * is deliberately NOT `SPEND_ROW_WHERE` (src/lib/spend-where.ts): that module answers "does this
+   * count as spend at all" for budgets and reports, and a `transfers=all` reader wants every row
+   * the list shows summed.
    *
-   * NOT split-aware -- the row's own `amountCents`, the same figure the flat list itself displays
-   * and the same rows `total`'s `where` already runs over. `groupTransactionsByCategory`'s
-   * `outCents`/`inCents` are the split-aware pair for the surface that decomposes a transaction
-   * across categories; this is the flat list's own total, on purpose (see that function's doc
-   * comment for the fuller reasoning it already carries about the two surfaces). v1.63.0: under a
+   * NOT split-aware -- the row's own `amountCents`, the same figure the flat list displays and
+   * the same rows `total`'s `where` runs over. v1.63.0: under a
    * person scope the row's amount is that person's share (TransactionRow.amountCents), so these
    * sum the shares, exactly what the rows above them show.
    */
@@ -802,565 +794,6 @@ export function listTransactions(filter: TransactionFilter, viewer: Viewer): Tra
 }
 
 /**
- * 2026-09-08 (docs/superpowers/specs/2026-09-08-grouped-review-navigation-design.md §5.2). One row
- * inside a cluster's disclosure. Deliberately NOT a `TransactionRow`: this is a read-only preview,
- * and handing the client the full row shape would invite the disclosure to grow the editors,
- * kebab menu and selection checkbox the flat list owns -- at which point the group view has
- * quietly become a second transactions list with none of its pagination.
- */
-export interface CategoryPreviewRow {
-  id: number;
-  date: string;
-  /** descriptionFor -- the same text the flat list renders, for the same viewer. */
-  description: string;
-  /**
-   * The EFFECTIVE amount, so a split part previews at the part's own amount and therefore sums
-   * toward the subtotal printed directly above it. Previewing the parent's lump amount here would
-   * put a number on screen that the cluster's own total contradicts.
-   */
-  amountCents: number;
-}
-
-/** How many rows a cluster previews before "See all N in the list" takes over. */
-const PREVIEW_LIMIT = 5;
-
-/** v1.26.0 Lane 2 item 3. One category cluster within a filtered set. See CategoryGroupPage. */
-export interface CategoryGroupRow {
-  /** null is the uncategorized cluster; `categoryName` is already labelled for it. */
-  categoryId: number | null;
-  /**
-   * The DISPLAY label, not the raw column: 'Uncategorized' for the null group, and
-   * '<name> — not in a sub-category' for a parent category that also has children. Both labels are
-   * lifted verbatim from categoryBreakdown (src/lib/reports.ts) rather than reinvented -- see
-   * groupTransactionsByCategory's own comment for why the second one matters here too.
-   */
-  categoryName: string;
-  /** The category's own parent, for a caller that wants to nest. null for a top-level or the null group. */
-  parentId: number | null;
-  /** DISTINCT transactions in this cluster, not join rows -- see groupTransactionsByCategory. */
-  count: number;
-  /** Signed net, integer cents. Negative is spending, matching every other total in this app. */
-  totalCents: number;
-  /**
-   * The cluster's newest rows, at most PREVIEW_LIMIT of them, newest first. Empty only for a
-   * cluster with no rows, which cannot happen (a cluster exists because a row is in it).
-   *
-   * `preview.length` and `count` are two different figures on purpose and the screen states both
-   * ("Showing 5 of 37"). Populated ONLY for the clusters on the returned page -- see the preview
-   * query in groupTransactionsByCategory for why that ordering matters.
-   */
-  preview: CategoryPreviewRow[];
-}
-
-/**
- * v1.26.0 Lane 2 item 3. A page of category clusters, plus the totals for the WHOLE filtered set.
- * See groupTransactionsByCategory for what is and is not double-counted.
- */
-export interface CategoryGroupPage {
-  groups: CategoryGroupRow[];
-  /** Group pagination -- NOT row pagination. `filter.page`/`filter.pageSize` are ignored. */
-  page: number;
-  pageSize: number;
-  pageCount: number;
-  /** How many clusters the filter produces in total, across every page. */
-  groupCount: number;
-  /**
-   * DISTINCT transactions in the whole filtered set -- byte-identical to
-   * listTransactions(filter, viewer).total for the same filter and viewer, because it is the same
-   * count query. Deliberately NOT the sum of `groups[].count`, which can be larger: a split
-   * transaction is one row in the list and a member of every one of its parts' clusters.
-   */
-  totalCount: number;
-  /**
-   * Signed net across every cluster, integer cents. This one DOES equal the sum of
-   * `groups[].totalCents`: a split's parts sum exactly to its parent's amount (the invariant
-   * setTransactionSplits enforces, src/lib/splits.ts), so decomposing a transaction across
-   * categories moves money between clusters without creating or destroying any.
-   */
-  totalCents: number;
-  /**
-   * F-02 (v1.31.0). The split-aware pair of TransactionPage.outCents/inCents -- see that field's
-   * own doc comment for why the two figures are never netted into one. `totalCents` above already
-   * exists and IS split-aware (its own doc comment), but it is a net; recovering "how much went
-   * out" from a net figure alone is impossible the moment a `transfers: 'all'` view mixes spending
-   * with an incoming card payment, which is the exact case this pair exists to keep visible.
-   *
-   * Deliberately NOT `groups.reduce` over each cluster's own `totalCents`, bucketed by that
-   * cluster's sign. A single category can hold both a purchase and a refund (a return filed to the
-   * same category it was bought under), and a cluster's own net could land positive while still
-   * containing real spending -- bucketing at the CLUSTER level would silently fold that spending
-   * into "in". These are summed the same way TransactionPage's pair is: bucketed by the SIGN OF
-   * EACH ROW (here, each split PART, via EFFECTIVE_AMOUNT) before summing, which is the only
-   * bucketing that cannot disagree with what a person would get by tallying the list by hand.
-   */
-  outCents: number;
-  inCents: number;
-}
-
-/**
- * v1.26.0 Lane 2 item 3. "For this filter, which categories, how many rows each, how much each" --
- * ordered largest absolute total first, so the cluster most worth checking is at the top.
- *
- * The audit view's reason for existing: a filter of `{ source: 'rule', importId: N }` answers "what
- * did the rules do to that import" as a handful of clusters a person can scan and dismiss, instead
- * of 300 rows they will not read. Largest ABSOLUTE total, not largest negative: a rule that
- * misfiled an income deposit is exactly as worth checking as one that misfiled a big expense, and
- * signed ordering would bury it at the bottom under every ordinary purchase.
- *
- * A SEPARATE function from listTransactions, on purpose. The paginated row query returns one row
- * per TRANSACTION and its `total`/`pageCount` depend on that; grouping needs a LEFT JOIN onto
- * transaction_splits that returns one row per split PART. Making one query serve both would mean
- * either a grouped query that cannot page rows or a row query whose totals are inflated by splits
- * -- the exact double-count this codebase has already paid for. Two queries, two shapes, one shared
- * `buildWhere`.
- *
- * SPLIT-AWARE, which is the thing most likely to be silently wrong here. `EFFECTIVE_CATEGORY` /
- * `EFFECTIVE_AMOUNT` (src/lib/splits.ts) over a LEFT JOIN of transaction_splits is the same idiom
- * categoryBreakdown (src/lib/reports.ts) and personSpendSplit already use: a split transaction
- * contributes each PART to that part's own category at that part's own amount, and a transaction
- * with no splits falls through the coalesce to its own two columns unchanged. A $50 transaction
- * split $30 Health / $20 Groceries therefore adds $30 to Health and $20 to Groceries -- never $50
- * to both (which is what a naive join plus `sum(amount_cents)` does, and it looks plausible in
- * every test that has no split in it), and never $50 to its own stale top-level category.
- *
- * `count` is `count(distinct transactions.id)`, not `count(*)`. Two things force it: nothing forbids
- * a split from putting two parts in the SAME category (setTransactionSplits dedupes categoryIds only
- * for its existence/archived check), so `count(*)` would report one transaction as two rows in that
- * cluster; and "count" on a screen that says "N transactions, $X" has to mean transactions. The sum
- * still adds BOTH parts, which is correct -- the money really is doubled up in that category, the
- * transaction is not.
- *
- * EVERY existing filter is honoured, because the WHERE comes from `buildWhere` -- the identical
- * clause list listTransactions builds, from the identical `filter` object, including the viewer's
- * ownerScope. There is no second filter path to keep in step and therefore no way for the groups to
- * describe a different set than the list: if they could disagree, the numbers on screen would be a
- * lie, which is the failure mode this codebase has paid for repeatedly. The one restatement is
- * `totalCount`, which runs the same `count(*)` query listTransactions runs for its own `total`.
- *
- * One consequence of being split-aware while the filter is split-aware, stated rather than
- * discovered: `categoryId` (categoryMatchClause) selects a split transaction if ANY of its parts
- * match, and this function then decomposes that whole transaction, so the OTHER parts' categories
- * appear as clusters too. That is the honest breakdown of the transactions in view -- the list shows
- * that transaction, and this says where its money actually went -- and it is what categoryBreakdown
- * already does for a filtered date range. It cannot arise in the audit case at all: splitting a row
- * stamps `categorization_source = 'manual'` (src/lib/splits.ts), so no row with splits can ever
- * match `source: 'rule'`.
- *
- * PAGINATION IS BY GROUP, never by row, and it is driven by the THIRD argument -- `filter.page` and
- * `filter.pageSize` are ignored here. That separation is the point: the caller passes ONE filter
- * object to both listTransactions and this function, and the row page it is currently showing must
- * not silently decide which clusters it is told about. Paging by group is also the only option that
- * does not defeat the feature: the row list pages at 50, so a cluster straddling a row-page boundary
- * would show the household half of it with no sign there was more -- whereas a group is the unit
- * being scanned, and every group here carries its FULL count and subtotal no matter how many pages
- * of rows it spans. `pageSize` defaults to 25 groups and clamps to 1..200, the same clamp
- * listTransactions applies to rows.
- *
- * Grouping happens in ONE query with no LIMIT, and the page is sliced in memory. That is
- * deliberate, not laziness: the number of clusters is bounded by the size of the category tree plus
- * one (a household-managed list of tens -- the seed ships about forty), so a second COUNT query for
- * `groupCount` would cost more than materialising the groups, and slicing locally is what lets
- * `groupCount`/`totalCents` describe the whole filtered set rather than just the visible page.
- *
- * `viewer` is REQUIRED for the same reason it is on listTransactions (v1.13.0 ruling R2): an
- * optional viewer lets a forgotten call site compile into a silent leak.
- */
-/**
- * 2026-09-08 (spec §5.2). The preview rows for ONE PAGE of clusters, in ONE query.
- *
- * The count is the whole point. The original expand-vs-link decision rejected inline rows because
- * they meant "N row queries on every render"; a single window function over the already-narrowed
- * WHERE is not N queries, which is what makes the disclosure affordable now. It runs AFTER the
- * in-memory slice, so its cost is bounded by `pageSize` (≤200, default 25) rather than by the whole
- * category tree, and a household paging through clusters never pays for the ones it is not looking
- * at.
- *
- * `where` is the caller's own `buildWhere` output, passed straight through -- the same clause list
- * the cluster aggregate and the flat list already share. There is deliberately no second filter
- * path here: a preview that could show a row the cluster above it did not count would be the exact
- * class of on-screen contradiction this module keeps paying to avoid.
- *
- * The null cluster is matched by `is null`, NEVER by leaving it out of the `in` list and hoping:
- * SQL `in` does not match null, so an uncategorized cluster would silently preview nothing while
- * every other cluster previewed fine -- a bug that looks like "the uncategorized group is empty",
- * which is the one reading a person auditing their rules must not be given.
- *
- * ORDER BY date desc, id desc inside the window mirrors listTransactions' own default order
- * (orderByFor, above), so the five rows previewed here are the five at the top of the list the
- * "See all N" link lands on. Deliberately NOT `filter.sort`: a person who sorted the flat list by
- * amount is looking at clusters now, and a preview whose order changes under a control that is
- * folded away on this view would be unexplainable.
- */
-function attachPreviews(
-  pageGroups: Omit<CategoryGroupRow, 'preview'>[],
-  where: SQL | undefined,
-  /** v1.64.1: the self viewer's own id, or null -- whose description fragment the previews read. */
-  ownView: number | null,
-): CategoryGroupRow[] {
-  if (pageGroups.length === 0) return [];
-
-  const ids = pageGroups.map((group) => group.categoryId).filter((id): id is number => id !== null);
-  const wantsNull = pageGroups.some((group) => group.categoryId === null);
-  // `inArray` with an empty list is a clause that matches nothing in drizzle, so the two halves are
-  // assembled only when they have something to say -- one cluster page can legitimately be all
-  // named categories, or (on the last page of a big set) the lone uncategorized one.
-  const scopes: SQL[] = [];
-  if (ids.length > 0) scopes.push(inArray(EFFECTIVE_CATEGORY, ids));
-  if (wantsNull) scopes.push(isNull(EFFECTIVE_CATEGORY));
-  const scope = scopes.length === 1 ? scopes[0] : or(...scopes);
-
-  const ranked = getDb()
-    .select({
-      categoryId: sql<number | null>`${EFFECTIVE_CATEGORY}`.as('preview_category_id'),
-      id: transactions.id,
-      date: transactions.date,
-      description: sql<string>`${descriptionFor(ownView)}`.as('preview_description'),
-      amountCents: sql<number>`${EFFECTIVE_AMOUNT}`.as('preview_amount_cents'),
-      rank: sql<number>`row_number() over (partition by ${EFFECTIVE_CATEGORY} order by ${transactions.date} desc, ${transactions.id} desc)`.as('preview_rank'),
-    })
-    .from(transactions)
-    .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
-    .where(and(where, scope))
-    .as('ranked');
-
-  const previewRows = getDb()
-    .select({
-      categoryId: ranked.categoryId,
-      id: ranked.id,
-      date: ranked.date,
-      description: ranked.description,
-      amountCents: ranked.amountCents,
-    })
-    .from(ranked)
-    .where(lte(ranked.rank, PREVIEW_LIMIT))
-    .all();
-
-  // Keyed by the same string the client uses for its own React keys ('uncategorized' for the null
-  // cluster), rather than by a number that would collide the moment null were coerced to 0.
-  const byCategory = new Map<string, CategoryPreviewRow[]>();
-  for (const row of previewRows) {
-    const key = row.categoryId === null ? 'uncategorized' : String(row.categoryId);
-    const bucket = byCategory.get(key);
-    const preview: CategoryPreviewRow = {
-      id: row.id,
-      date: row.date,
-      description: row.description,
-      amountCents: row.amountCents,
-    };
-    if (bucket === undefined) byCategory.set(key, [preview]);
-    else bucket.push(preview);
-  }
-  // SQLite does not promise the outer SELECT preserves the window's ordering, so the rank order is
-  // restated here rather than assumed -- the same "sort where you need the order" rule the cluster
-  // sort above follows instead of trusting GROUP BY's output order.
-  for (const bucket of byCategory.values()) {
-    bucket.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-  }
-
-  return pageGroups.map((group) => ({
-    ...group,
-    preview: byCategory.get(group.categoryId === null ? 'uncategorized' : String(group.categoryId)) ?? [],
-  }));
-}
-
-export function groupTransactionsByCategory(
-  filter: TransactionFilter,
-  viewer: Viewer,
-  paging?: { page?: number; pageSize?: number },
-): CategoryGroupPage {
-  const pageSize = Math.min(200, Math.max(1, paging?.pageSize && paging.pageSize > 0 ? paging.pageSize : 25));
-  const page = Math.max(1, paging?.page ?? 1);
-  const where = buildWhere(filter, viewer);
-  // v1.63.0 (plan 2026-11-12, A4): the three split-joined reads below (clusters, previews, sign
-  // totals) also hold each joined PART to the scope's person, so under Sam's filter, or for a self
-  // viewer, a cluster never sums or previews another person's part of a shared charge. The count
-  // read has no split join and keeps `where` alone.
-  const partWhere = and(where, ...rowPersons(filter, viewer).map((person) => effectivePersonIs(person)));
-
-  const rows = getDb()
-    .select({
-      categoryId: EFFECTIVE_CATEGORY,
-      categoryName: categories.name,
-      parentId: categories.parentId,
-      count: sql<number>`count(distinct ${transactions.id})`,
-      totalCents: sql<number>`sum(${EFFECTIVE_AMOUNT})`,
-    })
-    .from(transactions)
-    .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
-    // Joined on EFFECTIVE_CATEGORY, not on transactions.categoryId: a split part's cluster must be
-    // named after the PART's category. No isArchived filter -- a since-archived category still has
-    // to name the money already filed under it, the same archived-inclusive choice
-    // descendantCategoryIds and foldRollup (src/lib/budgets.ts) already make.
-    .leftJoin(categories, eq(categories.id, EFFECTIVE_CATEGORY))
-    .where(partWhere)
-    // Grouped by id AND name so two categories that happen to share a name stay two clusters.
-    .groupBy(EFFECTIVE_CATEGORY, categories.name)
-    .all();
-
-  // The same count listTransactions computes for its own `total`, over the same WHERE and with no
-  // splits join -- so "N transactions" on the group header and "N" on the list can never disagree.
-  const totalRow = getDb()
-    .select({ c: sql<number>`count(*)` })
-    .from(transactions)
-    .where(where)
-    .get();
-
-  // F-02 (v1.31.0). CategoryGroupRow.outCents/inCents's own doc comment argues why this cannot be
-  // `groups.reduce` bucketed by each cluster's net -- so it is instead its own query, joined and
-  // bucketed the same way the `rows` query above is (EFFECTIVE_AMOUNT over the transactionSplits
-  // LEFT JOIN), just with no GROUP BY: one pass bucketing every PART by its own sign, over the
-  // identical `where` every other total in this function already shares.
-  const totalsBySignRow = getDb()
-    .select({
-      outCents: sql<number>`coalesce(sum(case when ${EFFECTIVE_AMOUNT} < 0 then ${EFFECTIVE_AMOUNT} else 0 end), 0)`,
-      inCents: sql<number>`coalesce(sum(case when ${EFFECTIVE_AMOUNT} > 0 then ${EFFECTIVE_AMOUNT} else 0 end), 0)`,
-    })
-    .from(transactions)
-    .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
-    .where(partWhere)
-    .get();
-
-  // v1.21.0 item 2's label, carried here for the same reason reports.ts carries it: a cluster keyed
-  // by a PARENT category id is only the money filed DIRECTLY on that parent, never on its children,
-  // and printing the parent's bare name next to that figure reads exactly like the parent's total.
-  // `parentIds` is "category ids that are somebody's parentId"; a top-level category with no
-  // children has nothing to be confused with and keeps its plain name.
-  const parentIds = new Set(
-    getDb()
-      .select({ parentId: categories.parentId })
-      .from(categories)
-      .where(isNotNull(categories.parentId))
-      .all()
-      .map((row) => row.parentId as number),
-  );
-
-  // Built WITHOUT `preview`, because previews are fetched only for the clusters that survive the
-  // slice below -- see attachPreviews. Typing the intermediate honestly (rather than asserting it
-  // is already a CategoryGroupRow) is what makes the compiler insist the slice goes through that
-  // function on its way out.
-  const groups: Omit<CategoryGroupRow, 'preview'>[] = rows.map((row) => {
-    const name = row.categoryName;
-    const label =
-      name === null
-        ? 'Uncategorized'
-        : row.categoryId !== null && parentIds.has(row.categoryId)
-          ? `${name} — not in a sub-category`
-          : name;
-    return {
-      categoryId: row.categoryId,
-      categoryName: label,
-      parentId: row.parentId,
-      count: row.count,
-      // sum() over an empty group cannot happen (a group exists because a row is in it), but SQLite
-      // types it nullable, so coalesce in TS rather than pretend.
-      totalCents: row.totalCents ?? 0,
-    };
-  });
-
-  // Largest absolute total first. Then name, then id -- a total order, for exactly the reason the
-  // row list's ORDER BY ends in `id` (see orderByFor): without it, two clusters with equal absolute
-  // totals could swap between the call that renders group page 1 and the call that renders page 2,
-  // and the slice below would show one twice and the other never.
-  groups.sort(
-    (a, b) =>
-      Math.abs(b.totalCents) - Math.abs(a.totalCents) ||
-      a.categoryName.localeCompare(b.categoryName) ||
-      (a.categoryId ?? -1) - (b.categoryId ?? -1),
-  );
-
-  const groupCount = groups.length;
-  const pageGroups = groups.slice((page - 1) * pageSize, page * pageSize);
-
-  return {
-    groups: attachPreviews(pageGroups, partWhere, ownerScope(viewer)),
-    page,
-    pageSize,
-    pageCount: Math.max(1, Math.ceil(groupCount / pageSize)),
-    groupCount,
-    totalCount: totalRow?.c ?? 0,
-    totalCents: groups.reduce((sum, group) => sum + group.totalCents, 0),
-    outCents: totalsBySignRow?.outCents ?? 0,
-    inCents: totalsBySignRow?.inCents ?? 0,
-  };
-}
-
-/** v1.62.0 (plan item 1). One merchant's rows within a filtered set. See groupTransactionsByMerchant. */
-export interface MerchantGroupRow {
-  /** `normalized_merchant`, exactly as stored; `''` is the group of rows with no merchant name. */
-  merchant: string;
-  /** What the card is headed with: the newest row's display name (displayNameOf). */
-  displayName: string;
-  /** Rows in the group, every page of them. */
-  count: number;
-  /** Signed sum of the rows' own amounts, integer cents. */
-  totalCents: number;
-  /** Oldest and newest row dates in the group. */
-  firstDate: string;
-  lastDate: string;
-  /** The category the categorizer guessed most often across the group's rows, or null for none. */
-  guessCategoryId: number | null;
-  /** The group's newest row, whole, so the card can open the Create a rule dialog from it. */
-  newest: TransactionRow;
-  /** At most PREVIEW_LIMIT newest rows, newest first. */
-  preview: CategoryPreviewRow[];
-}
-
-/** v1.62.0. A page of merchant groups, plus the size of the whole filtered set. */
-export interface MerchantGroupPage {
-  groups: MerchantGroupRow[];
-  /** Group pagination, never row pagination (`?gpage=`), as CategoryGroupPage. */
-  page: number;
-  pageSize: number;
-  pageCount: number;
-  /** How many merchants the filter produces, across every page. */
-  groupCount: number;
-  /** Rows in the whole filtered set: the sum of every group's count, since a row has one merchant. */
-  totalCount: number;
-}
-
-/**
- * v1.62.0 (plan item 1, review by merchant). "For this filter, which merchants, how many rows each,
- * how much each" -- the Needs review queue as a handful of decisions instead of one per row.
- *
- * The shape of groupTransactionsByCategory, and for its reasons: ONE `buildWhere` shared with the
- * list, so a group can never count a row the list would not show; group pagination, never row
- * pagination; grouping in one query with the page sliced in memory. No splits join: a split row
- * still has one merchant, so `sum(amount_cents)` is the group's money and `count(*)` its rows.
- *
- * Largest group first (count), then the larger amount, then the merchant text -- a total order, so
- * two equal groups cannot swap between group page 1 and group page 2.
- *
- * Three more reads, all bounded by the visible page (25 groups by default) rather than by the whole
- * set: the most common Bayes guess per merchant (the category the card's picker opens on), the five
- * newest rows per merchant (one window function, as attachPreviews), and the newest row of each
- * merchant whole, through baseQuery, which the Create a rule dialog opens from.
- *
- * `viewer` is REQUIRED for the reason listTransactions gives (v1.13.0 ruling R2).
- *
- * v1.63.0: the Needs review queue is household-only and never holds a split row, but `?group=merchant`
- * reaches this outside the queue too, so under a person scope the money is each row's share
- * (scopedAmountSql), read the way listTransactions reads it: a self viewer never receives the whole
- * of a charge shared with someone else.
- */
-export function groupTransactionsByMerchant(
-  filter: TransactionFilter,
-  viewer: Viewer,
-  paging?: { page?: number; pageSize?: number },
-): MerchantGroupPage {
-  const pageSize = Math.min(200, Math.max(1, paging?.pageSize && paging.pageSize > 0 ? paging.pageSize : 25));
-  const page = Math.max(1, paging?.page ?? 1);
-  const where = buildWhere(filter, viewer);
-  const person = sharePerson(filter, viewer);
-  const amount = person === null ? transactions.amountCents : scopedAmountSql(person);
-
-  const rows = getDb()
-    .select({
-      merchant: transactions.normalizedMerchant,
-      count: sql<number>`count(*)`,
-      totalCents: sql<number>`coalesce(sum(${amount}), 0)`,
-      firstDate: sql<string>`min(${transactions.date})`,
-      lastDate: sql<string>`max(${transactions.date})`,
-    })
-    .from(transactions)
-    .where(where)
-    .groupBy(transactions.normalizedMerchant)
-    .all();
-
-  rows.sort(
-    (a, b) =>
-      b.count - a.count ||
-      Math.abs(b.totalCents) - Math.abs(a.totalCents) ||
-      (a.merchant < b.merchant ? -1 : a.merchant > b.merchant ? 1 : 0),
-  );
-
-  const groupCount = rows.length;
-  const totalCount = rows.reduce((sum, row) => sum + row.count, 0);
-  const pageRows = rows.slice((page - 1) * pageSize, page * pageSize);
-  const merchants = pageRows.map((row) => row.merchant);
-
-  const guesses = new Map<string, { categoryId: number; c: number }>();
-  const previews = new Map<string, CategoryPreviewRow[]>();
-  const newest = new Map<string, TransactionRow>();
-  if (merchants.length > 0) {
-    const inPage = and(where, inArray(transactions.normalizedMerchant, merchants));
-
-    // Most votes wins; a tie goes to the lower category id, so the same queue always opens the same way.
-    const guessRows = getDb()
-      .select({
-        merchant: transactions.normalizedMerchant,
-        categoryId: transactions.categoryId,
-        c: sql<number>`count(*)`,
-      })
-      .from(transactions)
-      .where(and(inPage, eq(transactions.categorizationSource, 'bayes'), isNotNull(transactions.categoryId)))
-      .groupBy(transactions.normalizedMerchant, transactions.categoryId)
-      .all();
-    for (const row of guessRows) {
-      if (row.categoryId === null) continue;
-      const best = guesses.get(row.merchant);
-      if (best === undefined || row.c > best.c || (row.c === best.c && row.categoryId < best.categoryId)) {
-        guesses.set(row.merchant, { categoryId: row.categoryId, c: row.c });
-      }
-    }
-
-    const ranked = getDb()
-      .select({
-        merchant: sql<string>`${transactions.normalizedMerchant}`.as('merchant_preview_merchant'),
-        id: transactions.id,
-        date: transactions.date,
-        description: sql<string>`${descriptionFor(ownerScope(viewer))}`.as('merchant_preview_description'),
-        amountCents: sql<number>`${amount}`.as('merchant_preview_amount'),
-        rank: sql<number>`row_number() over (partition by ${transactions.normalizedMerchant} order by ${transactions.date} desc, ${transactions.id} desc)`.as('merchant_preview_rank'),
-      })
-      .from(transactions)
-      .where(inPage)
-      .as('merchant_ranked');
-    const previewRows = getDb()
-      .select({ merchant: ranked.merchant, id: ranked.id, date: ranked.date, description: ranked.description, amountCents: ranked.amountCents, rank: ranked.rank })
-      .from(ranked)
-      .where(lte(ranked.rank, PREVIEW_LIMIT))
-      .all();
-    const newestIds: number[] = [];
-    for (const row of previewRows) {
-      const bucket = previews.get(row.merchant) ?? [];
-      bucket.push({ id: row.id, date: row.date, description: row.description, amountCents: row.amountCents });
-      previews.set(row.merchant, bucket);
-      if (row.rank === 1) newestIds.push(row.id);
-    }
-    // The window's order is restated, as attachPreviews does: SQLite does not promise the outer
-    // SELECT keeps it.
-    for (const bucket of previews.values()) bucket.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-
-    if (newestIds.length > 0) {
-      const selection = selectionFor(person, ownerScope(viewer));
-      for (const row of baseQuery(selection).where(inArray(transactions.id, newestIds)).all()) newest.set(row.normalizedMerchant, row);
-    }
-  }
-
-  // A group whose newest row could not be read back (deleted between the two reads) is left off
-  // the page rather than shown without the row its controls act from.
-  const groups: MerchantGroupRow[] = pageRows.flatMap((row) => {
-    const top = newest.get(row.merchant);
-    if (top === undefined) return [];
-    return [
-      {
-        merchant: row.merchant,
-        displayName: displayNameOf(top),
-        count: row.count,
-        totalCents: row.totalCents,
-        firstDate: row.firstDate,
-        lastDate: row.lastDate,
-        guessCategoryId: guesses.get(row.merchant)?.categoryId ?? null,
-        newest: top,
-        preview: previews.get(row.merchant) ?? [],
-      },
-    ];
-  });
-
-  return { groups, page, pageSize, pageCount: Math.max(1, Math.ceil(groupCount / pageSize)), groupCount, totalCount };
-}
-
-/**
  * v1.62.0 (plan item 3). Every non-transfer row of one merchant: the set applyCategoryToMatching
  * (src/lib/categorize/engine.ts) can write, so the undo snapshot taken before "Apply to all N"
  * covers every row that action may move. A superset is harmless -- recordBulkUndo keeps only the
@@ -1480,8 +913,8 @@ export function createManualTransaction(input: {
   // v1.13.0 ruling R4 (item I4): the insert, the engine run and the category confirm are all
   // one db.transaction() so a rule-ownership refusal below can roll the ROW ITSELF back, not
   // just skip setting its category -- "no row" is what a refused quick-add must leave behind,
-  // not an uncategorized one. Same pattern bulkSetCategory (this file) and recordInstallmentPayment
-  // (src/lib/warranty/installments.ts) already use for the same reason.
+  // not an uncategorized one. Same pattern recordInstallmentPayment
+  // (src/lib/warranty/installments.ts) already uses for the same reason.
   return db.transaction(() => {
     const row = db
       .insert(transactions)
@@ -1547,10 +980,6 @@ export function createManualTransaction(input: {
   });
 }
 
-export function updateTransactionNotes(id: number, notes: string | null): void {
-  getDb().update(transactions).set({ notes, updatedAt: nowIso() }).where(eq(transactions.id, id)).run();
-}
-
 /** Attribution edits never touch created_by (who entered it). Only who spent it. */
 export function bulkSetAttribution(ids: number[], attributedUserId: number | null, at?: Date): number {
   if (ids.length === 0) return 0;
@@ -1584,203 +1013,6 @@ export function bulkSetNotes(ids: number[], notes: string | null, at?: Date): nu
   return Number(result.changes ?? 0);
 }
 
-/**
- * Return shape for the two bulk actions below. A split transaction's per-row write can be
- * refused outright (see the guard on confirmCategory/setTransferFlag in
- * src/lib/categorize/engine.ts -- the manual counterpart of Task 2b's automatic-engine
- * exclusion, spec ruling 2a) -- that refusal is not a failure of the whole batch: the row is
- * skipped and counted separately so the caller can report the truth instead of either
- * silently corrupting that row or aborting everyone else's change. Bulk attribution has no
- * such guard -- attribution is legitimately whole-transaction even for a split row (ruling 1)
- * -- and keeps its plain `number` return.
- *
- * v1.13.0 ruling R4 fix round 2 (controller finding): `owned_by_another` is NOT a per-row skip
- * like `has_splits` is. A bulk selection can span several different merchants, each with its own
- * rule ownership; treating an ownership refusal the same as a split-skip would let a member's
- * batch quietly categorize/flag every row EXCEPT the one merchant somebody else owns, which is
- * still an overwrite of nothing (fine) alongside a silent partial success the person never asked
- * for. Every other R4 refusal in this codebase (confirmCategory/setTransferFlag/
- * applyCategoryToMatching/upsertRenameRule) is resolved -- and can refuse -- before ANY row in
- * its own scope is touched; this is that same guarantee for a bulk id list: the whole call is
- * wrapped in one DB transaction, and hitting `owned_by_another` on any id throws to roll back
- * every write this call already made, so a refusal always leaves the entire selection exactly as
- * it was.
- */
-export type BulkResult =
-  | { ok: true; changed: number; skipped: number }
-  | { ok: false; reason: 'owned_by_another'; ownerName: string };
-
-/** Thrown only inside the transactions below, to unwind via ROLLBACK; never escapes this file. */
-class BulkOwnershipRefusal extends Error {
-  constructor(readonly ownerName: string) {
-    super('owned_by_another');
-  }
-}
-
-export function bulkSetCategory(
-  ids: number[],
-  categoryId: number,
-  userId: number,
-  createRules: boolean,
-  /** The ACTOR's role, not any one rule's. Threaded from the caller (v1.13.0 ruling R4 fix
-   *  round 2) -- see confirmCategory's own doc comment for what an admin may do that a member
-   *  may not. */
-  actorRole: 'admin' | 'member',
-): BulkResult {
-  let changed = 0;
-  let skipped = 0;
-  try {
-    getDb().transaction(() => {
-      for (const id of ids) {
-        const result = confirmCategory({ transactionId: id, categoryId, userId, createRule: createRules, actorRole });
-        if (result.ok) {
-          changed += 1;
-        } else if (result.reason === 'owned_by_another') {
-          throw new BulkOwnershipRefusal(result.ownerName);
-        } else {
-          skipped += 1;
-        }
-      }
-    });
-  } catch (error) {
-    if (error instanceof BulkOwnershipRefusal) return { ok: false, reason: 'owned_by_another', ownerName: error.ownerName };
-    throw error;
-  }
-  return { ok: true, changed, skipped };
-}
-
-/** Spec 2026-09-28 §2.3. What "Confirm every group" did, in the numbers the message states. */
-export interface ConfirmOwnResult {
-  changed: number;
-  /** Split rows, never confirmed for the reason bulkSetCategory's docblock gives. Checked first:
-   *  see bulkConfirmOwnCategory's docblock. */
-  skipped: number;
-  /** Rows with no category: nothing to confirm, left for the person to pick. */
-  uncategorized: number;
-  /** Rows already `manual`: left alone and not counted, so "Confirmed N" is what actually moved. */
-  alreadyConfirmed: number;
-  /** Distinct categories among the rows that changed. */
-  categories: number;
-}
-
-/**
- * Spec 2026-09-28 §2.3: "Confirm every group". Every row confirmed to the category it ALREADY has --
- * bulkSetCategory with a per-row category instead of one for the batch, and createRule: false
- * for the reason bulkConfirmGroupAction gives (confirming is not new information).
- *
- * The same one-transaction loop over confirmCategory, so every guard inside it (the split refusal,
- * the untrain/retrain pair) applies without being restated. NO ownership branch, and that is
- * deliberate rather than an omission: confirmCategory only reaches its rule-ownership refusal
- * inside its `createRule !== false` gate, so with createRule false the refusal is unreachable, and
- * a branch here that handled it would read like a live protection while protecting nothing --
- * the exact shape the v1.27.0 ops guard was written to prevent.
- *
- * SPLIT ROWS ARE CHECKED FIRST, before the no-category and already-manual checks (final review
- * F1). Splitting stamps the parent 'manual' and keeps whatever category_id it had, often NULL
- * (src/lib/splits.ts), so a split row reaches this loop looking like a hand-set row or an
- * uncategorized one. Checked in that order it would be counted as one of those and never reported
- * as skipped, which spec §2.3 requires ("as everywhere else"). transactionHasSplits is the same
- * check confirmCategory's own `has_splits` refusal runs; that refusal stays behind it and is
- * counted the same way.
- *
- * The transaction is still one transaction: a thrown error partway (a missing row, a constraint)
- * rolls back every write this call already made, the same guarantee bulkSetCategory carries.
- */
-export function bulkConfirmOwnCategory(
-  rows: readonly { id: number; categoryId: number | null; source: TransactionRow['source'] }[],
-  userId: number,
-  actorRole: 'admin' | 'member',
-): ConfirmOwnResult {
-  const result: ConfirmOwnResult = { changed: 0, skipped: 0, uncategorized: 0, alreadyConfirmed: 0, categories: 0 };
-  const categories = new Set<number>();
-  getDb().transaction(() => {
-    for (const row of rows) {
-      if (transactionHasSplits(row.id)) {
-        result.skipped += 1;
-        continue;
-      }
-      if (row.categoryId === null) {
-        result.uncategorized += 1;
-        continue;
-      }
-      if (row.source === 'manual') {
-        result.alreadyConfirmed += 1;
-        continue;
-      }
-      const confirmed = confirmCategory({ transactionId: row.id, categoryId: row.categoryId, userId, createRule: false, actorRole });
-      if (confirmed.ok) {
-        result.changed += 1;
-        categories.add(row.categoryId);
-      } else {
-        result.skipped += 1;
-      }
-    }
-  });
-  result.categories = categories.size;
-  return result;
-}
-
-/**
- * v1.27.0 item 1. setTransferFlag's `learnRule` is REQUIRED with no default, so this call site has
- * to answer the question the parameter asks. It passes TRUE -- today's behaviour, unchanged --
- * and the reasoning is worth recording, because the loan fix in the same release answers the same
- * question the other way.
- *
- * Twenty statements about twenty merchants, not one statement about twenty rows. Three things
- * decide it:
- *
- *   1. The CONTROL is the statement. The bulk bar's transfer button is the per-row "Mark as
- *      transfer" applied to a hand-ticked selection; nothing is pre-armed and nothing rides along
- *      with some other action. Selecting a run of payroll deposits or card payments and pressing
- *      it is a person saying what those merchants ARE -- the merchant-driven case exactly. That is
- *      the opposite of the loan path, where the rule write was a side effect of a checkbox
- *      defaulted ON underneath an assign-to-loan submit.
- *   2. Transfers are the recurring kind of thing. The reason a person has twenty of them to select
- *      at once is that the same merchant keeps producing them, which is the argument FOR learning
- *      the merchant, not against it.
- *   3. Passing false would strand this function's own machinery. The `owned_by_another` branch
- *      below, BulkOwnershipRefusal, the whole-batch ROLLBACK, and bulkTransferAction's
- *      ruleOwnedError message all exist for one reason: bulk transfer authors rules. Suppressing
- *      the rules would leave that entire refusal path unreachable -- dead code that still reads
- *      like a live protection, which is the same failure mode the v1.27.0 ops guard was written
- *      to prevent.
- *
- * No parameter is threaded for it. Both callers (bulkTransferAction, and v1.62.0's merchant group
- * "Mark all N as transfers", which is the same statement about one merchant) want the one right
- * answer; an unexercised knob here would be configuration nobody sets and every test has to guess at.
- */
-export function bulkSetTransfer(
-  ids: number[],
-  isTransfer: boolean,
-  userId: number,
-  /** The ACTOR's role, not any one rule's (v1.13.0 ruling R4 fix round 2). */
-  actorRole: 'admin' | 'member',
-): BulkResult {
-  let changed = 0;
-  let skipped = 0;
-  try {
-    getDb().transaction(() => {
-      for (const id of ids) {
-        const result = setTransferFlag({ transactionId: id, isTransfer, userId, actorRole, learnRule: true });
-        if (result.ok) {
-          changed += 1;
-        } else if (result.reason === 'owned_by_another') {
-          throw new BulkOwnershipRefusal(result.ownerName);
-        } else {
-          skipped += 1;
-        }
-      }
-    });
-  } catch (error) {
-    if (error instanceof BulkOwnershipRefusal) return { ok: false, reason: 'owned_by_another', ownerName: error.ownerName };
-    throw error;
-  }
-  return { ok: true, changed, skipped };
-}
-
-/** Return shape for bulkAssignToLoan, below -- a plain object rather than BulkResult: nothing
- *  here can be refused as `owned_by_another` (loans carry no per-merchant rule ownership), so
- *  that variant of BulkResult would be dead code a caller still had to handle. */
 export interface BulkLoanResult {
   changed: number;
   skipped: number;
@@ -1796,7 +1028,7 @@ export interface BulkLoanResult {
  * of them for free rather than re-deriving any of them here, and src/lib/loans.ts is a
  * concurrent lane's file this task does not edit.
  *
- * NOT subject to the split guard bulkSetCategory/bulkSetTransfer (above) honour.
+ * NOT subject to the split guard the category and transfer writers honour.
  * assignTransactionToLoan writes to loan_payments only -- never to category_id or is_transfer,
  * MUST-13.2's own boundary ("a loan payment stays in its spending category") -- and the existing
  * per-row control already offers "Assign to loan…" on a split transaction with no guard at all
@@ -1811,7 +1043,7 @@ export interface BulkLoanResult {
  * transaction, a row that already pays a bill installment, MUST-13.16) -- both caught here and
  * counted rather than left to throw and abort every id after them, so one row's refusal never
  * silently drops the rest of a bulk selection's own changes. Deliberately NOT one
- * `db.transaction()` the way bulkSetCategory/bulkSetTransfer are: assignTransactionToLoan already
+ * `db.transaction()`: assignTransactionToLoan already
  * wraps EACH row's own read-balance/link/describe sequence in its own transaction (ruling A4's
  * "one db transaction" is per assign, not per batch), and unlike an owned-rule refusal (which
  * must roll back the WHOLE selection, ruling R4 fix round 2) a per-row loan refusal has nothing
@@ -1834,39 +1066,6 @@ export function bulkAssignToLoan(ids: number[], itemId: number, viewer: Viewer, 
     }
   }
   return { changed, skipped };
-}
-
-/**
- * The queue definition itself lives in engine.ts (REVIEW_WHERE) and is imported, not
- * restated: this function, reviewQueueIds and reviewQueueCount must agree on what
- * "needs review" means, and a copy here had already been maintained twice.
- */
-export function listReviewQueue(limit = 100, offset = 0): TransactionRow[] {
-  return baseQuery()
-    .where(REVIEW_WHERE)
-    .orderBy(asc(transactions.date), asc(transactions.id))
-    .limit(limit)
-    .offset(offset)
-    .all();
-}
-
-export function countMatchingMerchant(normalizedMerchant: string): number {
-  const row = getDb()
-    .select({ c: sql<number>`count(*)` })
-    .from(transactions)
-    .where(and(eq(transactions.normalizedMerchant, normalizedMerchant), eq(transactions.isTransfer, false)))
-    .get();
-  return row?.c ?? 0;
-}
-
-/** Exported for the transactions page's "not this category" filter chips. */
-export function countExcludingCategory(categoryId: number): number {
-  const row = getDb()
-    .select({ c: sql<number>`count(*)` })
-    .from(transactions)
-    .where(or(ne(transactions.categoryId, categoryId), isNull(transactions.categoryId)))
-    .get();
-  return row?.c ?? 0;
 }
 
 /** v1.61.0 item 2a: the refusal a self-scoped member gets for a row an import or the sync brought in. */

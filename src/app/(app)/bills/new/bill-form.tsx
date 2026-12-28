@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { Field, inputClass, selectClass } from '@/components/ui/form';
+import { Field, selectClass } from '@/components/ui/form';
 import {
   ReceiptUploader,
   type FilledField,

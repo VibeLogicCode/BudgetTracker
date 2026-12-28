@@ -3,7 +3,7 @@ import { getDb } from '@/db/client';
 import { accounts, billInstallments, loanAnchors,
   loanPostings,
   loanRateHistory, loanMatcherRules, loanPayments, transactions, users, warrantyItemTypes, warrantyItems } from '@/db/schema';
-import { canActOnOwner, ownerScope, HOUSEHOLD_VIEWER, NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
+import { canActOnOwner, ownerScope, NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { withinRecordedAmountBand } from '@/lib/categorize/amount-bounds';
 import { nowIso } from '@/lib/clock';
 // v1.31.0 R-03 / ruling R24: which display_description writer outranks which, defined once.
@@ -22,7 +22,7 @@ import {
   type BillingCycle,
   type LoanDirection,
 } from '@/lib/warranty/constants';
-import { chargeCents, ratePpb, type InterestBasis } from '@/lib/loans/interest';
+import { type InterestBasis } from '@/lib/loans/interest';
 import { raiseInterestPosted, type PostedLoan } from '@/lib/notify/evaluate/loans';
 import { raiseLoanPaidOff } from '@/lib/notify/raise';
 import {

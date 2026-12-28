@@ -43,11 +43,6 @@ const EXEMPT: Record<string, string> = {
     'it counts only rows with no category and no split parts (UNCATEGORIZED_WHERE leaves every split row ' +
     'out), and reads transactions alone with no split join. A part is the only place a person can differ ' +
     "from the transaction's, so on every row it counts the transaction's own person is exactly the part person.",
-  'src/lib/transactions.ts#getTransaction':
-    'it is the may-act gate, not a money read: the single-row actions and loans.ts refuse a self viewer ' +
-    "when it returns null, and the transaction's own person decides who may act on a charge (plan A4, " +
-    'transactionOwners unchanged). The row it returns is still read at the viewer share; the part-aware ' +
-    'read is listTransactions, which uses personRowClause.',
 };
 
 const JOINS_SPLITS = /\.(?:leftJoin|innerJoin|rightJoin|fullJoin)\(\s*transactionSplits\b|\bjoin\s+(?:\$\{transactionSplits\}|transaction_splits)\b/;
@@ -117,7 +112,6 @@ describe('a file that joins transaction_splits reads the part person, never the 
       'src/lib/reports.ts',
       'src/lib/budgets.ts',
       'src/lib/tax.ts',
-      'src/lib/transactions.ts',
       'src/lib/predict/history.ts',
       'src/lib/month-checkin.ts',
     ]) {

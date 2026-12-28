@@ -149,7 +149,7 @@ export interface ManualDigestSend {
  *
  * Composed from EXISTING helpers only: categoryBreakdown() and topMerchants() in
  * reports.ts, budgetProgress() in budgets.ts, reviewQueueCount() in categorize/engine.ts
- * (a count, not listReviewQueue()'s hydrated rows: accurate above 1000 and no row
+ * (a count, not the hydrated rows: accurate above 1000 and no row
  * hydration for a number nothing else in this message needs).
  * Transfers and income are excluded by the report helpers themselves.
  *

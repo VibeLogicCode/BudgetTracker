@@ -1301,8 +1301,7 @@ export function clearRuleFromTransactions(input: { ruleId: number; scope?: RuleS
  * this merchant on a signal that was only ever true for one arbitrarily-chosen part of this one.
  * Task 2b (v1.7.0) closed this same hole for the AUTOMATIC engine path (ELIGIBLE/REVIEW_WHERE,
  * below); this closes it for the MANUAL confirm path -- the per-row and bulk "Categorize" actions
- * -- which those predicates never touched. Callers that bulk-confirm must check this return value
- * and report the skip; see bulkSetCategory in src/lib/transactions.ts.
+ * -- which those predicates never touched. Callers must check this return value and report the skip.
  *
  * v1.13.0 ruling R4, fix round 1 (item AH / SEC-6). Returns `{ ok: false, reason:
  * 'owned_by_another', ownerName }`, and does NOTHING (same "nothing written" guarantee as the
@@ -1677,8 +1676,7 @@ function otherTransferRuleMatches(normalizedMerchant: string, ctx: CategorizeCon
  * upserts a merchant rule, so the NEXT unsplit transaction from the same merchant would be
  * auto-flagged a transfer on the next import too. Task 2b (v1.7.0) closed the automatic-engine
  * side of this (ELIGIBLE/REVIEW_WHERE, above); this closes the manual "Mark transfer" side, which
- * those predicates never touched. Callers that bulk-flag must check this return value and report
- * the skip; see bulkSetTransfer in src/lib/transactions.ts.
+ * those predicates never touched. Callers must check this return value and report the skip.
  *
  * v1.13.0 ruling R4, fix round 1 (item AH / SEC-6). Returns `{ ok: false, reason:
  * 'owned_by_another', ownerName }`, and does NOTHING (is_transfer untouched), when `actorRole` is
@@ -2303,7 +2301,7 @@ export const REVIEW_SUGGESTED_WHERE = and(
  * What "uncategorized" means, as a filter: no category of its own AND no split parts. A split
  * row's categories live in transaction_splits and its own category_id stays null (setTransactionSplits
  * never invents one), so a bare `category_id is null` listed every split row as uncategorized
- * while the split-aware grouping (groupTransactionsByCategory) counted it under its parts -- a
+ * while the split-aware reports counted it under its parts -- a
  * cluster header and its drill-down list that disagreed. Every "uncategorized" filter uses this.
  *
  * A `.where()` predicate, never a select field, for the reason transactionHasSplits gives

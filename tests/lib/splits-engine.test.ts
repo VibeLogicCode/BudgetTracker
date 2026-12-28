@@ -5,7 +5,7 @@ import { transactions } from '@/db/schema';
 import { eligibleForRerun, reviewQueueCount, reviewQueueIds, rerunEngine, runEngine } from '@/lib/categorize/engine';
 import { upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
-import { listReviewQueue } from '@/lib/transactions';
+import { listTransactions } from '@/lib/transactions';
 import { getSplits, setTransactionSplits } from '@/lib/splits';
 
 /**
@@ -70,8 +70,10 @@ function setup() {
   return { db: current.db, alice, joint, add, parentRow, splitInTwo };
 }
 
+const waitingRows = () => listTransactions({ reviewOnly: true }, { id: 1, role: 'admin', visibility: 'household' }).rows;
+
 describe('review queue excludes a split transaction (ruling 2a)', () => {
-  it('a split row with category_id NULL leaves reviewQueueIds, listReviewQueue and reviewQueueCount; an unsplit control stays', () => {
+  it('a split row with category_id NULL leaves reviewQueueIds, the Review filter and reviewQueueCount; an unsplit control stays', () => {
     const { db, add, parentRow, splitInTwo } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const coffee = categoryIdByName(db, 'Coffee');
@@ -90,7 +92,7 @@ describe('review queue excludes a split transaction (ruling 2a)', () => {
 
     expect(reviewQueueIds()).toEqual([control]);
     expect(reviewQueueCount()).toBe(1);
-    expect(listReviewQueue().map((r) => r.id)).toEqual([control]);
+    expect(waitingRows().map((r) => r.id)).toEqual([control]);
   });
 });
 
@@ -145,7 +147,7 @@ describe('rerunEngine never touches a split transaction, even one a transfer rul
 });
 
 describe('clearing a split restores normal engine behaviour', () => {
-  it('puts the row back into reviewQueueIds, listReviewQueue, reviewQueueCount and eligibleForRerun', () => {
+  it('puts the row back into reviewQueueIds, the Review filter, reviewQueueCount and eligibleForRerun', () => {
     const { db, alice, add, parentRow, splitInTwo } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const coffee = categoryIdByName(db, 'Coffee');
@@ -167,7 +169,7 @@ describe('clearing a split restores normal engine behaviour', () => {
 
     expect(reviewQueueIds().sort(byId)).toEqual([target, control].sort(byId));
     expect(reviewQueueCount()).toBe(2);
-    expect(listReviewQueue().map((r) => r.id).sort(byId)).toEqual([target, control].sort(byId));
+    expect(waitingRows().map((r) => r.id).sort(byId)).toEqual([target, control].sort(byId));
     expect(eligibleForRerun().sort(byId)).toEqual([target, control].sort(byId));
   });
 });

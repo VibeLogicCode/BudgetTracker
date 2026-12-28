@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import type { Viewer } from '@/lib/auth/viewer';
-import { groupTransactionsByCategory, listTransactions } from '@/lib/transactions';
+import { listTransactions } from '@/lib/transactions';
 import { setTransactionSplits } from '@/lib/splits';
 import { nowIso } from '@/lib/clock';
 
@@ -71,21 +71,4 @@ describe('a fully split row is not uncategorized', () => {
     expect(listed).not.toContain(split);
   });
 
-  it('the grouped view under the uncategorized filter holds only the unsplit row', () => {
-    const { plain } = setup();
-    for (const filter of [{ categoryId: 'uncategorized' as const }, { uncategorizedOnly: true }]) {
-      const grouped = groupTransactionsByCategory(filter, HOUSEHOLD);
-      expect(grouped.totalCount).toBe(1);
-      expect(grouped.groups.map((group) => [group.categoryId, group.count])).toEqual([[null, 1]]);
-      expect(grouped.groups[0].preview.map((row) => row.id)).toEqual([plain]);
-    }
-  });
-
-  it('the Uncategorized cluster header and its drill-down list agree', () => {
-    setup();
-    const groups = groupTransactionsByCategory({}, HOUSEHOLD).groups;
-    const header = groups.find((group) => group.categoryId === null);
-    const list = listTransactions({ categoryId: 'uncategorized', pageSize: 200 }, HOUSEHOLD);
-    expect(header?.count).toBe(list.total);
-  });
 });

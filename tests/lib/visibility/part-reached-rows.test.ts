@@ -5,7 +5,7 @@ import { categoryTransactions } from '@/lib/budgets';
 import { assignTransactionToLoan } from '@/lib/loans';
 import { largestPurchases, transactionsCsv } from '@/lib/reports';
 import { taxDetailRows } from '@/lib/tax';
-import { groupTransactionsByCategory, groupTransactionsByMerchant, listTransactions, updateTransactionNotes } from '@/lib/transactions';
+import { bulkSetNotes, listTransactions } from '@/lib/transactions';
 import { planYearEndPack, yearEndDetailCsv, yearEndPackEstimate } from '@/lib/year-end';
 import { buildSplitPersonFixture, type SplitPersonFixture } from '../../helpers/split-person-fixture';
 import { buildYearEndFixture, type YearEndFixture } from '../../helpers/year-end-fixture';
@@ -63,21 +63,13 @@ function labelledSharedCharge(): SplitPersonFixture {
 }
 
 describe('a row reached only through a part reads as its bank text', () => {
-  it('in the list, both grouped views, Budgets, largest purchases, the tax rows and the year-end pack', () => {
+  it('in the list, Budgets, largest purchases, the tax rows and the year-end pack', () => {
     const f = labelledSharedCharge();
     const sam = f.self(f.sam);
     f.t.db.run(sql`update categories set tax_relevant = 1 where id = ${f.dining}`);
 
     const listed = listTransactions({}, sam).rows.find((row) => row.id === f.maple);
     expect(listed).toMatchObject({ rawDescription: 'MAPLE GROCER', displayDescription: null, displaySource: null });
-
-    const byCategory = groupTransactionsByCategory({}, sam);
-    const categoryPreview = byCategory.groups.flatMap((group) => group.preview).find((row) => row.id === f.maple);
-    expect(categoryPreview?.description).toBe('MAPLE GROCER');
-
-    const byMerchant = groupTransactionsByMerchant({}, sam).groups.find((group) => group.merchant === 'MAPLE GROCER');
-    expect(byMerchant).toMatchObject({ displayName: 'MAPLE GROCER', newest: { displayDescription: null, displaySource: null } });
-    expect(byMerchant?.preview.map((row) => row.description)).toEqual(['MAPLE GROCER']);
 
     const budgetRows = categoryTransactions('2026-03', f.dining, { scope: 'personal', attributedUserId: f.sam }, sam);
     expect(budgetRows.map((row) => row.merchant)).toEqual(['MAPLE GROCER']);
@@ -94,8 +86,6 @@ describe('a row reached only through a part reads as its bank text', () => {
 
     const everything = JSON.stringify({
       listed,
-      byCategory,
-      byMerchant,
       budgetRows,
       largest,
       taxRows,
@@ -114,7 +104,6 @@ describe('a row reached only through a part reads as its bank text', () => {
       expect(listTransactions({}, viewer).rows.find((row) => row.id === f.maple)).toMatchObject({ displayDescription: label, displaySource: 'loan' });
       expect(taxDetailRows(2026, viewer).find((row) => row.txnId === f.maple)?.description).toBe(label);
     }
-    expect(groupTransactionsByMerchant({}, f.admin).groups.find((group) => group.merchant === 'MAPLE GROCER')?.displayName).toBe(label);
     expect(largestPurchases(MARCH, f.admin).find((row) => row.id === f.maple)?.description).toBe(label);
   });
 
@@ -124,7 +113,6 @@ describe('a row reached only through a part reads as its bank text', () => {
     f.t.db.run(sql`update transactions set display_description = 'Alex birthday dinner', display_source = 'manual' where id = ${f.maple}`);
     const sam = f.self(f.sam);
     expect(listTransactions({}, sam).rows.find((row) => row.id === f.maple)).toMatchObject({ displayDescription: null, displaySource: null });
-    expect(JSON.stringify(groupTransactionsByCategory({}, sam))).not.toContain('birthday');
     expect(listTransactions({}, f.self(f.alex)).rows.find((row) => row.id === f.maple)?.displayDescription).toBe('Alex birthday dinner');
   });
 });
@@ -143,7 +131,6 @@ describe("a self viewer's own row linked to a loan they do not hold", () => {
       displaySource: null,
     });
     expect(listTransactions({ search: 'car loan' }, sam).rows).toEqual([]);
-    expect(JSON.stringify(groupTransactionsByMerchant({}, sam))).not.toContain(LOAN_NAME);
     // A household viewer still reads and finds the label.
     expect(listTransactions({ search: 'car loan' }, f.admin).rows.map((row) => row.id)).toEqual([f.fuel]);
   });
@@ -153,13 +140,11 @@ describe('notes search', () => {
   it("a self viewer's search reads notes on their own rows only", () => {
     const f = buildSplitPersonFixture();
     split = f;
-    updateTransactionNotes(f.maple, 'reimburse from the trip fund');
-    updateTransactionNotes(f.fuel, 'work trip');
+    bulkSetNotes([f.maple], 'reimburse from the trip fund');
+    bulkSetNotes([f.fuel], 'work trip');
     const sam = f.self(f.sam);
 
     expect(listTransactions({ search: 'trip fund' }, sam).rows).toEqual([]);
-    expect(groupTransactionsByCategory({ search: 'trip fund' }, sam).totalCount).toBe(0);
-    expect(groupTransactionsByMerchant({ search: 'trip fund' }, sam).totalCount).toBe(0);
     expect(transactionsCsv({ search: 'trip fund' }, sam)).not.toContain('MAPLE GROCER');
     expect(listTransactions({ search: 'work trip' }, sam).rows.map((row) => row.id)).toEqual([f.fuel]);
 

@@ -113,12 +113,10 @@ const REQUIRE_VIEWER: { file: string; fn: string }[] = [
   // are this viewer's own: a self viewer's accounts only, and no person.
   { file: 'src/lib/ai/ask.ts', fn: 'askChoices' },
   /*
-    v1.64.1. Five reads a page already calls with the viewer, listed so the parameter can never
-    become optional: the two grouped views of the transactions list, Review's transfer pairs, the
+    v1.64.1. Three reads a page already calls with the viewer, listed so the parameter can never
+    become optional: Review's transfer pairs, the
     month check-in and the recurring charges of this month.
   */
-  { file: 'src/lib/transactions.ts', fn: 'groupTransactionsByCategory' },
-  { file: 'src/lib/transactions.ts', fn: 'groupTransactionsByMerchant' },
   { file: 'src/lib/transfer-pairs.ts', fn: 'suggestTransferPairs' },
   { file: 'src/lib/month-checkin.ts', fn: 'monthCheckIn' },
   { file: 'src/lib/recurring.ts', fn: 'recurringThisMonth' },
@@ -315,8 +313,8 @@ describe('ruling R2: every read-model helper takes a viewer', () => {
   // v1.64.0: raised from 53 to 55, the actual count with aiSuggestionsForMerchants and askChoices added.
   // v1.64.1: raised from 55 to 65, the actual count with the nine reads above and the
   // loanLinksForTransactions exemption added.
-  it('the named lists cannot shrink below 64 entries', () => {
-    expect(REQUIRE_VIEWER.length + EXEMPT.length).toBeGreaterThanOrEqual(64);
+  it('the named lists cannot shrink below 62 entries', () => {
+    expect(REQUIRE_VIEWER.length + EXEMPT.length).toBeGreaterThanOrEqual(62);
   });
 });
 
