@@ -88,7 +88,8 @@ function readSlice(sliceStart: string, scope: number | null): SpendRow[] {
   return rows.map((row) => ({ ...row, isSplit: split.has(row.id) }));
 }
 
-function earliestDate(scope: number | null): string | null {
+/** The first transaction there is, for one person or (null) the household. */
+export function earliestDate(scope: number | null): string | null {
   const row = getDb()
     .select({ first: sql<string | null>`min(${transactions.date})` })
     .from(transactions)

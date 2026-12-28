@@ -4,7 +4,8 @@ import { Money } from '@/components/ui/Money';
 import { Tabs } from '@/components/ui/Tabs';
 import type { Viewer } from '@/lib/auth/viewer';
 import type { ResolvedRange } from '@/lib/date-range';
-import { addMonthsClamped } from '@/lib/dates';
+import { addMonthsClamped, spanLabel } from '@/lib/dates';
+import { earliestDate } from '@/lib/insights';
 import { categoryBreakdown, personSpendSplit, topMerchants } from '@/lib/reports';
 import { transactionsHref } from '@/lib/transaction-links';
 import { FoldTable } from './fold-table';
@@ -21,7 +22,7 @@ interface Line {
   priorCents: number;
 }
 
-const NOUN: Record<Grouping, string> = { category: 'Category', merchant: 'Merchant', person: 'Person' };
+const NOUN: Record<Grouping, string> = { category: 'Category', merchant: 'Store', person: 'Person' };
 
 /** `person` is the page's own filter: '', 'unattributed' or a user id. */
 function lines(by: Grouping, range: ResolvedRange, person: string, viewer: Viewer) {
@@ -30,9 +31,12 @@ function lines(by: Grouping, range: ResolvedRange, person: string, viewer: Viewe
   const window = { from: range.from, to: range.to };
   const prior = { from: addMonthsClamped(range.from, -12), to: addMonthsClamped(range.to, -12) };
   const linkScope = { range, person };
+  // Half a year of figures against a whole one is not a comparison, so there is none until the
+  // household's transactions go back to the start of that window.
+  const known = (earliestDate(null) ?? range.from) <= prior.from;
 
   if (by === 'merchant') {
-    const before = topMerchants({ ...prior, limit: Number.MAX_SAFE_INTEGER, attributedUserId: scope }, viewer);
+    const before = known ? topMerchants({ ...prior, limit: Number.MAX_SAFE_INTEGER, attributedUserId: scope }, viewer) : [];
     const byName = new Map(before.map((row) => [row.normalizedMerchant, row.spentCents]));
     const rows: Line[] = topMerchants({ ...window, limit: 15, attributedUserId: scope }, viewer).map((row) => ({
       key: row.normalizedMerchant,
@@ -48,7 +52,7 @@ function lines(by: Grouping, range: ResolvedRange, person: string, viewer: Viewe
   if (by === 'person') {
     const wanted = (userId: number | null) =>
       scope === null || (scope === 'unattributed' ? userId === null : userId === scope);
-    const before = personSpendSplit(prior, viewer);
+    const before = known ? personSpendSplit(prior, viewer) : [];
     const byUser = new Map(before.map((row) => [row.userId, row.spentCents]));
     const rows: Line[] = personSpendSplit(window, viewer)
       .filter((row) => wanted(row.userId) && (row.spentCents !== 0 || (byUser.get(row.userId) ?? 0) !== 0))
@@ -62,7 +66,7 @@ function lines(by: Grouping, range: ResolvedRange, person: string, viewer: Viewe
     return { rows, hasPrior: before.some((row) => row.spentCents !== 0), prior };
   }
 
-  const before = categoryBreakdown({ ...prior, attributedUserId: scope, rollup: true }, viewer);
+  const before = known ? categoryBreakdown({ ...prior, attributedUserId: scope, rollup: true }, viewer) : [];
   const byCategory = new Map(before.map((row) => [row.categoryId, row.spentCents]));
   const rows: Line[] = categoryBreakdown({ ...window, attributedUserId: scope, rollup: true }, viewer).map((row) => ({
     key: String(row.categoryId ?? 'none'),
@@ -105,14 +109,14 @@ export function Where({
           current={hrefFor(by)}
           items={[
             { href: hrefFor('category'), label: 'By category' },
-            { href: hrefFor('merchant'), label: 'By merchant' },
+            { href: hrefFor('merchant'), label: 'By store' },
             { href: hrefFor('person'), label: 'By person' },
           ]}
         />
       }
     >
       {rows.length === 0 ? (
-        <Empty>Nothing spent from {range.from} to {range.to}.</Empty>
+        <Empty>Nothing spent from {spanLabel(range.from, range.to)}.</Empty>
       ) : (
         <>
           <FoldTable
@@ -157,7 +161,7 @@ export function Where({
           />
           {hasPrior ? (
             <p className="text-xs text-muted">
-              Last year is {prior.from} to {prior.to}.
+              Last year is {spanLabel(prior.from, prior.to)}.
             </p>
           ) : null}
         </>

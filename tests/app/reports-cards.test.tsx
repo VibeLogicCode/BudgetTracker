@@ -34,7 +34,8 @@ describe('The year', () => {
     fx = buildYearEndFixture();
     const { container } = draw(2026, { id: fx.admin, role: 'admin', visibility: 'household' });
     const text = container.textContent!;
-    expect(text).toContain('2026-01-01 to 2026-12-31');
+    expect(text).toContain('Jan 1 to Dec 31, 2026, everyone');
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}|·/);
     for (const figure of ['$2,500.00', '$332.17', '$2,167.83']) expect(text).toContain(figure);
 
     const largest = screen.getByRole('table', { name: 'Largest purchases' });

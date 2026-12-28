@@ -369,6 +369,11 @@ export function dayLabel(isoDate: string, today: string): string {
   return year === today.slice(0, 4) ? label : `${label}, ${year}`;
 }
 
+/** 'Jul 1 to Dec 31, 2026', or both years when the two days are in different ones. */
+export function spanLabel(from: string, to: string): string {
+  return `${dayLabel(from, to)} to ${dayLabel(to, '')}`;
+}
+
 /**
  * v1.60.0 (fix round). An instant as the household reads a time: `14:30` on `now`'s own day, and
  * with the day named otherwise (`Mar 11 at 00:20`, dayLabel's form), so a time that is tomorrow

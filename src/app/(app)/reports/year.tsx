@@ -3,6 +3,7 @@ import { buttonClass } from '@/components/ui/Button';
 import { Money } from '@/components/ui/Money';
 import type { Viewer } from '@/lib/auth/viewer';
 import { listCategories } from '@/lib/categories';
+import { dayLabel, spanLabel } from '@/lib/dates';
 import { formatCents } from '@/lib/money';
 import { PLACES } from '@/lib/places';
 import { cashflowForRange, largestPurchases, UNATTRIBUTED_LABEL } from '@/lib/reports';
@@ -51,7 +52,7 @@ export function Year({
   return (
     <Section title="The year" action={<YearPicker years={years} year={year} keep={keep} />}>
       <p className="text-sm text-muted">
-        {window.from} to {window.to}, everyone. Transfers are left out.
+        {spanLabel(window.from, window.to)}, everyone. Transfers are left out.
       </p>
       <Facts
         items={[
@@ -88,7 +89,7 @@ export function Year({
                   <span className="truncate">{row.description}</span>
                 </Link>
                 <span className="block text-xs text-muted">
-                  {row.date} · {row.categoryName === 'Uncategorized' ? NO_CATEGORY : row.categoryName}
+                  {dayLabel(row.date, today)}, {row.categoryName === 'Uncategorized' ? NO_CATEGORY : row.categoryName}
                 </span>
               </td>
               <td className={TD_NUM}>

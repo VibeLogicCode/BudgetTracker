@@ -4,7 +4,7 @@ import { requireUser } from '@/lib/auth/session';
 import { listUsers } from '@/lib/auth/users';
 import { isSelfScoped } from '@/lib/auth/viewer';
 import { rangeParams, resolveRange } from '@/lib/date-range';
-import { todayIso } from '@/lib/dates';
+import { spanLabel, todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { PLACES } from '@/lib/places';
 import { taxYears } from '@/lib/tax';
@@ -69,20 +69,23 @@ export default async function ReportsPage({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 sm:items-end">
         <h1 className="mr-auto text-2xl font-semibold tracking-tight text-ink sm:text-display">{PLACES.reports.label}</h1>
-        <Filters
-          key={`${range.from}-${range.to}-${range.preset}`}
-          range={range}
-          today={today}
-          person={person}
-          people={listUsers().map((user) => ({ id: user.id, name: user.name }))}
-          keep={keep}
-        />
-        <ActionMenu label="Export" items={exports} />
+        <div className="max-sm:order-last max-sm:w-full">
+          <Filters
+            key={`${range.from}-${range.to}-${range.preset}`}
+            range={range}
+            today={today}
+            person={person}
+            people={listUsers().map((user) => ({ id: user.id, name: user.name }))}
+            keep={keep}
+          />
+        </div>
+        <ActionMenu label="Export" size="md" items={exports} />
       </div>
       <p role="status" className="text-sm text-muted">
-        {range.preset === 'custom' ? range.label : `${range.label}, ${range.from} to ${range.to}`}
+        {range.preset === 'custom' ? null : `${range.label}, `}
+        {spanLabel(range.from, range.to)}
       </p>
 
       <Where by={by} range={range} person={person} viewer={viewer} hrefFor={hrefFor} />

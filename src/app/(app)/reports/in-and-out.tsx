@@ -38,8 +38,10 @@ export function cashflowMonths(range: ResolvedRange, person: string, viewer: Vie
   });
 }
 
+const percent = (value: number) => `${value}%`.replace('-', '−');
+
 function keptShare(row: MonthTrendRow): string {
-  return row.incomeCents > 0 ? `${Math.round((row.netCents / row.incomeCents) * 100)}%` : '—';
+  return row.incomeCents > 0 ? percent(Math.round((row.netCents / row.incomeCents) * 100)) : '—';
 }
 
 export function InAndOut({
@@ -83,7 +85,7 @@ export function InAndOut({
               { label: 'In', value: <Money cents={rate.incomeCents + unfiled} plain /> },
               { label: 'Out', value: <Money cents={rate.spendCents} plain /> },
               { label: 'Kept', value: <Money cents={rate.netCents} /> },
-              ...(rate.pct === null ? [] : [{ label: 'Share saved', value: `${rate.pct}%` }]),
+              ...(rate.pct === null ? [] : [{ label: 'Share saved', value: percent(rate.pct) }]),
             ]}
           />
           {unfiled > 0 ? <p className="text-sm text-muted">In includes {formatCents(unfiled)} with no category.</p> : null}

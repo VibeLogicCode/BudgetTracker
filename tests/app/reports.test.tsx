@@ -131,7 +131,8 @@ describe('ReportsPage', () => {
   });
 
   it('switches one card between category, merchant and person, each with last year beside it', async () => {
-    const { alex, sam } = await seed();
+    const { alex, sam, add } = await seed();
+    add('2024-09-15', -900, null, alex.id, 'CORNER SHOP');
     const food = categoryIdByName(t!.db, 'Food');
 
     await renderPage(alex);
@@ -142,10 +143,13 @@ describe('ReportsPage', () => {
     expect(within(where).getByRole('row', { name: /Food/ }).textContent).toContain('$50.00');
     expect(within(where).getByRole('row', { name: /Food/ }).textContent).toContain('$40.00');
     expect(within(where).getByRole('row', { name: /Food/ }).textContent).toContain('+25%');
+    expect(where.textContent).toContain('Last year is Oct 1, 2024 to Mar 31, 2025.');
     cleanup();
 
     await renderPage(alex, { by: 'merchant' });
     where = card('Where the money went');
+    expect(within(where).getByRole('link', { name: 'By store' }).getAttribute('aria-current')).toBe('page');
+    expect(within(where).getByRole('columnheader', { name: 'Store' })).toBeTruthy();
     expect(hrefs(where)).toContain('/transactions?range=last_6_months&q=MAPLE+GROCER');
     expect(within(where).getByRole('row', { name: /MAPLE GROCER/ }).textContent).toContain('1 charge');
     cleanup();
@@ -167,6 +171,30 @@ describe('ReportsPage', () => {
     const { alex } = await seed();
     await renderPage(alex, { range: 'custom', from: '2025-03-01', to: '2025-03-31' });
     expect(within(card('Where the money went')).queryByText('Same period last year')).toBeNull();
+  });
+
+  it('compares with last year only when the first transaction is from before that window', async () => {
+    const { alex, add } = await seed();
+    for (const by of ['category', 'merchant', 'person']) {
+      await renderPage(alex, { by });
+      const where = card('Where the money went');
+      expect(where.textContent).toContain('$50.00');
+      expect(where.textContent).not.toMatch(/last year|Change|%|New/i);
+      cleanup();
+    }
+    add('2024-10-01', -900, null, alex.id, 'CORNER SHOP');
+    await renderPage(alex);
+    expect(within(card('Where the money went')).getByText('Same period last year')).toBeTruthy();
+  });
+
+  it('writes the period in words, whether picked or typed', async () => {
+    const { alex } = await seed();
+    const { container } = await renderPage(alex);
+    expect(container.textContent).toContain('Last 6 months, Oct 1, 2025 to Mar 31, 2026');
+    cleanup();
+    const typed = await renderPage(alex, { range: 'custom', from: '2025-07-01', to: '2025-07-31' });
+    expect(typed.container.querySelector('p[role="status"]')!.textContent).toBe('Jul 1 to Jul 31, 2025');
+    expect(typed.container.textContent).toContain('Nothing spent from Jul 1 to Jul 31, 2025.');
   });
 
   it('gives the month table a link per figure, for that category alone in that month', async () => {

@@ -24,6 +24,7 @@ import {
   monthsBetween,
   parseDateString,
   resolveEffectiveMonth,
+  spanLabel,
   todayIso,
   wholeMonthsUntil,
 } from '@/lib/dates';
@@ -316,6 +317,13 @@ describe('dayLabel', () => {
 
   it('hands back anything that is not a date untouched', () => {
     expect(dayLabel('not-a-date', '2026-10-06')).toBe('not-a-date');
+  });
+});
+
+describe('spanLabel', () => {
+  it('ends with the year, and says it twice only when the two days differ in it', () => {
+    expect(spanLabel('2026-07-01', '2026-12-31')).toBe('Jul 1 to Dec 31, 2026');
+    expect(spanLabel('2025-11-01', '2026-04-30')).toBe('Nov 1, 2025 to Apr 30, 2026');
   });
 });
 
