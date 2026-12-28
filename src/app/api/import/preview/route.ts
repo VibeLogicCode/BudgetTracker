@@ -120,8 +120,8 @@ export async function POST(request: Request): Promise<Response> {
 
   const account = getAccount(parsed.data.accountId);
   if (!account) return Response.json({ error: 'Unknown account' }, { status: 404 });
-  // v1.13.1 ruling R10 (item BQ): commit (api/import/commit/route.ts:49), the SimpleFIN link
-  // (api/simplefin/link/route.ts:46) and commitStagedImport (lib/import/flow.ts:49) all refuse an
+  // v1.13.1 ruling R10 (item BQ): the SimpleFIN link
+  // route and commitStagedImport (lib/import/flow.ts) both refuse an
   // asset account with this exact sentence; preview accepted one and only failed at commit.
   if (!acceptsTransactions(account.type)) {
     return Response.json({ error: 'That account only holds a balance you type in.' }, { status: 400 });

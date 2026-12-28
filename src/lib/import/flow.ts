@@ -104,7 +104,7 @@ export function commitStagedImport(input: {
   // transactions or imports at all -- the account picker already filters these out on every
   // page that leads here, and the manual-entry write path (transactions/actions.ts) has this
   // same second gate. commitStagedImport had no equivalent: an asset account's id posted
-  // directly to /api/import/commit reached this far unchecked.
+  // directly to the commit route reached this far unchecked.
   if (!acceptsTransactions(account.type)) throw new Error('That account only holds a balance you type in.');
 
   // Spec section 3: an account is CSV-managed or SimpleFIN-managed, never both.

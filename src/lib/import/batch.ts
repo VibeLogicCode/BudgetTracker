@@ -119,7 +119,7 @@ export function classifyDetection(detection: FileDetection): FileClassification 
 }
 
 /**
- * RULING B9: ONE DETECTION PATH, shared by the single-file route and the batch route.
+ * RULING B9: ONE DETECTION PATH, in this module rather than in a route.
  *
  * It stages, reads and detects. It decides nothing and writes no transaction -- both detections
  * are pre-selections for two <select>s the household can still change, exactly as before.

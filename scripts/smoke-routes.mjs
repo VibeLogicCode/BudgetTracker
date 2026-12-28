@@ -60,10 +60,7 @@ export const DEFAULT_PAGES = [
 export const SPECIAL_PAGES = [
   // src/app/page.tsx: always redirect()s based on isSetupRequired(), regardless of auth.
   ['/', [307], [307]],
-  // src/app/(app)/review/page.tsx: folded into Transactions (ruling R6) -- unconditionally
-  // redirect()s to /transactions?review=1 with no auth check of its own, so BOTH anon (the
-  // proxy still 307s it to /login first, since /review carries no session cookie) and auth
-  // (the page's own redirect) land on 307, just to different Location values.
+  // Folded into Transactions: next.config.ts sends it there (src/lib/old-addresses.ts).
   ['/review', [307], [307]],
   // src/app/(auth)/login/page.tsx never checks for a session; always renders the form.
   ['/login', [200], [200]],
@@ -114,7 +111,7 @@ export const POST_ONLY_ROUTES = [
   '/api/auth/logout',
   '/api/import/preview',
   '/api/import/raw-preview',
-  '/api/import/commit',
+  '/api/import/batch/commit',
   '/api/import/undo',
   '/api/packs/rules/import',
   '/api/packs/profiles/import',

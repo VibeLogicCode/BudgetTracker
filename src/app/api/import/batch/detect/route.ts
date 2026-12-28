@@ -20,15 +20,14 @@ import { ZipError, looksLikeZip, readZipEntries } from '@/lib/import/zip';
 import { declaredLengthOver, readFormOrNull, uploadTooLargeResponse } from '@/lib/upload-limits';
 
 /**
- * 2026-09-15. The batch counterpart of /api/import/detect: N files in, one classified row each
+ * 2026-09-15. The first hop of an import: N files in, one classified row each
  * back. Design: docs/superpowers/specs/2026-09-15-batch-import-design.md.
  *
  * It stages and reads, and it commits NOTHING. Every row it returns is a pre-selection the
- * household can change, exactly as the single-file route's two answers are -- the difference is
- * only that ten files are answered in one round trip instead of ten.
+ * household can change; the preview built from it is the real check.
  *
- * Same three refusals as that route, in the same order (MUST-10.2: origin first, then auth, then
- * the self-viewer rule), because this route stages files exactly as that one does.
+ * Three refusals before any work, in this order (MUST-10.2): origin, then auth, then the
+ * self-viewer rule, because this route stages files.
  */
 
 /** How many files one drop may carry. A folder-select can hand over hundreds by accident. */

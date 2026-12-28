@@ -6,6 +6,7 @@ import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } fr
 import { POST as batchRoute, MAX_BATCH_FILES } from '@/app/api/import/batch/detect/route';
 import { createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import { setUserVisibility } from '@/lib/auth/users';
+import { getProfileByName } from '@/lib/import/presets';
 import zlib from 'node:zlib';
 import { MAX_DROP_STAGED_BYTES } from '@/lib/import/batch';
 import { MAX_FILE_BYTES, MAX_ROWS } from '@/lib/import/parse';
@@ -96,7 +97,7 @@ describe('POST /api/import/batch/detect: the three refusals', () => {
   });
 
   /** Ruling R2, same as every other import surface: a self-scoped viewer has no import at all. */
-  it('refuses a self-scoped member, exactly as the single-file route does', async () => {
+  it('refuses a self-scoped member, as every import route does', async () => {
     // An admin cannot be limited to their own records, so the self case needs a member.
     const member = insertTestUser(current!.db, { name: 'Kid', username: 'kid', role: 'member' });
     setUserVisibility(member, 'self');
@@ -106,6 +107,12 @@ describe('POST /api/import/batch/detect: the three refusals', () => {
 });
 
 describe('POST /api/import/batch/detect: a row per file', () => {
+  it('names a profile by its real row, so the screen can select it', async () => {
+    insertTestAccount(current!.db, { name: 'TD Chequing' });
+    const [row] = await rowsOf(await batchRoute(upload([{ name: 'scotia.csv', body: fixture('scotia.csv') }])));
+    expect(row.profile?.id).toBe(getProfileByName('Scotiabank Chequing/Debit')?.id);
+  });
+
   it('answers three files in one round trip', async () => {
     insertTestAccount(current!.db, { name: 'TD Chequing' });
     const response = await batchRoute(

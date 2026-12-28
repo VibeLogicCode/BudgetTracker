@@ -70,9 +70,6 @@ function stripComments(source: string): string {
  *     question is asserted in tests/lib/transaction-links.test.ts, not here.
  */
 const ALLOWED_HAND_BUILT: Record<string, string> = {
-  'src/app/(app)/review/page.tsx':
-    "a one-line redirect('/transactions?review=1'): /review IS the review queue under another URL, " +
-    'and a redirect target is not a figure link',
   'src/lib/places.ts':
     'the addresses of the Review and All tabs, written once for every link to them: places, not ' +
     'links behind a figure, so there is no range or person to carry',

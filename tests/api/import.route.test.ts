@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { POST as previewRoute } from '@/app/api/import/preview/route';
-import { POST as commitRoute } from '@/app/api/import/commit/route';
 import { POST as batchCommitRoute, type BatchCommitAnswer } from '@/app/api/import/batch/commit/route';
 import { POST as undoRoute } from '@/app/api/import/undo/route';
 import { createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
@@ -98,6 +97,18 @@ function jsonRequestAs(sessionToken: string, url: string, body: unknown) {
     },
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * The commit route takes a list. A case about one file sends a list of one and reads that file's
+ * result; a refusal of the file itself is answered 422 with the sentence the person is shown.
+ */
+async function commitRoute(request: Request): Promise<Response> {
+  const { url, method, headers: sent } = request;
+  const response = await batchCommitRoute(new Request(url, { method, headers: sent, body: JSON.stringify({ files: [await request.json()] }) }));
+  if (!response.ok) return response;
+  const [result] = ((await response.json()) as { results: { ok: boolean }[] }).results;
+  return Response.json(result, { status: result!.ok ? 200 : 422 });
 }
 
 describe('POST /api/import/preview', () => {
@@ -267,7 +278,7 @@ describe('POST /api/import/preview', () => {
   });
 });
 
-describe('POST /api/import/commit and /api/import/undo', () => {
+describe('POST /api/import/batch/commit and /api/import/undo', () => {
   it('commits the staged import and then undoes it', async () => {
     const previewResponse = await previewRoute(uploadRequest());
     const preview = (await previewResponse.json()) as { stagingId: string };
@@ -309,7 +320,7 @@ describe('POST /api/import/commit and /api/import/undo', () => {
     expect(response.status).toBe(400);
   });
 
-  it('404s a commit against an unknown (foreign) account id', async () => {
+  it('refuses a commit against an unknown (foreign) account id', async () => {
     const response = await commitRoute(
       jsonRequest('http://nas.local:3000/api/import/commit', {
         stagingId: '00000000-0000-4000-8000-000000000000',
@@ -319,10 +330,11 @@ describe('POST /api/import/commit and /api/import/undo', () => {
         mapping: getBuiltinPreset('TD Chequing/Debit'),
       }),
     );
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: 'That account no longer exists.' });
   });
 
-  it('404s a commit against an unknown (foreign) profile id', async () => {
+  it('refuses a commit against an unknown (foreign) profile id', async () => {
     const response = await commitRoute(
       jsonRequest('http://nas.local:3000/api/import/commit', {
         stagingId: '00000000-0000-4000-8000-000000000000',
@@ -332,7 +344,8 @@ describe('POST /api/import/commit and /api/import/undo', () => {
         mapping: getBuiltinPreset('TD Chequing/Debit'),
       }),
     );
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: 'That format no longer exists.' });
   });
 
   it('commit route rejects on the declared content-length alone, before json() is ever called (review finding 1)', async () => {
@@ -345,7 +358,7 @@ describe('POST /api/import/commit and /api/import/undo', () => {
       json: jsonSpy,
     } as unknown as Request;
 
-    const response = await commitRoute(fakeRequest);
+    const response = await batchCommitRoute(fakeRequest);
     expect(response.status).toBe(413);
     expect(jsonSpy).not.toHaveBeenCalled();
   });
@@ -563,7 +576,7 @@ describe('import routes - OFX without a profile', () => {
     const commitResponse = await commitRoute(
       jsonRequest('http://nas.local:3000/api/import/commit', { stagingId: staged, filename: 'td-chequing.csv', accountId }),
     );
-    expect(commitResponse.status).toBe(400);
+    expect(commitResponse.status).toBe(422);
     expect((current!.sqlite.prepare('select count(*) as c from imports').get() as { c: number }).c).toBe(0);
   });
 
@@ -722,7 +735,7 @@ describe('import routes - a staged file belongs to who staged it', () => {
     expect(((await preview.json()) as { code: string }).code).toBe('staged_file_missing');
 
     const commit = await commitRoute(jsonRequestAs(samToken, 'http://nas.local:3000/api/import/commit', body));
-    expect(commit.status).toBe(410);
+    expect(commit.status).toBe(422);
 
     const batch = await batchCommitRoute(jsonRequestAs(samToken, 'http://nas.local:3000/api/import/batch/commit', { files: [body] }));
     const { results } = (await batch.json()) as { results: { ok: boolean }[] };

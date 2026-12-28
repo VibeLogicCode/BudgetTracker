@@ -37,7 +37,6 @@ const accounts = await import('@/app/(app)/settings/accounts/actions');
 const users = await import('@/app/(app)/settings/users/actions');
 const items = await import('@/app/(app)/bills/item-actions');
 const { POST: previewRoute } = await import('@/app/api/import/preview/route');
-const { POST: commitRoute } = await import('@/app/api/import/commit/route');
 const { POST: batchCommitRoute } = await import('@/app/api/import/batch/commit/route');
 
 const SAME_ORIGIN = 'http://nas.local:3000';
@@ -187,9 +186,9 @@ describe('import routes', () => {
     const body = (stagingId: string) => ({ stagingId, filename: 'statement.csv', accountId });
     const refused = { status: 400, error: 'Invalid uuid' };
     expect(await outcome(await previewRoute(jsonRequest('/api/import/preview', body('nope'))))).toEqual(refused);
-    expect(await outcome(await commitRoute(jsonRequest('/api/import/commit', body('nope'))))).toEqual(refused);
+    expect(await outcome(await batchCommitRoute(jsonRequest('/api/import/batch/commit', { files: [body('nope')] })))).toEqual(refused);
     expect(await outcome(await previewRoute(jsonRequest('/api/import/preview', body(VALID_SHAPE_ID))))).not.toEqual(refused);
-    expect(await outcome(await commitRoute(jsonRequest('/api/import/commit', body(VALID_SHAPE_ID))))).not.toEqual(refused);
+    expect(await outcome(await batchCommitRoute(jsonRequest('/api/import/batch/commit', { files: [body(VALID_SHAPE_ID)] })))).not.toEqual(refused);
   });
 
   it('batch commit refuses an empty file list', async () => {

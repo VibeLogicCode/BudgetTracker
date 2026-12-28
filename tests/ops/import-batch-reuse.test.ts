@@ -7,7 +7,6 @@ const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 
 const BATCH_DETECT = 'src/app/api/import/batch/detect/route.ts';
 const BATCH_COMMIT = 'src/app/api/import/batch/commit/route.ts';
-const SINGLE_DETECT = 'src/app/api/import/detect/route.ts';
 const BATCH_LIB = 'src/lib/import/batch.ts';
 
 /**
@@ -27,7 +26,7 @@ const BATCH_LIB = 'src/lib/import/batch.ts';
  * commit directly from the batch routes -- not dishonesty in general.
  */
 describe('the batch routes reuse, rather than reimplement', () => {
-  /** Ruling B2. Every file lands through the same call the single-file route makes. */
+  /** Ruling B2. Every file lands through the one writer. */
   it('commits through commitStagedImport, the one writer', () => {
     expect(read(BATCH_COMMIT)).toContain('commitStagedImport');
   });
@@ -39,20 +38,9 @@ describe('the batch routes reuse, rather than reimplement', () => {
     }
   });
 
-  /**
-   * Ruling B9. The detection body lives in one module and BOTH routes call it. The single-file
-   * route holding its own copy again is the exact regression this asserts against -- it is where
-   * the code came from, so it is where it would drift back to.
-   */
-  it('detects through the shared detectStagedFile, from both routes', () => {
+  /** Ruling B9. The detection body lives in one module, and the route calls it. */
+  it('detects through the shared detectStagedFile', () => {
     expect(read(BATCH_DETECT)).toContain('detectStagedFile');
-    expect(read(SINGLE_DETECT)).toContain('detectStagedFile');
-  });
-
-  it('leaves the single-file route no detection body of its own', () => {
-    const source = read(SINGLE_DETECT);
-    expect(source).not.toContain('detectImportAccount(');
-    expect(source).not.toContain('detectImportProfile(');
   });
 
   /**
@@ -78,7 +66,7 @@ describe('the batch routes reuse, rather than reimplement', () => {
 
   /** Non-vacuity: the files this scans have to actually exist, or every check above is trivial. */
   it('is scanning real files', () => {
-    for (const file of [BATCH_DETECT, BATCH_COMMIT, SINGLE_DETECT, BATCH_LIB]) {
+    for (const file of [BATCH_DETECT, BATCH_COMMIT, BATCH_LIB]) {
       expect({ file, length: read(file).length > 500 }).toEqual({ file, length: true });
     }
   });

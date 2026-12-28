@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSeededTestDb, type TestDb } from '../helpers/db';
-import { POST as importDetect } from '@/app/api/import/detect/route';
 import { POST as importBatchDetect } from '@/app/api/import/batch/detect/route';
 import { POST as importPreview } from '@/app/api/import/preview/route';
-import { POST as importCommit } from '@/app/api/import/commit/route';
+import { POST as importBatchCommit } from '@/app/api/import/batch/commit/route';
 import { POST as importUndo } from '@/app/api/import/undo/route';
 import { GET as profilesExport } from '@/app/api/packs/profiles/export/route';
 import { POST as profilesImport } from '@/app/api/packs/profiles/import/route';
@@ -71,10 +70,9 @@ const STAGING_ID = '0b9d2c4e-7f1a-4c3b-9e8d-5a6b7c8d9e0f';
 
 function everyRoute(cookie: string): Array<[string, () => Promise<Response>]> {
   return [
-    ['import detect', () => importDetect(post('/api/import/detect', cookie, smallForm()))],
     ['import batch detect', () => importBatchDetect(post('/api/import/batch/detect', cookie, smallForm()))],
     ['import preview', () => importPreview(post('/api/import/preview', cookie, JSON.stringify({ stagingId: STAGING_ID })))],
-    ['import commit', () => importCommit(post('/api/import/commit', cookie, JSON.stringify({ stagingId: STAGING_ID })))],
+    ['import batch commit', () => importBatchCommit(post('/api/import/batch/commit', cookie, JSON.stringify({ files: [] })))],
     ['import undo', () => importUndo(post('/api/import/undo', cookie, JSON.stringify({ importId: 1 })))],
     ['profiles pack export', () => profilesExport(get('/api/packs/profiles/export', cookie))],
     ['profiles pack import', () => profilesImport(post('/api/packs/profiles/import', cookie, smallForm()))],

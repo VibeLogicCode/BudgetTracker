@@ -14,13 +14,12 @@ import { ImportLimitError, MAX_FILE_BYTES } from '@/lib/import/parse';
 import { MAX_BATCH_FILES } from '../detect/route';
 
 /**
- * 2026-09-15. The confirmed files from the batch screen, committed one after another.
+ * 2026-09-15. The confirmed files from Add transactions, committed one after another.
  *
- * RULING B2: THERE IS NO NEW COMMIT PATH HERE. Every file goes through `commitStagedImport`
- * (src/lib/import/flow.ts) -- the same call the single-file route makes, with the same arguments,
- * in the same order. This route is a loop and a few refusals; the moment it grows a second way to
- * write a transaction it has become a place for the two paths to disagree about dedup, rules,
- * loan matching or balance reconciliation, all of which that one function owns.
+ * RULING B2: every file goes through `commitStagedImport` (src/lib/import/flow.ts). This route is a
+ * loop and a few refusals; the moment it grows a second way to write a transaction it has become a
+ * place for the two to disagree about dedup, rules, loan matching or balance reconciliation, all of
+ * which that one function owns.
  *
  * ONE FILE'S FAILURE DOES NOT ROLL BACK THE OTHERS, and that is not a compromise: each file is
  * already its own `imports` row with its own undo (`/api/import/undo`), so partial success is the
@@ -33,11 +32,10 @@ const entrySchema = z.object({
   filename: z.string().min(1).max(255),
   accountId: z.number().int().positive(),
   // Fix round: optional only for an OFX/QFX file, which names its own fields -- checked per file
-  // below, the same staged-bytes check the single-file commit route makes.
+  // below, against the staged bytes.
   profileId: z.number().int().positive().optional(),
   mapping: importMappingSchema.optional(),
-  // v1.61.0. Accepted in the same shape as the single-file route, but the batch screen posts
-  // none: nobody looked at these rows, so each possible duplicate is held in Needs review rather
+  // v1.61.0. The preview's Leave out choices. The list of files posts none: nobody looked at these rows, so each possible duplicate is held in Needs review rather
   // than counted.
   rowDecisions: rowDecisionsSchema.optional(),
 });
@@ -48,7 +46,7 @@ export interface BatchCommitResult {
   filename: string;
   stagingId: string;
   ok: boolean;
-  /** Present when ok -- the same numbers the single-file screen reports for one import. */
+  /** Present when ok -- the numbers reported for one import. */
   rowsAdded?: number;
   rowsDuplicate?: number;
   rowsError?: number;
@@ -86,7 +84,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
   if (isSelfScoped(user)) return Response.json({ error: 'Import is not available on this account.' }, { status: 403 });
 
-  // Same defence as the single-file commit route: this carries no file bytes (they are staged
+  // This carries no file bytes (they are staged
   // already) but request.json() still buffers the whole body, so an implausible declared size is
   // refused before that happens.
   const contentLength = Number(request.headers.get('content-length') ?? '');
