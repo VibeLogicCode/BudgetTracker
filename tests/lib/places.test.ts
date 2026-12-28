@@ -61,6 +61,10 @@ describe('old addresses', () => {
     expect(OLD_ADDRESSES).toContainEqual({ source: '/review', destination: PLACES.review.href });
   });
 
+  it('sends the old column wizard to Add transactions, which reads a new bank in place', () => {
+    expect(OLD_ADDRESSES).toContainEqual({ source: '/import/wizard', destination: PLACES.import.href });
+  });
+
   it('sends the old goals pages to the Goals tab', () => {
     for (const source of ['/goals', '/goals/new']) expect(OLD_ADDRESSES).toContainEqual({ source, destination: PLACES.goals.href });
   });

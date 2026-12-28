@@ -12,6 +12,7 @@ export interface OldAddress {
 export const OLD_ADDRESSES: readonly OldAddress[] = [
   { source: '/review', destination: '/transactions?review=1' },
   { source: '/settings/managers', destination: '/settings/categories' },
+  { source: '/import/wizard', destination: '/import' },
   { source: '/goals/new', destination: '/budgets?tab=goals' },
   { source: '/goals', destination: '/budgets?tab=goals' },
   { source: '/warranties', destination: '/bills' },

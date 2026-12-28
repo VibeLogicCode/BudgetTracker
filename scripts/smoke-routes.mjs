@@ -35,7 +35,6 @@ export const DEFAULT_PAGES = [
   '/budgets',
   '/reports',
   '/import',
-  '/import/wizard',
   '/bills',
   '/bills/new',
   '/help',
