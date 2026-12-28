@@ -290,11 +290,9 @@ const NOT_INSTALLMENT_PAYMENT: SQL = sql`not exists (select 1 from ${billInstall
  * (no Date, no zone -- the stored date is already the household's), SPEND_ROW_WHERE, no
  * installment payment, the scope (a personal read counts the PART's person, v1.63.0), grouped by
  * (month, effective category, merchant, row) through the split join cells() uses. Then, in
- * memory: drop the rows `excludeRow` names (what the
- * check-in counts as due; it sees the merchant and the row's whole amount, so a bill can claim
- * only the charges that look like it), netSpentCents per (month, category) cell (MUST-4.9), the
- * same rollup categorySeries uses, and each month's total by cashflow's spend rule (income
- * categories out, uncategorized money out in full).
+ * memory: drop the rows `excludeRow` names (those that paid a bill), netSpentCents per
+ * (month, category) cell (MUST-4.9), the same rollup categorySeries uses, and each month's total by
+ * cashflow's spend rule (income categories out, uncategorized money out in full).
  *
  * A personal read's months start from that person's own first data month (checkInHistoryMonths).
  * A month shorter than `dayOfMonth` (February on the 30th) has no days and no spend.
@@ -305,8 +303,8 @@ export function restOfMonthSpend(input: {
   dayOfMonth: number;
   scope: 'household' | 'personal';
   userId: number | null;
-  /** True for a row the check-in already counts as due. `amountCents` is the whole row's signed amount. */
-  excludeRow?: (normalizedMerchant: string, amountCents: number) => boolean;
+  /** True for a row that paid a bill the check-in counts itself. `amountCents` is the whole row's signed amount. */
+  excludeRow?: (row: { id: number; merchant: string; amountCents: number }) => boolean;
 }): RestOfMonthSpend {
   if (input.scope === 'personal' && input.userId === null) throw new Error('Personal rest-of-month spend requires a user');
   const months = checkInHistoryMonths(input.targetMonth, input.scope === 'personal' ? input.userId : null);
@@ -329,8 +327,9 @@ export function restOfMonthSpend(input: {
     .select({
       month,
       categoryId: EFFECTIVE_CATEGORY,
+      id: transactions.id,
       merchant: transactions.normalizedMerchant,
-      // The whole row's amount (constant inside a row's group), which a bill's band is judged on.
+      // The whole row's amount (constant inside a row's group), which a bill's price is held against.
       amountCents: transactions.amountCents,
       total: sql<number>`sum(${EFFECTIVE_AMOUNT})`,
     })
@@ -348,7 +347,7 @@ export function restOfMonthSpend(input: {
   const signed = new Map<number, Map<string, number>>();
   const uncategorizedSigned = zeros();
   for (const row of rows) {
-    if (input.excludeRow?.(row.merchant, row.amountCents)) continue;
+    if (input.excludeRow?.(row)) continue;
     const total = row.total ?? 0;
     if (row.categoryId === null) {
       uncategorizedSigned[monthIndex.get(row.month) as number] += total;

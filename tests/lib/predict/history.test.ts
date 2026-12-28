@@ -448,7 +448,7 @@ describe('v1.62.0: restOfMonthSpend', () => {
       dayOfMonth: 7,
       scope: 'household',
       userId: null,
-      excludeRow: (merchant) => merchant === 'STREAMBOX',
+      excludeRow: ({ merchant }) => merchant === 'STREAMBOX',
     });
     expect(rest.byCategory.get(subscriptions)).toEqual([0, 4217, 0]);
     expect(rest.totalByMonth).toEqual([0, 4217, 0]);
@@ -475,7 +475,7 @@ describe('v1.62.0: restOfMonthSpend', () => {
       dayOfMonth: 7,
       scope: 'household',
       userId: null,
-      excludeRow: (_merchant, amountCents) => {
+      excludeRow: ({ amountCents }) => {
         seen.push(amountCents);
         return amountCents === -6000;
       },

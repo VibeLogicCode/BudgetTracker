@@ -48,8 +48,10 @@ const REQUIRE_VIEWER: { file: string; fn: string }[] = [
   { file: 'src/lib/reports.ts', fn: 'personSpendSplit' },
   { file: 'src/lib/reports.ts', fn: 'topMerchants' },
   { file: 'src/lib/reports.ts', fn: 'transactionsCsv' },
-  { file: 'src/lib/bills.ts', fn: 'upcomingBills' },
-  { file: 'src/lib/bills.ts', fn: 'safeToSpend' },
+  // Every bill and what is still due, and the figure Home makes of it.
+  { file: 'src/lib/bills-list.ts', fn: 'billsFor' },
+  { file: 'src/lib/bills-list.ts', fn: 'billsOverview' },
+  { file: 'src/lib/left-to-spend.ts', fn: 'leftToSpend' },
   { file: 'src/lib/bills.ts', fn: 'sinkingFundsFor' },
   { file: 'src/lib/insights.ts', fn: 'householdInsights' },
   { file: 'src/lib/networth.ts', fn: 'latestSnapshots' },
@@ -85,8 +87,8 @@ const REQUIRE_VIEWER: { file: string; fn: string }[] = [
   // can only narrow a viewer already entitled to any member's figures -- the S-01 order.
   { file: 'src/lib/recurring.ts', fn: 'recurringCharges' },
   { file: 'src/lib/recurring.ts', fn: 'recurringLoad' },
-  // Spec 2026-10-06 §2.6: the Coming up card's expected charges, a spending read like recurringCharges.
-  { file: 'src/lib/recurring.ts', fn: 'expectedRecurringCharges' },
+  // The charges behind the bills list, a spending read like recurringCharges.
+  { file: 'src/lib/recurring.ts', fn: 'chargeHistory' },
   // v1.59.0: the Budgets income line, the month's income and spend for the household or a person.
   { file: 'src/lib/budget-income.ts', fn: 'budgetIncomeLine' },
   { file: 'src/lib/reports.ts', fn: 'cashflowForRange' },
@@ -113,13 +115,11 @@ const REQUIRE_VIEWER: { file: string; fn: string }[] = [
   // are this viewer's own: a self viewer's accounts only, and no person.
   { file: 'src/lib/ai/ask.ts', fn: 'askChoices' },
   /*
-    v1.64.1. Three reads a page already calls with the viewer, listed so the parameter can never
-    become optional: Review's transfer pairs, the
-    month check-in and the recurring charges of this month.
+    v1.64.1. Two reads called with the viewer, listed so the parameter can never become optional:
+    Review's transfer pairs and the month check-in.
   */
   { file: 'src/lib/transfer-pairs.ts', fn: 'suggestTransferPairs' },
   { file: 'src/lib/month-checkin.ts', fn: 'monthCheckIn' },
-  { file: 'src/lib/recurring.ts', fn: 'recurringThisMonth' },
   /*
     v1.64.1. The loan links the transactions page shows (only those whose loan the viewer can open),
     a loan's ledger, and the item page's linked payments (a self viewer reads `Payment` on a
@@ -170,7 +170,7 @@ const EXEMPT: { file: string; fn: string; why: string }[] = [
   {
     file: 'src/lib/budgets.ts',
     fn: 'categorySpend',
-    why: "internal resolver, investigated for task-3 (S-01) alongside categoryTransactions above. Its only caller is budgetProgress (this file), which has no viewer of its own -- so the real question is whether any caller of budgetProgress ever hands it a raw, user-supplied id. task-3 fix round 1 (Important 2): the true invariant is narrower than 'nothing user-supplied reaches it' -- a user-supplied id DOES reach it, but only when ownerScope(viewer) is null, i.e. a viewer already entitled to any member's figures, because `??` makes a non-null ownerScope win. dashboard/page.tsx gives a self-scoped viewer a page of their own before it reads `?person=`, and bills.ts's safeToSpend resolves ownerScope FIRST, so a self-scoped viewer can never steer either through the URL or a form value -- only a household-visibility viewer or an admin (ownerScope null) ever lets the user-supplied value through, and both are already entitled to any member's figures. budgets/page.tsx sends a self-scoped viewer to Home before it reads `?person=`. The remaining callers -- notify/evaluate/budget.ts, pace.ts, monthly.ts and digest.ts -- are server-side notification evaluators with no request at all: they loop over member ids the evaluator itself derived from the household roster, never a value read from a URL or form.",
+    why: "internal resolver, investigated for task-3 (S-01) alongside categoryTransactions above. Its only caller is budgetProgress (this file), which has no viewer of its own -- so the real question is whether any caller of budgetProgress ever hands it a raw, user-supplied id. task-3 fix round 1 (Important 2): the true invariant is narrower than 'nothing user-supplied reaches it' -- a user-supplied id DOES reach it, but only when ownerScope(viewer) is null, i.e. a viewer already entitled to any member's figures, because `??` makes a non-null ownerScope win. dashboard/page.tsx gives a self-scoped viewer a page of their own before it reads `?person=`, so a self-scoped viewer can never steer either through the URL or a form value -- only a household-visibility viewer or an admin (ownerScope null) ever lets the user-supplied value through, and both are already entitled to any member's figures. budgets/page.tsx sends a self-scoped viewer to Home before it reads `?person=`. The remaining callers -- notify/evaluate/budget.ts, pace.ts, monthly.ts and digest.ts -- are server-side notification evaluators with no request at all: they loop over member ids the evaluator itself derived from the household roster, never a value read from a URL or form.",
   },
   {
     file: 'src/lib/budgets.ts',
@@ -229,7 +229,7 @@ const HOUSEHOLD_ONLY_AT_PAGE: { file: string; fn: string; why: string }[] = [
   {
     file: 'src/lib/budgets.ts',
     fn: 'budgetProgress',
-    why: "no viewer parameter at all. Page callers use gate shape 1: budgets/page.tsx is not drawn for a self viewer and dashboard/page.tsx gives one a page of their own, so neither makes the household call for them, and bills.ts's safeToSpend resolves ownerScope(viewer) FIRST and calls budgetProgress(month, 'personal', scope) instead of the household form whenever it is non-null. The four notify evaluators carry the gate one layer down (S-18, this ruling, applied to notifications), each with the shape its own message allows. Shape 2, because budget_threshold/budget_exceeded/budget_pace are household-eligible and their household rows ARE the family channel's message: evaluate/budget.ts and evaluate/pace.ts still fire those rows for a self-scoped participant but pass enqueue's familyChannelOnly, so the row reaches the family channel and never that member's own inbox. Shape 1 wherever there is no family channel to feed or no household-shaped message to send: evaluate/pace.ts and evaluate/digest.ts skip the household read entirely for a self-scoped recipient when the event is routed nowhere; evaluate/digest.ts scopes that recipient's own overBudget line to their personal scope; evaluate/monthly.ts skips its predicted_vs_actual and suggested_budget_refresh household reads outright and substitutes personal scope for the monthly digest's one Budgets line. No household category name, amount or limit reaches a self-scoped recipient through a PER-USER notification on any of these paths.",
+    why: "no viewer parameter at all. Page callers use gate shape 1: budgets/page.tsx is not drawn for a self viewer and dashboard/page.tsx gives one a page of their own, so neither makes the household call for them. The four notify evaluators carry the gate one layer down (S-18, this ruling, applied to notifications), each with the shape its own message allows. Shape 2, because budget_threshold/budget_exceeded/budget_pace are household-eligible and their household rows ARE the family channel's message: evaluate/budget.ts and evaluate/pace.ts still fire those rows for a self-scoped participant but pass enqueue's familyChannelOnly, so the row reaches the family channel and never that member's own inbox. Shape 1 wherever there is no family channel to feed or no household-shaped message to send: evaluate/pace.ts and evaluate/digest.ts skip the household read entirely for a self-scoped recipient when the event is routed nowhere; evaluate/digest.ts scopes that recipient's own overBudget line to their personal scope; evaluate/monthly.ts skips its predicted_vs_actual and suggested_budget_refresh household reads outright and substitutes personal scope for the monthly digest's one Budgets line. No household category name, amount or limit reaches a self-scoped recipient through a PER-USER notification on any of these paths.",
   },
 ];
 
@@ -305,7 +305,7 @@ describe('ruling R2: every read-model helper takes a viewer', () => {
   // give: a floor left behind reality is a floor that permits silent deletions.
   //
   // Spec 2026-10-05: raised from 34 to 41, the actual count with merchantsOfTransactions added.
-  // Spec 2026-10-06: raised from 41 to 42, the actual count with expectedRecurringCharges added.
+  // Spec 2026-10-06: raised from 41 to 42, the actual count with a read since deleted.
   // Spec 2026-10-21: raised from 42 to 43, the actual count with uncategorizedSpend added.
   // v1.59.0: raised from 43 to 44, the actual count with budgetIncomeLine added.
   // v1.60.0: raised from 44 to 45, the actual count with cashflowForRange added.

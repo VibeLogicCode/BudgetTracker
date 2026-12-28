@@ -3,7 +3,6 @@ import { getDb } from '@/db/client';
 import { billInstallments, loanPayments, transactions, warrantyItems, warrantyItemTypes } from '@/db/schema';
 import { listAccounts } from '@/lib/accounts';
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
-import { COMING_UP_OVERDUE_DAYS } from '@/lib/bills';
 import { withinRecordedAmountBand } from '@/lib/categorize/amount-bounds';
 import { buildContext } from '@/lib/categorize/engine';
 import { storeName } from '@/lib/categorize/stores';
@@ -66,16 +65,32 @@ export interface BillsOverview {
   everyMonthCents: number;
 }
 
+/** One payment the bank has still to take this month. */
+export interface PaymentToCome {
+  itemId: number | null;
+  /** The bill's newest payment so far. It says where the next one will be filed. */
+  lastPaymentId: number | null;
+  amountCents: number;
+}
+
 export interface BillsRead extends BillsOverview {
   /** Everything unpaid up to the end of this month, overdue included. */
   dueCents: number;
   /** Marked paid by hand this month, and not in the transactions yet. */
   markedPaidCents: number;
+  /** The payments `dueCents` and `markedPaidCents` add up. */
+  toCome: PaymentToCome[];
+  /** The bills with due dates that are paid by moving money between accounts. */
+  paidByTransfer: ReadonlySet<number>;
+  /** Did this row pay one of these bills? Then it says nothing about everyday spending. */
+  paysBill(row: { id: number; merchant: string; amountCents: number }): boolean;
   /** Counted charges whose newest one is the first at a new price, by the bank's text. */
   priceRises: { merchant: string; name: string; fromCents: number; toCents: number; cadence: 'monthly' | 'yearly' }[];
 }
 
 const UPCOMING_DAYS = 30;
+/** An unpaid due date older than this was forgotten here, not at the bank. */
+const OVERDUE_DAYS = 90;
 /** How far ahead the next date of a yearly bill can be. */
 const NEXT_DATE_DAYS = 400;
 /** A yearly charge this close to its date paid it. */
@@ -473,7 +488,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
    * Is this charge that bill's, given the store's name already fits? A transfer has to be its price:
    * savings moved at the same bank fit the name too.
    */
-  const paysAmount = (row: PaidCharge, amountCents: number, near: boolean): boolean =>
+  const paysAmount = (row: Pick<PaidCharge, 'id' | 'merchant' | 'amountCents'>, amountCents: number, near: boolean): boolean =>
     row.amountCents === amountCents ||
     (samePrice(row.amountCents, amountCents) && (near || sparse(row.merchant))) ||
     (!transferIds.has(row.id) && sparse(row.merchant) && withinRecordedAmountBand(row.amountCents, amountCents));
@@ -610,13 +625,15 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
 
   /** Bills with due dates that are paid by moving money: the last payment says, and before any the name does. */
   const movesMoney = new Set<number>();
+  const newestPayment = new Map<number, number>();
   for (const [itemId, schedule] of billItems) {
     const payments = schedule.flatMap((due) => {
       const row = settled.get(due.id);
-      if (row !== undefined) return [{ date: row.date, isTransfer: transferIds.has(row.id) }];
-      return due.paidTxnDate === null ? [] : [{ date: due.paidTxnDate, isTransfer: due.paidByTransfer === true }];
+      if (row !== undefined) return [{ id: row.id, date: row.date, isTransfer: transferIds.has(row.id) }];
+      return due.paidTxnId === null || due.paidTxnDate === null ? [] : [{ id: due.paidTxnId, date: due.paidTxnDate, isTransfer: due.paidByTransfer === true }];
     });
     const last = payments.reduce<(typeof payments)[number] | null>((newest, one) => (newest === null || one.date >= newest.date ? one : newest), null);
+    if (last !== null) newestPayment.set(itemId, last.id);
     if (last === null ? scheduleCadence(schedule) !== 'yearly' && isOwnCard(schedule[0]) : last.isTransfer) movesMoney.add(itemId);
   }
 
@@ -632,7 +649,9 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     return undefined;
   };
 
-  let markedPaidCents = 0;
+  const stillDue: PaymentToCome[] = [];
+  const markedPaid: PaymentToCome[] = [];
+  const ofSchedule = ({ itemId, amountCents }: Installment): PaymentToCome => ({ itemId, lastPaymentId: newestPayment.get(itemId) ?? null, amountCents });
   for (const due of installments) {
     if (due.paidAt === null || due.paidTxnId !== null || settled.has(due.id) || movesMoney.has(due.itemId)) continue;
     const paidOn = todayIso(new Date(due.paidAt), tz);
@@ -640,7 +659,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     const from = due.dueDate < paidOn ? due.dueDate : paidOn;
     const hit = unclaimed(due.amountCents, addDaysIso(from, -MARKED_PAID_DAYS), addDaysIso(paidOn, MARKED_PAID_DAYS));
     if (hit !== undefined) used.add(hit.id);
-    else markedPaidCents += due.amountCents;
+    else markedPaid.push(ofSchedule(due));
   }
 
   const bills: RepeatingBill[] = [];
@@ -719,6 +738,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     };
   };
   const asks: RepeatingBill[] = [];
+  const counted: RepeatingCharge[] = [];
   for (const charge of history.repeating) {
     if (!charge.running || claimed.has(charge.row.merchant)) continue;
     // A marked store with no rhythm, at a typed bill's own store, is that bill.
@@ -726,6 +746,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     if (charge.row.tier !== 'looks') {
       const bill = found(charge);
       bills.push(bill);
+      counted.push(charge);
       noteRise(charge, bill.row.name);
       continue;
     }
@@ -737,7 +758,6 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
   const horizon = addDaysIso(today, UPCOMING_DAYS);
   const upcoming: BillRow[] = [];
   const everyMonth: BillRow[] = [];
-  let dueCents = 0;
   const finish = (bill: RepeatingBill): BillRow => {
     const expected = expectedDates(bill, { today, through: addDaysIso(today, NEXT_DATE_DAYS), history });
     const inMonth = expected.some((next) => monthOf(next.date) <= month);
@@ -755,11 +775,12 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     everyMonth.push(row);
     for (const next of expectedDates(bill, { today, through: horizon, history })) {
       upcoming.push({ ...row, id: `${row.id}@${next.date}`, nextDate: next.date, amountCents: next.amountCents, paid: false });
-      if (monthOf(next.date) <= month && !bill.outsideSpending) dueCents += next.amountCents;
+      if (monthOf(next.date) > month || bill.outsideSpending) continue;
+      stillDue.push({ itemId: row.itemId, lastPaymentId: bill.charges[bill.charges.length - 1]?.id ?? null, amountCents: next.amountCents });
     }
   }
 
-  const oldest = addDaysIso(today, -COMING_UP_OVERDUE_DAYS);
+  const oldest = addDaysIso(today, -OVERDUE_DAYS);
   for (const [itemId, schedule] of billItems) {
     const cadence = scheduleCadence(schedule);
     const isPaid = (due: Installment) => due.paidAt !== null || settled.has(due.id);
@@ -776,7 +797,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     for (const due of schedule) {
       if (isPaid(due) || due.dueDate < oldest || due.dueDate > horizon) continue;
       upcoming.push({ ...base, id: `installment:${due.id}`, amountCents: due.amountCents, cadence: cadence ?? 'once', nextDate: due.dueDate, paid: false });
-      if (monthOf(due.dueDate) <= month && !movesMoney.has(itemId)) dueCents += due.amountCents;
+      if (monthOf(due.dueDate) <= month && !movesMoney.has(itemId)) stillDue.push(ofSchedule(due));
     }
     const next = schedule.find((due) => !isPaid(due) && due.dueDate >= oldest);
     if (cadence === null || next === undefined) continue;
@@ -790,6 +811,22 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
       paid: thisMonth.length > 0 && thisMonth.every(isPaid),
     });
   }
+
+  // A store that charges on a bill's rhythm sells nothing else. At any other the price tells the bill from the shopping.
+  const billStores = new Set(
+    [...paired.values(), ...counted].filter(({ row }) => row.cadence !== null).map(({ row }) => row.merchant).concat([...chargeOfSchedule.values()]),
+  );
+  const paidRows = new Set([...used, ...linked.loan.filter((row) => items.some((item) => item.itemId === row.itemId)).map((row) => row.id)]);
+  const schedulesAt = new Map<string, Installment[]>();
+  const paysBill: BillsRead['paysBill'] = (row) => {
+    if (paidRows.has(row.id) || billStores.has(row.merchant)) return true;
+    let schedules = schedulesAt.get(row.merchant);
+    if (schedules === undefined) {
+      schedules = [...billItems].flatMap(([itemId, schedule]) => (history.itemCovers(itemId, row.merchant) ? schedule : []));
+      schedulesAt.set(row.merchant, schedules);
+    }
+    return schedules.some((due) => paysAmount({ ...row, amountCents: Math.abs(row.amountCents) }, due.amountCents, true));
+  };
 
   const byName = (a: BillRow, b: BillRow) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   upcoming.sort((a, b) => ((a.nextDate as string) < (b.nextDate as string) ? -1 : (a.nextDate as string) > (b.nextDate as string) ? 1 : b.amountCents - a.amountCents || byName(a, b)));
@@ -806,8 +843,11 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     everyMonth,
     // A bill with no rhythm of its own has no monthly figure to add.
     everyMonthCents: sumCents(everyMonth.map((row) => (row.cadence === 'monthly' ? row.amountCents : row.cadence === 'yearly' ? divRound(row.amountCents, 12) : 0))),
-    dueCents,
-    markedPaidCents,
+    dueCents: sumCents(stillDue.map((payment) => payment.amountCents)),
+    markedPaidCents: sumCents(markedPaid.map((payment) => payment.amountCents)),
+    toCome: [...stillDue, ...markedPaid],
+    paidByTransfer: movesMoney,
+    paysBill,
     priceRises,
   };
 }

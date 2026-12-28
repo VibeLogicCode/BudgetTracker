@@ -128,8 +128,8 @@ export function defaultBoundsAround(amountCents: number): { minCents: number; ma
  * amount when it is between half and double that amount. Deliberately loose -- a repayment rounded
  * up, a bill that rose at renewal, an extra month paid at once all stay inside -- while a $60
  * dinner split never matches a $400 repayment. The loan and bill payment matcher (src/lib/loans.ts)
- * and the month check-in's history exclusion (src/lib/recurring.ts, dueElsewhereMatcher) both read
- * it here, so the two can never disagree about which charges are "that bill".
+ * and the bills list (src/lib/bills-list.ts) both read it here, so the two can never disagree about
+ * which charges are "that bill".
  */
 const RECORDED_AMOUNT_BAND = { low: 0.5, high: 2 };
 

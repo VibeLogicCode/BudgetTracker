@@ -2,13 +2,14 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import type { Viewer } from '@/lib/auth/viewer';
-import { safeToSpend } from '@/lib/bills';
-import { budgetProgress, upsertBudget } from '@/lib/budgets';
+import { budgetProgress, budgetTotals, upsertBudget } from '@/lib/budgets';
 import { setRecurringMarks } from '@/lib/categorize/rules';
 import { nowIso } from '@/lib/clock';
+import { leftToSpend } from '@/lib/left-to-spend';
 import { saveLoanRule } from '@/lib/loans';
 import { checkInOf, monthCheckIn, type MonthCheckIn } from '@/lib/month-checkin';
-import { expectedRecurringCharges } from '@/lib/recurring';
+import { markInstallmentPaid } from '@/lib/warranty/installments';
+import { moneyFixture } from '../helpers/money-fixture';
 
 /**
  * v1.62.0, the month check-in: spent so far + bills and marked recurring charges still due + the
@@ -19,7 +20,7 @@ import { expectedRecurringCharges } from '@/lib/recurring';
 const TODAY = '2026-03-07';
 const MONTH = '2026-03';
 
-let current: TestDb | null = null;
+let current: Pick<TestDb, 'cleanup'> | null = null;
 afterEach(() => {
   current?.cleanup();
   current = null;
@@ -29,8 +30,9 @@ const household = (id: number): Viewer => ({ id, role: 'admin', visibility: 'hou
 const selfOnly = (id: number): Viewer => ({ id, role: 'member', visibility: 'self' });
 
 function setup(opts: { firstRow?: string } = {}) {
-  current = createSeededTestDb();
-  const db = current.db;
+  const made = createSeededTestDb();
+  current = made;
+  const db = made.db;
   const alex = insertTestUser(db, { name: 'Alex', username: 'alex' });
   const sam = insertTestUser(db, { name: 'Sam', username: 'sam', role: 'member' });
   const account = insertTestAccount(db, { name: 'Joint Chequing' });
@@ -94,6 +96,71 @@ function setup(opts: { firstRow?: string } = {}) {
   };
   return { db, alex, sam, account, cat, row, itemType, item, installment, mark, limit, read };
 }
+
+/** The summary and the pace message print the check-in; Home prints left to spend. One set of bills behind both. */
+describe('the same bills as Home', () => {
+  /** Each month's groceries, on the card. They differ, or they would be a bill themselves. */
+  const PAST = { '2025-11': 26000, '2025-12': 24000, '2026-01': 30000, '2026-02': 37000 };
+
+  /** A card whose bill is paid by moving money, and rent the bank takes on another day under another name. */
+  function cardAndRent() {
+    const s = moneyFixture();
+    current = s;
+    const card = insertTestAccount(s.db, { name: 'Maple Visa', institution: 'Maple Bank', type: 'credit' });
+    const store = s.item({ name: 'Store card', kind: 'bill', vendor: 'North Outfitters' });
+    s.item({ name: 'Maple Visa', cycle: 'monthly', cents: 30000, since: '2025-01-20' });
+    s.item({ name: 'Rent', vendor: 'Cedar Court', cycle: 'monthly', cents: 150000, since: '2025-01-26' });
+    for (const [month, groceries] of Object.entries(PAST)) {
+      s.row({ date: `${month}-10`, cents: -groceries, category: 'Groceries', account: card });
+      s.row({ merchant: 'MAPLE VISA PMT', date: `${month}-20`, cents: -30000, transfer: true });
+      s.row({ merchant: 'PREAUTH 5521', date: `${month}-08`, cents: -150000, category: 'Rent/Mortgage' });
+      s.installment(store, `${month}-22`, 9000, { txnId: s.row({ merchant: 'WEB PMT 0042', date: `${month}-21`, cents: -9000, transfer: true }) });
+    }
+    s.installment(store, '2026-03-22', 9000);
+    const water = s.installment(s.item({ name: 'Water', kind: 'bill', vendor: 'Lakeside Utilities' }), '2026-03-18', 8000);
+    for (const name of ['Rent/Mortgage', 'Groceries']) {
+      upsertBudget({ scope: 'household', userId: null, categoryId: s.cat(name), month: MONTH, amountCents: 200000 });
+    }
+    const compare = () => {
+      const rows = budgetProgress(MONTH);
+      const home = leftToSpend({ month: MONTH, today: TODAY, ownerUserId: null, viewer: s.household });
+      const checkIn = monthCheckIn({
+        month: MONTH,
+        today: TODAY,
+        scope: 'household',
+        userId: null,
+        rows,
+        viewer: s.household,
+        spentTotalCents: budgetTotals(rows).totalSpentCents,
+      })!;
+      expect(checkIn.total!.spentCents + checkIn.total!.dueCents).toBe(home.spentCents + home.dueCents);
+      return { home, checkIn, rent: checkIn.byCategory.get(s.cat('Rent/Mortgage'))! };
+    };
+    return { s, water, compare };
+  }
+
+  it('counts the rent once and the card bills not at all', () => {
+    const { compare } = cardAndRent();
+    const { home, checkIn, rent } = compare();
+    expect(home.dueCents).toBe(150000 + 8000);
+    expect(checkIn.total).toEqual({ spentCents: 0, dueCents: 158000, everydayCents: 30000, projectedCents: 188000 });
+    // The rent is filed where the bank's row for it was last month.
+    expect(rent).toEqual({ spentCents: 0, dueCents: 150000, everydayCents: 0, projectedCents: 150000 });
+  });
+
+  it('expects the same month whether a bill is unpaid, marked paid by hand or in from the bank', () => {
+    const { s, water, compare } = cardAndRent();
+    markInstallmentPaid(water, '2026-03-06T15:00:00.000Z');
+    expect(compare()).toMatchObject({ home: { spentCents: 8000, dueCents: 150000 }, checkIn: { total: { projectedCents: 188000 } } });
+    s.row({ merchant: 'LAKESIDE UTILITIES', date: '2026-03-06', cents: -8000, category: 'Utilities' });
+    s.row({ merchant: 'PREAUTH 5521', date: '2026-03-07', cents: -150000, category: 'Rent/Mortgage' });
+    expect(compare()).toMatchObject({
+      home: { spentCents: 158000, dueCents: 0 },
+      checkIn: { total: { dueCents: 0, projectedCents: 188000 } },
+      rent: { spentCents: 150000, projectedCents: 150000 },
+    });
+  });
+});
 
 describe('v1.62.0: the month check-in through the database', () => {
   it('rent paid on the 1st reads as one rent on the 7th, not several', () => {
@@ -198,10 +265,6 @@ describe('v1.62.0: the month check-in through the database', () => {
     mark('CEDAR MORTGAGE');
     limit('Rent/Mortgage', 250000, 'household', null, '2025-12');
     const today = '2025-12-07';
-    // The trap: the expected-charge reader alone still lists it inside December.
-    expect(expectedRecurringCharges({ today, days: 24, viewer: household(1) }).map((charge) => charge.expectedDate)).toEqual([
-      '2025-12-31',
-    ]);
     const checkIn = read({ today, spentTotalCents: 240000 });
     expect(checkIn.total?.dueCents).toBe(0);
     expect(checkIn.byCategory.get(cat('Rent/Mortgage'))?.projectedCents).toBe(240000);
@@ -257,8 +320,6 @@ describe('v1.62.0: the month check-in through the database', () => {
     const checkIn = read({ today: '2026-03-01', spentTotalCents: 240000 });
     // Already in the spent figure; its 2nd-of-the-month rows in earlier months are not projected again.
     expect(checkIn.total).toEqual({ spentCents: 240000, dueCents: 0, everydayCents: 0, projectedCents: 240000 });
-    expect(checkIn.dueCount).toBe(0);
-    expect(checkIn?.recurringCount).toBe(1);
   });
 
   it('the usual case: the same mortgage not posted yet on the 1st is due once, and its history stays out', () => {
@@ -309,28 +370,28 @@ describe('v1.62.0: the month check-in through the database', () => {
     expect(read({ viewer: selfOnly(sam), scope: 'household' }).total?.dueCents).toBe(2500);
   });
 
-  it('the bills part equals safeToSpend.billsDueCents for the same viewer', () => {
+  it('the bills part is what Home says is due for the same viewer, late ones included', () => {
     const { alex, sam, row, itemType, item, installment, read } = setup();
     row({ date: '2026-01-10', cents: -1000, category: 'Groceries' });
     // Sam's own history (a personal check-in reads from the person's own first month).
     row({ date: '2026-01-10', cents: -1000, category: 'Groceries', person: sam });
     const typeId = itemType('Streaming plan', 'subscription');
     item({ name: 'Alex streaming', typeId, owner: alex, purchaseDate: '2026-01-20', billingCycle: 'monthly', billingAmountCents: 1500 });
-    item({ name: 'Next month', typeId, owner: alex, purchaseDate: '2026-01-05', billingCycle: 'monthly', billingAmountCents: 777 });
+    item({ name: 'Two days late', typeId, owner: alex, purchaseDate: '2026-01-05', billingCycle: 'monthly', billingAmountCents: 777 });
     const billId = item({ name: 'Sam phone', typeId: itemType('Phone bill', 'bill'), owner: sam });
     installment(billId, '2026-03-28', 6200);
-    installment(billId, '2026-02-28', 6200); // overdue: neither counts it
-    expect(read().total?.dueCents).toBe(safeToSpend({ month: MONTH, today: TODAY, viewer: household(alex) }).billsDueCents);
-    expect(read().total?.dueCents).toBe(1500 + 6200);
-    expect(read({ viewer: selfOnly(sam) }).total?.dueCents).toBe(
-      safeToSpend({ month: MONTH, today: TODAY, viewer: selfOnly(sam) }).billsDueCents,
-    );
+    installment(billId, '2026-02-28', 6200);
+    const home = (viewer: Viewer) => leftToSpend({ month: MONTH, today: TODAY, ownerUserId: null, viewer }).dueCents;
+    expect(home(household(alex))).toBe(1500 + 777 + 6200 + 6200);
+    expect(read().total?.dueCents).toBe(home(household(alex)));
+    expect(home(selfOnly(sam))).toBe(6200 + 6200);
+    expect(read({ viewer: selfOnly(sam) }).total?.dueCents).toBe(home(selfOnly(sam)));
   });
 
   it('gives no check-in before one complete month of history', () => {
     const { row, read } = setup({ firstRow: '2026-02-10' });
     row({ date: '2026-03-02', cents: -5000, category: 'Groceries' });
-    expect(read()).toEqual({ total: null, byCategory: new Map(), everythingElse: new Map(), monthsUsed: 0, dueCount: 0, recurringCount: 0 });
+    expect(read()).toEqual({ total: null, byCategory: new Map(), everythingElse: new Map(), monthsUsed: 0 });
   });
 
   it('gives nothing at all for a month that is not the current one', () => {

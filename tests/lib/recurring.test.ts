@@ -1,17 +1,15 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createAccount } from '@/lib/accounts';
 import { createUser } from '@/lib/auth/users';
 import type { Viewer } from '@/lib/auth/viewer';
 import { nowIso } from '@/lib/clock';
 import { addDaysIso } from '@/lib/dates';
-import { COMING_UP_OVERDUE_DAYS, upcomingBills, type UpcomingBill } from '@/lib/bills';
+import { billsOverview } from '@/lib/bills-list';
 import { assignTransactionToLoan, saveLoanRule } from '@/lib/loans';
 import { listRules, setRecurringMarks, setRuleDisabledFlag } from '@/lib/categorize/rules';
 import { RECURRING_LATE_GRACE_DAYS } from '@/lib/predict/constants';
 import {
-  dueElsewhereMatcher,
-  expectedRecurringCharges,
   recurringCharges,
   recurringLoad,
   type RecurringCharges,
@@ -19,7 +17,6 @@ import {
 import { createManualTransaction } from '@/lib/transactions';
 import { createCategory } from '@/lib/categories';
 import { setTransactionSplits } from '@/lib/splits';
-import { addInstallment } from '@/lib/warranty/installments';
 import { createTestDb, type TestDb } from '../helpers/db';
 import { HOUSEHOLD_VIEWER } from '@/lib/auth/viewer';
 
@@ -317,7 +314,7 @@ describe('recurringCharges: the tracked badge names what covers the merchant', (
     expect(read(ctx).known.map((r) => [r.merchant, r.knownBy])).toEqual([['HARBOUR INSURANCE', 'tracked']]);
     ctx.mark('HARBOUR INSURANCE', 'not_recurring');
     expect(rowsOf(read(ctx))).toEqual([]);
-    expect(upcomingBills({ today: TODAY, days: 40, viewer: household(ctx.adultId) }).map((b) => b.itemId)).toContain(itemId);
+    expect(billsOverview({ today: TODAY, viewer: household(ctx.adultId) }).everyMonth.map((bill) => bill.itemId)).toEqual([itemId]);
   });
 
   it('a DISABLED rule does not: it would never match the charge either', async () => {
@@ -773,7 +770,7 @@ describe('recurringCharges: the monthly figure and the price rise', () => {
     expect(result.known.find((row) => row.merchant === 'CEDAR PHONE CO')?.priceRise).toBeNull();
   });
 
-  it('uses the new price once a rise is found: typical, monthly and the Expected row', async () => {
+  it('uses the new price once a rise is found: typical and monthly', async () => {
     const ctx = await setup();
     for (const [daysAgo, cents] of [[93, 1349], [63, 1349], [33, 1349], [3, 1599]] as const) {
       ctx.spend({ merchant: 'MAPLE STREAMING', date: addDaysIso(TODAY, -daysAgo), cents: -cents });
@@ -783,7 +780,6 @@ describe('recurringCharges: the monthly figure and the price rise', () => {
     expect(row?.typicalCents).toBe(1599);
     expect(row?.monthlyCents).toBe(1599);
     expect(row?.priceRise).toEqual({ fromCents: 1349, toCents: 1599 });
-    expect(expectedRecurringCharges({ today: TODAY, days: 30, viewer: household(ctx.adultId) })[0].typicalCents).toBe(1599);
   });
 
   it('reads the median of the last three charges when no rise is found', async () => {
@@ -798,351 +794,6 @@ describe('recurringCharges: the monthly figure and the price rise', () => {
     expect(row?.priceRise).toBeNull();
     expect(row?.typicalCents).toBe(4500);
     expect(row?.monthlyCents).toBe(4500);
-    const expectedRows = expectedRecurringCharges({ today: TODAY, days: 30, viewer: household(ctx.adultId) });
-    expect(expectedRows.find((charge) => charge.merchant === 'RIVERSIDE GYM')?.typicalCents).toBe(4500);
-  });
-});
-
-/** Spec 2026-10-06 §2.6. What the Dashboard's Coming up card lists beside the bills. */
-describe('expectedRecurringCharges', () => {
-  const expected = (ctx: Ctx, viewer: Viewer = household(ctx.adultId)) => expectedRecurringCharges({ today: TODAY, days: 30, viewer });
-
-  it('lists a merchant marked recurring whose next charge falls inside the window, about its typical charge', async () => {
-    const ctx = await setup();
-    const ids = ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, accountId: ctx.visaId });
-    ctx.mark('CEDAR PHONE CO', 'recurring');
-    expect(expected(ctx)).toEqual([
-      {
-        merchant: 'CEDAR PHONE CO',
-        expectedDate: addDaysIso(TODAY, 20),
-        typicalCents: 6200,
-        late: false,
-        accountName: 'Travel Visa',
-        // v1.62.0: the newest charge, which the month check-in files the expected charge under.
-        newestTransactionId: ids[ids.length - 1],
-      },
-    ]);
-  });
-
-  it('keeps a late one, flagged, and leaves out one past the window', async () => {
-    const ctx = await setup();
-    const ids = ctx.cadence({ merchant: 'RIVERSIDE GYM', count: 4, endsDaysAgo: 60, cents: 4500 });
-    ctx.cadence({ merchant: 'LAKESIDE DOMAIN', count: 3, gapDays: 365, endsDaysAgo: 6, cents: 2400 });
-    ctx.mark('RIVERSIDE GYM', 'recurring');
-    ctx.mark('LAKESIDE DOMAIN', 'recurring');
-    expect(expected(ctx)).toEqual([
-      {
-        merchant: 'RIVERSIDE GYM',
-        expectedDate: addDaysIso(TODAY, -30),
-        typicalCents: 4500,
-        late: true,
-        accountName: 'Chequing',
-        newestTransactionId: ids[ids.length - 1],
-      },
-    ]);
-  });
-
-  it('leaves out a tracked merchant, marked or not: its item already has rows of its own', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 4, endsDaysAgo: 10, cents: 1349 });
-    ctx.mark('MAPLE STREAMING', 'recurring');
-    ctx.item({ name: 'Maple Streaming', typeId: ctx.itemType('Subscription', 'subscription'), billingCycle: 'monthly', billingAmountCents: 1349 });
-    expect(expected(ctx)).toEqual([]);
-  });
-
-  /** Plan decision 19: only a bill row on the card stands for a charge. */
-  it('lists a marked merchant whose covering item has no billing amount', async () => {
-    const ctx = await setup();
-    const ids = ctx.cadence({ merchant: 'MAPLE STREAMING', count: 4, endsDaysAgo: 10, cents: 1349 });
-    ctx.mark('MAPLE STREAMING', 'recurring');
-    ctx.item({ name: 'Maple Streaming', typeId: ctx.itemType('Subscription', 'subscription') });
-    expect(expected(ctx)).toEqual([
-      {
-        merchant: 'MAPLE STREAMING',
-        expectedDate: addDaysIso(TODAY, 20),
-        typicalCents: 1349,
-        late: false,
-        accountName: 'Chequing',
-        newestTransactionId: ids[ids.length - 1],
-      },
-    ]);
-  });
-
-  it('lists a marked merchant whose bill item has nothing unpaid in the window', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 4, endsDaysAgo: 10, cents: 13400 });
-    ctx.mark('HARBOUR INSURANCE', 'recurring');
-    ctx.item({ name: 'Harbour Insurance', typeId: ctx.itemType('Bill', 'bill') });
-    expect(expected(ctx).map((charge) => charge.merchant)).toEqual(['HARBOUR INSURANCE']);
-  });
-
-  it('lists a marked merchant a loan payment rule covers, which never has a bill row', async () => {
-    const ctx = await setup();
-    const typeId = ctx.itemType('Loan', 'loan');
-    const loanId = ctx.item({ name: 'Car loan', typeId, balanceCents: 5_000_000 });
-    ctx.cadence({ merchant: 'CAR LOAN CO', count: 4, endsDaysAgo: 10, cents: 40000 });
-    saveLoanRule({ itemId: loanId, merchantContains: 'CAR LOAN', accountId: null, enabled: true });
-    ctx.mark('CAR LOAN CO', 'recurring');
-    expect(expected(ctx).map((charge) => charge.merchant)).toEqual(['CAR LOAN CO']);
-  });
-
-  /** Review Focus 5. */
-  it('leaves out Looks and Forming merchants, and a marked merchant with no rhythm', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 4, endsDaysAgo: 10, cents: 1349, varies: true });
-    ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 2, endsDaysAgo: 10, cents: 13400 });
-    ctx.spend({ merchant: 'CEDAR PHONE CO', date: addDaysIso(TODAY, -4), cents: -6200 });
-    ctx.mark('CEDAR PHONE CO', 'recurring');
-    expect(expected(ctx)).toEqual([]);
-  });
-
-  it('gives a self viewer only their own charges', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, person: ctx.adultId });
-    ctx.mark('CEDAR PHONE CO', 'recurring');
-    expect(expected(ctx, selfOnly(ctx.childId))).toEqual([]);
-    expect(expected(ctx).map((charge) => charge.merchant)).toEqual(['CEDAR PHONE CO']);
-  });
-
-  /** Checkpoint 2 ruling: the bill's installment is the Coming up row; an Expected row would double it. */
-  it('leaves out a marked merchant a bill item covers, though the bill does not track it', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 4, endsDaysAgo: 10, cents: 13400 });
-    ctx.mark('HARBOUR INSURANCE', 'recurring');
-    const billId = ctx.item({ name: 'Harbour Insurance', typeId: ctx.itemType('Bill', 'bill') });
-    addInstallment({ itemId: billId, dueDate: addDaysIso(TODAY, 5), amountCents: 13400 });
-    expect(expected(ctx)).toEqual([]);
-    expect(read(ctx).known.map((row) => [row.merchant, row.knownBy, row.tracked])).toEqual([['HARBOUR INSURANCE', 'mark', null]]);
-  });
-
-  /** Review round, I-1: a bill covers the merchant by its vendor too, and a row on the card stands for it. */
-  it('leaves out a marked merchant a bill covers by vendor when the bill has a row on the card', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 4, endsDaysAgo: 10, cents: 13400 });
-    ctx.mark('HARBOUR INSURANCE', 'recurring');
-    const billId = ctx.item({ name: 'Home insurance', vendor: 'Harbour Insurance', typeId: ctx.itemType('Bill', 'bill') });
-    addInstallment({ itemId: billId, dueDate: addDaysIso(TODAY, 5), amountCents: 13400 });
-    expect(expected(ctx)).toEqual([]);
-  });
-
-  /** Review round, M-1: the card drops a bill overdue past its bound, so that bill must not hide the Expected row. */
-  it('lists a marked merchant when the covering installment is overdue past the card bound', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 4, endsDaysAgo: 10, cents: 13400 });
-    ctx.mark('HARBOUR INSURANCE', 'recurring');
-    const billId = ctx.item({ name: 'Harbour Insurance', typeId: ctx.itemType('Bill', 'bill') });
-    addInstallment({ itemId: billId, dueDate: addDaysIso(TODAY, -(COMING_UP_OVERDUE_DAYS + 30)), amountCents: 13400 });
-    expect(expected(ctx).map((charge) => charge.merchant)).toEqual(['HARBOUR INSURANCE']);
-  });
-
-  /** Plan decision 20: the lean read shares the full model's core, so its rows cannot drift from it. */
-  it('the lean read gives the same Expected rows as the full model', async () => {
-    const ctx = await setup();
-    // A marked merchant that went quiet (late), one inside the window, one whose covering item has no bill row.
-    ctx.cadence({ merchant: 'RIVERSIDE GYM', count: 4, endsDaysAgo: 60, cents: 4500 });
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, accountId: ctx.visaId });
-    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 4, endsDaysAgo: 12, cents: 1349 });
-    ctx.item({ name: 'Maple Streaming', typeId: ctx.itemType('Subscription', 'subscription') });
-    // A marked merchant with a bill row on the card.
-    ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 4, endsDaysAgo: 10, cents: 13400 });
-    const billId = ctx.item({ name: 'Harbour Insurance', typeId: ctx.itemType('Bill', 'bill') });
-    addInstallment({ itemId: billId, dueDate: addDaysIso(TODAY, 5), amountCents: 13400 });
-    // A marked merchant on a rising price.
-    for (const [daysAgo, cents] of [[93, 1999], [63, 1999], [33, 1999], [3, 2399]] as const) {
-      ctx.spend({ merchant: 'PINE VIDEO', date: addDaysIso(TODAY, -daysAgo), cents: -cents });
-    }
-    for (const merchant of ['RIVERSIDE GYM', 'CEDAR PHONE CO', 'MAPLE STREAMING', 'HARBOUR INSURANCE', 'PINE VIDEO']) {
-      ctx.mark(merchant, 'recurring');
-    }
-    // Steady and marked by nobody, Looks only, and one the household said is not recurring.
-    ctx.cadence({ merchant: 'ASPEN BAKERY', count: 4, endsDaysAgo: 8, cents: 900 });
-    ctx.cadence({ merchant: 'LAKE HYDRO', count: 4, endsDaysAgo: 8, cents: 9000, varies: true });
-    ctx.cadence({ merchant: 'BIRCH MARKET', count: 4, endsDaysAgo: 9, cents: 2500 });
-    ctx.mark('BIRCH MARKET', 'not_recurring');
-
-    const viewer = household(ctx.adultId);
-    const bills = upcomingBills({ today: TODAY, days: 30, includeOverdue: true, viewer });
-    const windowEnd = addDaysIso(TODAY, 30);
-    const fromFull = read(ctx)
-      .known.filter((row) => !bills.some((bill) => bill.name.toUpperCase() === 'HARBOUR INSURANCE' && row.merchant.includes(bill.name.toUpperCase())))
-      .filter((row) => row.nextExpected !== null && row.typicalCents !== null && row.nextExpected <= windowEnd)
-      .map((row) => ({
-        merchant: row.merchant,
-        expectedDate: row.nextExpected as string,
-        typicalCents: row.typicalCents as number,
-        late: row.late,
-        accountName: row.accounts[0]?.name ?? '',
-        newestTransactionId: row.transactionId,
-      }))
-      .sort((a, b) => (a.expectedDate < b.expectedDate ? -1 : a.expectedDate > b.expectedDate ? 1 : a.merchant < b.merchant ? -1 : a.merchant > b.merchant ? 1 : 0));
-
-    const lean = expectedRecurringCharges({ today: TODAY, days: 30, viewer, bills });
-    expect(lean.map((charge) => charge.merchant)).toEqual(['RIVERSIDE GYM', 'MAPLE STREAMING', 'CEDAR PHONE CO', 'ASPEN BAKERY', 'PINE VIDEO']);
-    expect(lean.find((charge) => charge.merchant === 'PINE VIDEO')?.typicalCents).toBe(2399);
-    expect(lean).toEqual(fromFull);
-    expect(expected(ctx)).toEqual(fromFull);
-  });
-});
-
-/**
- * v1.60.0 item 13c. The Dashboard's Coming up card runs this lean read on every visit, and it used to
- * scan 1,200 days of every merchant's charges to list a handful. It reads the marked merchants and
- * the ones whose dates could be a live rhythm, with exactly the rows the full model gives.
- */
-describe('expectedRecurringCharges: the lean read gives what the full model gives (v1.60.0 item 13c)', () => {
-  /** The SQL of every statement prepared while `run` executes -- better-sqlite3 exposes no log. */
-  function statements(run: () => void): string[] {
-    const sqlite = current!.sqlite;
-    const prepared: string[] = [];
-    const original = sqlite.prepare.bind(sqlite);
-    const spy = vi.spyOn(sqlite, 'prepare').mockImplementation(((text: string) => {
-      prepared.push(text);
-      return original(text);
-    }) as TestDb['sqlite']['prepare']);
-    try {
-      run();
-    } finally {
-      spy.mockRestore();
-    }
-    return prepared;
-  }
-  /** The charge read: the only statement on transactions that reads each charge's account and amount. */
-  const chargeReads = (texts: string[]) => texts.filter((text) => /from "transactions"/.test(text) && /"account_id"/.test(text) && /"amount_cents"/.test(text));
-  const lean = (viewer: Viewer) => expectedRecurringCharges({ today: TODAY, days: 30, viewer, bills: [] });
-  /** v1.59.1's answer, from the full model, which still reads every charge. No bills, so nothing stands for a row. */
-  const oracle = (ctx: Ctx, viewer: Viewer) => {
-    const windowEnd = addDaysIso(TODAY, 30);
-    return read(ctx, { viewer })
-      .known.filter((row) => row.nextExpected !== null && row.typicalCents !== null && row.nextExpected <= windowEnd)
-      .map((row) => ({
-        merchant: row.merchant,
-        expectedDate: row.nextExpected as string,
-        typicalCents: row.typicalCents as number,
-        late: row.late,
-        accountName: row.accounts[0]?.name ?? '',
-        newestTransactionId: row.transactionId,
-      }))
-      .sort((a, b) => (a.expectedDate < b.expectedDate ? -1 : a.expectedDate > b.expectedDate ? 1 : a.merchant < b.merchant ? -1 : a.merchant > b.merchant ? 1 : 0));
-  };
-
-  it('with nothing marked, lists the steady charges alone; a disabled mark is no mark', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, varies: true });
-    ctx.cadence({ merchant: 'ASPEN BAKERY', count: 4, endsDaysAgo: 8, cents: 900 });
-    ctx.cadence({ merchant: 'BIRCH MARKET', count: 4, endsDaysAgo: 9, cents: 2500 });
-    ctx.cadence({ merchant: 'MAPLE GROCER', count: 30, gapDays: 7, endsDaysAgo: 2, cents: 8000 });
-    ctx.mark('BIRCH MARKET', 'not_recurring');
-    ctx.mark('CEDAR PHONE CO', 'recurring');
-    setRuleDisabledFlag(listRules('recurring')[0]!.id, true);
-
-    let rows: ReturnType<typeof lean> = [];
-    const texts = statements(() => {
-      rows = lean(household(ctx.adultId));
-    });
-    expect(rows.map((row) => row.merchant)).toEqual(['ASPEN BAKERY']);
-    expect(rows).toEqual(oracle(ctx, household(ctx.adultId)));
-    expect(chargeReads(texts)).toHaveLength(1);
-  });
-
-  it('binds only the marked merchants by name, and lists what the full model lists', async () => {
-    const ctx = await setup();
-    // Marked exactly; marked by a contains pattern; unmarked; marked not recurring; a late one; a self viewer's own.
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, accountId: ctx.visaId });
-    ctx.cadence({ merchant: 'HARBOUR PHONE PLAN', count: 4, endsDaysAgo: 12, cents: 4800 });
-    ctx.cadence({ merchant: 'RIVERSIDE GYM', count: 4, endsDaysAgo: 60, cents: 4500 });
-    ctx.cadence({ merchant: 'PINE VIDEO', count: 4, endsDaysAgo: 5, cents: 1599, person: ctx.childId });
-    ctx.cadence({ merchant: 'ASPEN BAKERY', count: 4, endsDaysAgo: 8, cents: 900 });
-    ctx.cadence({ merchant: 'BIRCH MARKET', count: 4, endsDaysAgo: 9, cents: 2500 });
-    ctx.cadence({ merchant: 'MAPLE GROCER', count: 2, endsDaysAgo: 3, cents: 8000 });
-    for (const merchant of ['CEDAR PHONE CO', 'RIVERSIDE GYM', 'PINE VIDEO']) ctx.mark(merchant, 'recurring');
-    ctx.mark('BIRCH MARKET', 'not_recurring');
-    current!.db.run(sql`
-      insert into merchant_rules (pattern, match_type, rule_kind, created_at)
-      values ('HARBOUR PHONE', 'contains', 'recurring', ${nowIso()})`);
-
-    const viewer = household(ctx.adultId);
-    let rows: ReturnType<typeof lean> = [];
-    const texts = statements(() => {
-      rows = lean(viewer);
-    });
-    expect(rows.map((row) => row.merchant)).toEqual(['RIVERSIDE GYM', 'HARBOUR PHONE PLAN', 'CEDAR PHONE CO', 'ASPEN BAKERY', 'PINE VIDEO']);
-    expect(rows).toEqual(oracle(ctx, viewer));
-    const reads = chargeReads(texts);
-    expect(reads).toHaveLength(1);
-    // Four marked merchants bound, not seven.
-    expect(/"normalized_merchant" in \(([?, ]+)\)/.exec(reads[0])?.[1].split(',')).toHaveLength(4);
-
-    const kid = selfOnly(ctx.childId);
-    expect(lean(kid).map((row) => row.merchant)).toEqual(['PINE VIDEO']);
-    expect(lean(kid)).toEqual(oracle(ctx, kid));
-  });
-});
-
-describe('v1.62.0: expectedRecurringCharges takes a person, and the month check-in matcher', () => {
-  it('ownerUserId narrows to that person, and a self viewer’s own scope still wins', async () => {
-    const ctx = await setup();
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, person: ctx.adultId });
-    ctx.cadence({ merchant: 'PINE VIDEO', count: 4, endsDaysAgo: 5, cents: 1599, person: ctx.childId });
-    ctx.mark('CEDAR PHONE CO', 'recurring');
-    ctx.mark('PINE VIDEO', 'recurring');
-    const merchants = (ownerUserId: number | null, viewer: Viewer) =>
-      expectedRecurringCharges({ today: TODAY, days: 30, ownerUserId, viewer }).map((charge) => charge.merchant).sort();
-    expect(merchants(null, household(ctx.adultId))).toEqual(['CEDAR PHONE CO', 'PINE VIDEO']);
-    expect(merchants(ctx.adultId, household(ctx.adultId))).toEqual(['CEDAR PHONE CO']);
-    expect(merchants(ctx.childId, household(ctx.adultId))).toEqual(['PINE VIDEO']);
-    expect(merchants(ctx.adultId, selfOnly(ctx.childId))).toEqual(['PINE VIDEO']);
-  });
-
-  it('dueElsewhereMatcher covers what the due side counts and nothing wider', async () => {
-    const ctx = await setup();
-    const typeId = ctx.itemType('Subscription', 'subscription');
-    const streaming = ctx.item({ name: 'Maple Streaming', typeId, billingCycle: 'monthly', billingAmountCents: 1349 });
-    // A loan and its payment rule: never a bill row, so never excluded.
-    const loanId = ctx.item({ name: 'Car loan', typeId: ctx.itemType('Loan', 'loan'), balanceCents: 5_000_000 });
-    saveLoanRule({ itemId: loanId, merchantContains: 'CAR LOAN', accountId: null, enabled: true });
-    const bills: UpcomingBill[] = [
-      {
-        itemId: streaming,
-        name: 'Maple Streaming',
-        kind: 'subscription',
-        dueDate: addDaysIso(TODAY, 3),
-        amountCents: 1349,
-        installmentId: null,
-        overdue: false,
-      },
-    ];
-    const matcher = dueElsewhereMatcher({ bills, marked: ['CEDAR PHONE CO'] });
-    expect(matcher('CEDAR PHONE CO', -6200)).toBe(true); // a marked charge counted this month
-    expect(matcher('CEDAR PHONE CO', -99900)).toBe(true); // every row of a marked merchant, whatever the amount
-    expect(matcher('MAPLE STREAMING', -1349)).toBe(true); // covered by a due bill row's item, inside its band
-    expect(matcher('CAR LOAN CO', -50000)).toBe(false); // a loan rule covers it, but nothing counts it as due
-    expect(matcher('ASPEN BAKERY', -1349)).toBe(false); // unmarked, uncovered
-    // A marked merchant the check-in did not count this month stays in.
-    expect(dueElsewhereMatcher({ bills: [], marked: [] })('CEDAR PHONE CO', -6200)).toBe(false);
-  });
-
-  it('dueElsewhereMatcher: a bill claims a covered merchant only inside its amount band', async () => {
-    const ctx = await setup();
-    const typeId = ctx.itemType('Membership', 'bill');
-    const membership = ctx.item({ name: 'Warehouse membership', typeId, vendor: 'MAPLE GROCER' });
-    const bills: UpcomingBill[] = [
-      {
-        itemId: membership,
-        name: 'Warehouse membership',
-        kind: 'bill',
-        dueDate: addDaysIso(TODAY, 3),
-        amountCents: 6000,
-        installmentId: null,
-        overdue: false,
-      },
-    ];
-    const matcher = dueElsewhereMatcher({ bills, marked: [] });
-    // Half to double the bill: 30.00 to 120.00, the band the loan and bill payment matcher uses.
-    expect(matcher('MAPLE GROCER WHOLESALE', -6000)).toBe(true);
-    expect(matcher('MAPLE GROCER WHOLESALE', -3000)).toBe(true);
-    expect(matcher('MAPLE GROCER WHOLESALE', -12000)).toBe(true);
-    expect(matcher('MAPLE GROCER WHOLESALE', -2999)).toBe(false);
-    expect(matcher('MAPLE GROCER WHOLESALE', -40000)).toBe(false); // the groceries
   });
 });
 

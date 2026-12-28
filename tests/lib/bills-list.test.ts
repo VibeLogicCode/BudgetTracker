@@ -313,6 +313,16 @@ describe('a typed bill', () => {
     expect(overview(s).everyMonth).toMatchObject([{ amountCents: 1899 }]);
   });
 
+  it('needs an amount above zero and a cycle, and is not a warranty', () => {
+    const s = setup();
+    s.item({ name: 'Free trial', cycle: 'monthly', cents: 0 });
+    s.item({ name: 'No cycle', cents: 900 });
+    s.item({ name: 'No amount', cycle: 'monthly' });
+    s.item({ name: 'Fridge cover', kind: 'warranty', cycle: 'monthly', cents: 900 });
+    expect(due(s)).toBe(0);
+    expect(billsOverview({ today: TODAY, viewer: s.household })).toMatchObject({ ask: [], upcoming: [], everyMonth: [] });
+  });
+
   it('a membership at a grocery store is not paid by the groceries', () => {
     const s = setup();
     s.item({ name: 'Warehouse membership', vendor: 'Maple Grocer', cycle: 'annual', cents: 6000, since: '2024-12-20' });
