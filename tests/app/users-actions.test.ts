@@ -22,6 +22,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 import {
   createPersonAction,
   createUserAction,
+  renamePersonAction,
   resetMfaAction,
   resetPasswordAction,
   setActiveAction,
@@ -64,7 +65,7 @@ describe('createUserAction — forced password change (spec v1.5)', () => {
     const bob = findUserByUsername('bob');
     expect(bob).not.toBeNull();
     expect(bob!.mustChangePassword).toBe(true);
-    expect(result.message).toMatch(/change it at first sign-in/i);
+    expect(result.message).toMatch(/choose their own when they first sign in/i);
   });
 });
 
@@ -241,6 +242,28 @@ describe('setCanSignInAction (item BI)', () => {
     const result = await setCanSignInAction({}, formData({ userId: String(bob.id), canSignIn: '0' }));
     expect(result.error).toBe(CROSS_ORIGIN_ERROR);
     expect(listUsers().find((u) => u.id === bob.id)?.canSignIn).toBe(true);
+  });
+});
+
+describe('renamePersonAction', () => {
+  const seed = async () => {
+    current = createTestDb();
+    return createUser({ name: 'Sam', username: 'sam', password: 'correct horse battery', role: 'member' });
+  };
+
+  it('changes the name people see, not the username', async () => {
+    const sam = await seed();
+    expect((await renamePersonAction({}, formData({ userId: String(sam.id), name: '  Samuel ' }))).error).toBeUndefined();
+    expect(findUserById(sam.id)).toMatchObject({ name: 'Samuel', username: 'sam' });
+  });
+
+  it('refuses an empty name, somebody who does not exist, and another site', async () => {
+    const sam = await seed();
+    expect((await renamePersonAction({}, formData({ userId: String(sam.id), name: '  ' }))).error).toBe('Name is required');
+    expect((await renamePersonAction({}, formData({ userId: '999', name: 'Riley' }))).error).toMatch(/no longer exists/);
+    originHeaders = { origin: 'http://evil.example', host: 'nas.local:3000' };
+    expect((await renamePersonAction({}, formData({ userId: String(sam.id), name: 'Riley' }))).error).toBe(CROSS_ORIGIN_ERROR);
+    expect(findUserById(sam.id)?.name).toBe('Sam');
   });
 });
 

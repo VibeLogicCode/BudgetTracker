@@ -139,7 +139,7 @@ describe('confirmTotpEnrollmentAction — v1.12.1 SEC-10 verify-then-spend, carr
     const secret = begin.enrollment!.secret;
     const code = currentTotpToken(secret);
     const result = await withSession(token, () => confirmTotpEnrollmentAction({}, formData({ code })));
-    expect(result.message).toMatch(/two-factor authentication is on/i);
+    expect(result.message).toMatch(/two-step sign-in is on/i);
     expect(result.recoveryCodes?.length).toBeGreaterThan(0);
   });
 

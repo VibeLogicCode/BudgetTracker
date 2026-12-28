@@ -17,8 +17,10 @@ import {
   setMustChangePassword,
   setUserActive,
   setUserCanSignIn,
+  setUserName,
   setUserPassword,
   setUserVisibility,
+  userNameSchema,
 } from '@/lib/auth/users';
 import { passwordSchema } from '@/lib/auth/password';
 import { appendAudit } from '@/lib/audit';
@@ -50,8 +52,23 @@ export async function createUserAction(_prev: UsersFormState, formData: FormData
   }
   revalidatePath('/settings/users');
   return {
-    message: `Created ${parsed.data.username}. Share the temporary password privately — they must change it at first sign-in.`,
+    message: `${parsed.data.name} added. Give them the password in private. They choose their own when they first sign in.`,
   };
+}
+
+export async function renamePersonAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+
+  await requireAdmin();
+  const parsed = z
+    .object({ userId: z.coerce.number().int().positive(), name: userNameSchema })
+    .safeParse({ userId: formData.get('userId'), name: formData.get('name') ?? '' });
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'Invalid request.' };
+  if (!findUserById(parsed.data.userId)) return { error: 'That person no longer exists.' };
+  setUserName(parsed.data.userId, parsed.data.name);
+  // A person's name is on nearly every page.
+  revalidatePath('/', 'layout');
+  return { message: 'Saved.' };
 }
 
 export async function setActiveAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
@@ -77,7 +94,8 @@ export async function setActiveAction(_prev: UsersFormState, formData: FormData)
     detail: parsed.data.active === '1' ? 'reactivated' : 'deactivated',
   });
   revalidatePath('/settings/users');
-  return { message: 'User updated.' };
+  const name = findUserById(parsed.data.userId)?.name ?? 'They';
+  return { message: parsed.data.active === '1' ? `${name} can sign in again.` : `${name} is deactivated and signed out.` };
 }
 
 export async function resetPasswordAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
@@ -97,7 +115,7 @@ export async function resetPasswordAction(_prev: UsersFormState, formData: FormD
   if (target) clearAttemptsFor(target.username);
   appendAudit({ userId: admin.id, action: 'reset_password', entity: 'users', entityId: parsed.data.userId, detail: 'password reset' });
   revalidatePath('/settings/users');
-  return { message: 'Password reset. All their sessions were signed out, and they must choose a new password to sign in.' };
+  return { message: 'Password changed. They are signed out everywhere, and choose their own when they next sign in.' };
 }
 
 export async function resetMfaAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
@@ -113,15 +131,10 @@ export async function resetMfaAction(_prev: UsersFormState, formData: FormData):
   destroyAllSessionsForUser(parsed.data.userId);
   appendAudit({ userId: admin.id, action: 'reset_mfa', entity: 'users', entityId: parsed.data.userId, detail: 'two-factor cleared' });
   revalidatePath('/settings/users');
-  return { message: 'MFA cleared and their sessions were signed out. They can enroll a new authenticator at their next sign-in.' };
+  return { message: 'Two-step sign-in is off for them, and they are signed out everywhere.' };
 }
 
-/**
- * v1.13.0 ruling R5: "Add a person without a login". createPersonWithoutLogin() itself sets
- * role: 'member', canSignIn: false and a throwaway password hash nobody knows — this action's
- * only job is form parsing and the same isSameOrigin/requireAdmin/try-catch shape every other
- * action in this file follows.
- */
+/** Somebody who never signs in, e.g. a child: a member, with a password nobody knows. */
 export async function createPersonAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
@@ -137,14 +150,10 @@ export async function createPersonAction(_prev: UsersFormState, formData: FormDa
     return { error: error instanceof Error ? error.message : 'Could not add that person.' };
   }
   revalidatePath('/settings/users');
-  return { message: `${parsed.data.name} added. They cannot sign in and cannot be made an admin.` };
+  return { message: `${parsed.data.name} added. They do not sign in.` };
 }
 
-/**
- * v1.13.0 ruling R2, micro-ruling M1. setUserVisibility() itself is the one place the
- * admin-on-self refusal is enforced ("Make them a member first.") — this action only surfaces
- * that message on the form the same way every other action's try/catch does.
- */
+/** setUserVisibility() refuses to limit an admin to their own rows; its message is shown as it is. */
 export async function setVisibilityAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 
@@ -169,13 +178,7 @@ export async function setVisibilityAction(_prev: UsersFormState, formData: FormD
   return { message: 'Updated.' };
 }
 
-/**
- * v1.13.1 (item BI). setUserCanSignIn has existed since v1.13.0 (src/lib/auth/users.ts:265) with
- * no server action and no control anywhere, so an admin could create a no-login person at signup
- * (createPersonWithoutLogin) but could not convert an existing member into one, or back, without
- * editing the database by hand. Shaped exactly like setVisibilityAction above; the last-admin
- * refusal is the library's own throw, surfaced verbatim.
- */
+/** setUserCanSignIn() refuses to lock out the last admin; its message is shown as it is. */
 export async function setCanSignInAction(_prev: UsersFormState, formData: FormData): Promise<UsersFormState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
 

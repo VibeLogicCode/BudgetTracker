@@ -60,10 +60,6 @@ function stripComments(source: string): string {
  *     is what a test of a link reader is for (tests/lib/transaction-links.test.ts round-trips
  *     every shape through readFilter).
  *   - any occurrence inside a comment, per stripComments above.
- *   - COPY. `src/app/(app)/help/content.tsx` quotes app URLs at the reader as text ("Where:
- *     /transactions?review=1") rather than navigating anywhere, so it is allowlisted rather than
- *     carved out by directory -- an allowlist entry is visible in this file, a directory exclusion
- *     is not.
  *   - src/app/(app)/transactions/filter-params.ts, the READER half of the audit contract, is not
  *     allowlisted and does not need to be: its only mention of the URL is in prose, so
  *     stripComments already accounts for it. (It was on the list for one draft; the stale-entry
@@ -79,9 +75,6 @@ const ALLOWED_HAND_BUILT: Record<string, string> = {
   'src/app/(app)/dashboard/page.tsx':
     "the review-queue callout and its inline repeat, both the fixed '/transactions?review=1' -- a mode " +
     'switch to the review queue, not a link behind a figure, so there is no range or person to carry',
-  'src/app/(app)/help/content.tsx':
-    "help COPY: <Where path=\"/transactions?review=1\"> prints the URL for the reader to look at; this " +
-    'file navigates nowhere and computes no figure',
   'src/app/(app)/import/import-client.tsx':
     "two: the '/transactions?review=1' mode switch, and the fixed audit contract " +
     "'/transactions?import=<id>&source=rule&group=category' -- source and group are parameters " +

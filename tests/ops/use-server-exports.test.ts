@@ -81,7 +81,7 @@ function classifyExpression(expr: ts.Expression, locals: Map<string, Classificat
  * non-async `export default`, or a bare `export { x }` re-export of a non-async value — throws
  * at require() time in production the moment the file is actually loaded as a server-actions
  * module, which vitest never does (it imports the file as a plain module) and `next build`
- * never notices either (see src/app/(app)/settings/managers/actions.ts's history — this is the
+ * never notices either (see src/app/(app)/settings/categories/actions.ts's history — this is the
  * second time that gap has bitten this project).
  */
 function findViolations(label: string, source: string, scriptKind: ts.ScriptKind): string[] {
@@ -184,10 +184,10 @@ describe("'use server' modules export nothing but async functions", () => {
 
   it('finds at least the known server-actions modules (a scan that matches nothing proves nothing)', () => {
     expect(useServerFiles.length).toBeGreaterThanOrEqual(15);
-    expect(useServerFiles).toContain('src/app/(app)/settings/managers/actions.ts');
+    expect(useServerFiles).toContain('src/app/(app)/settings/categories/actions.ts');
     // The doc comment in revalidation-routes.ts talks about 'use server' but is not one —
     // proof the scan reads the directive position, not a text search for the phrase.
-    expect(useServerFiles).not.toContain('src/app/(app)/settings/managers/revalidation-routes.ts');
+    expect(useServerFiles).not.toContain('src/app/(app)/settings/categories/revalidation-routes.ts');
   });
 
   it('every export in every one of them is an async function', () => {

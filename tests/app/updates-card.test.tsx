@@ -62,13 +62,14 @@ const base: UpdatesViewProps = {
 describe('MUST-9.3: the off state', () => {
   it('renders the verbatim copy and exactly one button', () => {
     render(<UpdatesClient {...base} enabled={false} autoApply={false} lastCheckedAt={null} />);
-    expect(screen.getByText('Budget Tracker v1.3.1 · update checks are off.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Update checks are off' })).toBeTruthy();
+    expect(screen.getByText('This is version 1.3.1.')).toBeTruthy();
     expect(
-      screen.getByText(/That request carries the version you are running and nothing else/),
+      screen.getByText(/It sends the version you run and nothing else/),
     ).toBeTruthy();
-    expect(screen.getByText(/A major version never does/)).toBeTruthy();
+    expect(screen.getByText(/For a major version you are shown what changed and asked first/)).toBeTruthy();
     expect(screen.getAllByRole('button')).toHaveLength(1);
-    expect(screen.getByRole('button').textContent).toContain('Enable update checks');
+    expect(screen.getByRole('button').textContent).toContain('Turn on update checks');
   });
 });
 
@@ -77,7 +78,7 @@ describe('MUST-9.4: the on state', () => {
     render(<UpdatesClient {...base} />);
     expect(screen.getByText('Up to date (v1.3.1)')).toBeTruthy();
     expect(screen.getByText(/Last checked 2026-08-18 09:30/)).toBeTruthy();
-    for (const label of ['Check now', 'Install small updates automatically', 'Disable update checks']) {
+    for (const label of ['Check now', 'Install small updates automatically', 'Turn off update checks']) {
       expect(screen.getByText(new RegExp(label))).toBeTruthy();
     }
     expect(screen.queryByText('Update now')).toBeNull();
@@ -284,8 +285,8 @@ describe('backlog item 17 / Part 4: the preset-pack update notice', () => {
   it('shows both versions and a link to the merchant-rules page when one is pending', () => {
     const { container } = render(<UpdatesClient {...base} canadianPackUpdate={{ installedVersion: 1, bundledVersion: 2 }} />);
     expect(screen.getByText('Preset rules: an update is available')).toBeTruthy();
-    expect(container.textContent).toContain('installed is v1; this build ships v2');
-    const link = screen.getByRole('link', { name: /Review the change and apply it/ });
+    expect(container.textContent).toContain('You have version 1 of the Canadian store rules; version 2 is ready');
+    const link = screen.getByRole('link', { name: /See the change under Remembered rules/ });
     expect(link.getAttribute('href')).toBe('/settings/merchant-rules');
   });
 
@@ -535,11 +536,11 @@ describe('item M-3: the other four update actions also hand back what they just 
       resolvedAt: '2026-08-18T09:35:00.000Z',
     });
     render(<UpdatesClient {...base} enabled={false} autoApply={false} lastCheckedAt={null} />);
-    expect(screen.getByRole('button', { name: 'Enable update checks' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Turn on update checks' })).toBeTruthy();
 
-    submit('Enable update checks');
+    submit('Turn on update checks');
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Enable update checks' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn on update checks' })).toBeNull());
     expect(screen.getByRole('button', { name: 'Check now' })).toBeTruthy();
   });
 
@@ -564,7 +565,7 @@ describe('item M-3: the other four update actions also hand back what they just 
     });
     render(<UpdatesClient {...base} enabled={false} autoApply={false} lastCheckedAt={null} />);
 
-    submit('Enable update checks');
+    submit('Turn on update checks');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Check now' })).toBeTruthy());
 
     submit('Check now');
@@ -711,7 +712,7 @@ describe('UP-1: Check now says what it is doing, and the old stamp stops claimin
     expect(status.textContent).toContain('Last checked');
   });
 
-  it('only the CHECK pends this line -- a Save leaves the stamp alone', async () => {
+  it('only the CHECK pends this line -- saving a setting leaves the stamp alone', async () => {
     let release!: () => void;
     vi.mocked(setAutoApplyAction).mockImplementationOnce(
       () =>
@@ -720,13 +721,29 @@ describe('UP-1: Check now says what it is doing, and the old stamp stops claimin
         }),
     );
     render(<UpdatesClient {...base} />);
-    submit('Save');
+    submit('Install small updates automatically');
 
     await waitFor(() => expect(screen.getByText(/Last checked 2026-08-18 09:30/)).toBeTruthy());
     expect(document.body.textContent).not.toContain('Asking GitHub');
 
     release();
     await waitFor(() => expect(screen.getByText('Saved.')).toBeTruthy());
+  });
+
+  it('Install small updates saves when it is ticked, and keeps what was chosen', async () => {
+    vi.mocked(setAutoApplyAction).mockImplementationOnce(async (_prev, formData) => ({
+      message: 'Saved.',
+      autoApply: formData.get('autoApply') !== null,
+      resolvedAt: '2026-08-18T10:00:00.000Z',
+    }));
+    render(<UpdatesClient {...base} />);
+    const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Install small updates automatically' });
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    await waitFor(() => expect(screen.getByText('Saved.')).toBeTruthy());
+    expect(vi.mocked(setAutoApplyAction).mock.calls[0][1].get('autoApply')).toBeNull();
+    expect(box.isConnected).toBe(true);
+    expect(box.checked).toBe(false);
   });
 });
 
@@ -937,7 +954,7 @@ describe('v1.59.1: the update token helper', () => {
     render(<UpdatesClient {...base} enabled={false} autoApply={false} lastCheckedAt={null} legacyToken />);
     openHelper();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    submit('Enable update checks');
+    submit('Turn on update checks');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Check now' })).toBeTruthy());
     openHelper();
     expect(getRandomValues).toHaveBeenCalledTimes(1);

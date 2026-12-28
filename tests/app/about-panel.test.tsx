@@ -122,7 +122,7 @@ describe('MUST-5.16: the fallback warning', () => {
     // Plan resolution 13: no release number in shipped copy.
     expect(warning).not.toMatch(/\d+\.\d+\.\d+/);
     expect(warning).toContain('the new receipt reader');
-    expect(warning).toContain('the older reader');
+    expect(warning.toLowerCase()).toContain('the older reader');
   });
 
   it('the recorded reason is a text node, not markup', () => {

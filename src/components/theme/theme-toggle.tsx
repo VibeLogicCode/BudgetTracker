@@ -1,25 +1,20 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { MonitorIcon, MoonIcon, SunIcon } from '@/components/icons';
 import { applyTheme, readStoredTheme, storeTheme, type ThemePreference } from './theme';
 
-const OPTIONS: { value: ThemePreference; label: string; Icon: (props: { className?: string }) => React.ReactElement }[] = [
-  { value: 'light', label: 'Light', Icon: SunIcon },
-  { value: 'dark', label: 'Dark', Icon: MoonIcon },
-  { value: 'system', label: 'System', Icon: MonitorIcon },
+const OPTIONS: { value: ThemePreference; label: string }[] = [
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'system', label: 'Device' },
 ];
 
 /**
- * Three-way theme control: light, dark, or follow the device.
- *
- * State starts at 'system' on both server and client so the first client render
- * matches the markup React was given; the stored choice is read in an effect
- * immediately after. The <html> class itself was already set before paint by
- * ThemeScript, so this component never causes the visible theme to change on
- * hydration — it only catches the segmented control up.
+ * Light, dark, or whatever the device uses. The page already has the right colours before this
+ * draws (ThemeScript); it starts at 'system' so the first render matches the server's, then reads
+ * the stored choice.
  */
-export function ThemeToggle({ className = '' }: { className?: string }) {
+export function ThemeToggle() {
   const [preference, setPreference] = useState<ThemePreference>('system');
 
   useEffect(() => {
@@ -42,32 +37,22 @@ export function ThemeToggle({ className = '' }: { className?: string }) {
   }
 
   return (
-    <div
-      role="group"
-      aria-label="Colour theme"
-      className={`inline-flex items-center gap-0.5 rounded-full border border-line bg-surface-2 p-0.5 ${className}`}
-    >
-      {OPTIONS.map(({ value, label, Icon }) => {
-        const active = preference === value;
-        return (
-          <button
-            key={value}
-            type="button"
-            onClick={() => choose(value)}
-            aria-pressed={active}
-            aria-label={`${label} theme`}
-            title={`${label} theme`}
-            // 2026-09-15: min-h-11/min-w-11 below `sm`, the same 44px floor PillNav, MonthNav and
-            // .field-control already keep. At p-1.5 these were ~28px -- three small targets in a
-            // row, on the control a phone user reaches for most often after the menu.
-            className={`btn btn--ghost min-h-11 min-w-11 rounded-full p-1.5 sm:min-h-0 sm:min-w-0 ${
-              active ? 'bg-surface text-accent-text shadow-flat' : 'text-subtle hover:text-ink'
-            }`}
-          >
-            <Icon className="h-4 w-4" />
-          </button>
-        );
-      })}
+    <div role="group" aria-label="Light or dark" className="flex flex-wrap gap-x-6">
+      {OPTIONS.map(({ value, label }) => (
+        <button
+          key={value}
+          type="button"
+          onClick={() => choose(value)}
+          aria-pressed={preference === value}
+          className={`inline-flex min-h-11 min-w-11 items-center border-b-2 py-1.5 text-md sm:min-h-0 sm:min-w-0 ${
+            preference === value
+              ? 'border-accent-text font-semibold text-ink'
+              : 'border-transparent font-medium text-muted hover:text-ink'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
     </div>
   );
 }

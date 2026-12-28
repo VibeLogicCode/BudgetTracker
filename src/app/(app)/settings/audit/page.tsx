@@ -1,12 +1,9 @@
-import Link from 'next/link';
 import { requireAdmin } from '@/lib/auth/session';
 import { listAudit } from '@/lib/audit';
-import { SettingsIcon } from '@/components/icons';
-import { Card, CardHeader } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { PageHeader } from '@/components/ui/PageHeader';
 import { TableWrap } from '@/components/ui/Table';
-import { buttonClass } from '@/components/ui/Button';
+import { PLACES } from '@/lib/places';
+import { SettingsFrame } from '../parts';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,37 +15,24 @@ const ACTION_LABEL: Record<string, string> = {
   forget_ai_suggestions: 'Forgot AI suggestions',
 };
 
-/**
- * v1.13.0 ruling R3. Read-only, admin-only, and deliberately small: three kinds of destructive
- * action, who did each one and when. It is not a security log and it holds no request data -- see
- * the docblock on src/lib/audit.ts for why that boundary is where it is.
- */
+/** Read-only. Not a security log: it holds no request data (src/lib/audit.ts says why). */
 export default async function AuditPage() {
   await requireAdmin();
   const rows = listAudit();
   return (
-    <div className="flex flex-col gap-4 sm:gap-5">
-      <PageHeader
-        eyebrow="Settings"
-        title="Audit log"
-        description="Every deletion, every undone import and every local AI change, with who did it."
-      />
-      <Card>
-        <CardHeader title="Recent activity" description="Newest first. Nothing here can be edited or removed." />
+    <SettingsFrame
+      title="Audit log"
+      description="What was deleted, undone or switched, and who did it. Newest first."
+      back={PLACES.advanced}
+      wide
+    >
         {rows.length === 0 ? (
           <EmptyState
-            icon={SettingsIcon}
-            title="Nothing to show"
-            action={
-              <Link href="/settings" className={buttonClass('secondary', 'sm')}>
-                Back to Settings
-              </Link>
-            }
-          >
-            Nobody has deleted anything yet.
-          </EmptyState>
+            title="Nobody has deleted anything yet."
+            noAction="A record of what people did; there is nothing to start from here, and the way back is above."
+          />
         ) : (
-          <TableWrap bare className="border-t border-line" responsive>
+          <TableWrap bare responsive>
             <thead>
               <tr>
                 <th scope="col">When</th>
@@ -73,7 +57,6 @@ export default async function AuditPage() {
             </tbody>
           </TableWrap>
         )}
-      </Card>
-    </div>
+    </SettingsFrame>
   );
 }

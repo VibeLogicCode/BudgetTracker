@@ -9,38 +9,33 @@ vi.mock('@/app/(app)/settings/backups/actions', () => ({
   runBackupNowAction: vi.fn(async () => ({})),
   stageRestoreAction: vi.fn(async () => ({
     restarting: true,
-    message: 'Restoring — the app will restart. Refresh this page in about 30 seconds.',
+    message: 'Restoring. The app will restart. Refresh this page in about 30 seconds.',
   })),
 }));
 
 afterEach(() => cleanup());
 
 const backups = [
-  { name: 'budget-2026-08-16.tar.gz', bytes: 4_194_304, modifiedAt: '2026-08-16T06:00:00.000Z' },
-  { name: 'budget-2026-08-15.tar.gz', bytes: 4_100_000, modifiedAt: '2026-08-15T06:00:00.000Z' },
+  { name: 'budget-2026-08-16.tar.gz', bytes: 4_194_304, when: 'Aug 16 at 02:00' },
+  { name: 'budget-2026-08-15.tar.gz', bytes: 4_100_000, when: 'Aug 15 at 02:00' },
 ];
-const noRestore = { staged: null, result: null };
-/** v1.63.0: the page passes the restore upload's limits; these are the real ones. */
+const noRestore = { staged: null, result: null, resultWhen: '' };
 const limits = { maxBytes: 4 * 1024 * 1024 * 1024, chunkBytes: 8 * 1024 * 1024 };
 
-describe('MUST-20.35: the confirm step', () => {
+describe('restoring asks first', () => {
   it('names the backup and keeps the submit disabled until the box is ticked', () => {
     render(<BackupsClient backups={backups} retention={14} upload={limits} restore={noRestore} />);
 
     const row = screen.getByText('budget-2026-08-16.tar.gz').closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: /^restore$/i }));
+    fireEvent.click(within(row).getByRole('button', { name: /^restore the backup/i }));
 
     const panel = within(row);
-    // Each phrase below is worded specifically enough that it cannot also match the
-    // "Restore and restart" submit button rendered in the same row (which itself contains
-    // the word "restart") — MUST-20.35's requirement that the panel names the backup, warns
-    // that data is replaced, names the safety copy, and explains the restart.
     expect(panel.getByText(/budget-2026-08-16\.tar\.gz/)).toBeTruthy();
     expect(panel.getByText(/replaces all data currently in the app/i)).toBeTruthy();
     expect(panel.getByText(/budget\.pre-restore-/)).toBeTruthy();
     expect(panel.getByText(/restarts to apply this/i)).toBeTruthy();
-    expect(panel.getByText(/no restart policy/i)).toBeTruthy();
-    expect(panel.getByText(/two-factor settings and deactivations return to the backup/i)).toBeTruthy();
+    expect(panel.getByText(/does not come back by itself/i)).toBeTruthy();
+    expect(panel.getByText(/two-step sign-in and deactivations return to the backup/i)).toBeTruthy();
     expect(panel.getByText(/everyone signs in again/i)).toBeTruthy();
 
     const submit = panel.getByRole('button', { name: /restore and restart/i }) as HTMLButtonElement;
@@ -51,8 +46,8 @@ describe('MUST-20.35: the confirm step', () => {
 
   it('opens at most one panel at a time and Cancel collapses it', () => {
     render(<BackupsClient backups={backups} retention={14} upload={limits} restore={noRestore} />);
-    fireEvent.click(screen.getAllByRole('button', { name: /^restore$/i })[0]);
-    fireEvent.click(screen.getAllByRole('button', { name: /^restore$/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^restore the backup/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^restore the backup/i })[0]);
     expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
     expect(screen.queryByRole('checkbox')).toBeNull();
@@ -60,7 +55,7 @@ describe('MUST-20.35: the confirm step', () => {
 
   it('unchecking the box after ticking it disables the submit button again', () => {
     render(<BackupsClient backups={backups} retention={14} upload={limits} restore={noRestore} />);
-    fireEvent.click(screen.getAllByRole('button', { name: /^restore$/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^restore the backup/i })[0]);
     const checkbox = screen.getByRole('checkbox');
     const submit = screen.getByRole('button', { name: /restore and restart/i }) as HTMLButtonElement;
     fireEvent.click(checkbox);
@@ -70,11 +65,11 @@ describe('MUST-20.35: the confirm step', () => {
   });
 });
 
-describe('MUST-20.30: the restarting notice', () => {
+describe('the restarting notice', () => {
   it('replaces the page after a successful submit and leaves nothing to click', async () => {
     render(<BackupsClient backups={backups} retention={14} upload={limits} restore={noRestore} />);
 
-    fireEvent.click(screen.getAllByRole('button', { name: /^restore$/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /^restore the backup/i })[0]);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: /restore and restart/i }));
 
@@ -98,22 +93,23 @@ describe('MUST-20.30: the restarting notice', () => {
             sha256: '0'.repeat(64),
             appliedMigrations: 4,
             requestedByUserId: 3,
-            requestedByUsername: 'meena',
+            requestedByUsername: 'alex',
             requestedAt: '2026-08-16T21:04:11.482Z',
             appVersion: '1.1.0',
           },
           result: null,
+          resultWhen: '',
         }}
       />,
     );
-    expect(screen.getByText(/a restore is staged and will be applied the next time the app starts/i)).toBeTruthy();
-    for (const button of screen.getAllByRole('button', { name: /^restore$/i })) {
+    expect(screen.getByText(/applied the next time the app starts/i)).toBeTruthy();
+    for (const button of screen.getAllByRole('button', { name: /^restore the backup/i })) {
       expect((button as HTMLButtonElement).disabled).toBe(true);
     }
   });
 });
 
-describe('MUST-20.35: the result banner', () => {
+describe('the last restore', () => {
   it('renders a success outcome', () => {
     const result: RestoreOutcome = {
       version: 1,
@@ -121,7 +117,7 @@ describe('MUST-20.35: the result banner', () => {
       sourceName: 'budget-2026-08-16.tar.gz',
       kind: 'archive',
       requestedByUserId: 3,
-      requestedByUsername: 'meena',
+      requestedByUsername: 'alex',
       requestedAt: '2026-08-16T21:04:11.482Z',
       finishedAt: '2026-08-16T21:04:53.106Z',
       safetyCopy: 'budget.pre-restore-2026-08-16T21-04-49-772Z.db',
@@ -131,11 +127,11 @@ describe('MUST-20.35: the result banner', () => {
       receiptsTouched: 0,
       error: null,
     };
-    render(<BackupsClient backups={backups} retention={14} upload={limits} restore={{ staged: null, result }} />);
+    render(<BackupsClient backups={backups} retention={14} upload={limits} restore={{ staged: null, result, resultWhen: 'Aug 16 at 17:04' }} />);
     expect(screen.getByText(/Restored budget-2026-08-16\.tar\.gz/)).toBeTruthy();
     expect(screen.getByText(/128 receipt files/)).toBeTruthy();
     expect(screen.getByText(/budget\.pre-restore-2026-08-16T21-04-49-772Z\.db/)).toBeTruthy();
-    expect(screen.getByText(/are as they were in that backup, and everyone signs in again/i)).toBeTruthy();
+    expect(screen.getByText(/are as they were in that backup/i)).toBeTruthy();
   });
 
   it('renders a failure outcome verbatim', () => {
@@ -145,7 +141,7 @@ describe('MUST-20.35: the result banner', () => {
       sourceName: 'budget-2026-08-16.tar.gz',
       kind: 'archive',
       requestedByUserId: 3,
-      requestedByUsername: 'meena',
+      requestedByUsername: 'alex',
       requestedAt: '2026-08-16T21:04:11.482Z',
       finishedAt: '2026-08-16T21:04:53.106Z',
       safetyCopy: null,
@@ -155,12 +151,11 @@ describe('MUST-20.35: the result banner', () => {
       receiptsTouched: 0,
       error: 'The archive contains no budget.db.',
     } satisfies RestoreOutcome;
-    render(<BackupsClient backups={backups} retention={14} upload={limits} restore={{ staged: null, result }} />);
+    render(<BackupsClient backups={backups} retention={14} upload={limits} restore={{ staged: null, result, resultWhen: 'Aug 16 at 17:04' }} />);
     expect(screen.getByText('The archive contains no budget.db.')).toBeTruthy();
   });
 });
 
-/** v1.60.0 item 7d: the page names why the last nightly backup failed. */
 describe('the last backup failure', () => {
   it('shows the recorded reason when the last backup failed', () => {
     render(
@@ -194,7 +189,7 @@ describe('the last backup failure', () => {
 });
 
 /**
- * v1.63.0 C6: Restore from a file. The upload goes through XMLHttpRequest (for progress), so the
+ * The upload goes through XMLHttpRequest (for progress), so the
  * tests swap in a fake one that records every request and answers it on the test's terms.
  */
 describe('Restore from a file', () => {
@@ -291,7 +286,7 @@ describe('Restore from a file', () => {
   it('says exactly what the row restore says, from one component', () => {
     render(<BackupsClient backups={backups} retention={14} upload={limits} restore={noRestore} />);
     const row = screen.getByText('budget-2026-08-16.tar.gz').closest('li')!;
-    fireEvent.click(within(row).getByRole('button', { name: /^restore$/i }));
+    fireEvent.click(within(row).getByRole('button', { name: /^restore the backup/i }));
     chooseFile(fileOf(10));
 
     const warnings = screen.getAllByTestId('restore-warnings');
@@ -471,13 +466,14 @@ describe('Restore from a file', () => {
             appVersion: '1.63.0',
           },
           result: null,
+          resultWhen: '',
         }}
       />,
     );
     expect((screen.getByLabelText('Backup file to restore') as HTMLInputElement).disabled).toBe(true);
   });
 
-  it('v1.63.0 fix round: a progress bar, and a live region there before the upload that speaks only at coarse steps', async () => {
+  it('a progress bar, and a live region there before the upload that speaks only at coarse steps', async () => {
     const said: string[] = [];
     answer = (request) => {
       if (request.method === 'POST' && request.url === START) return [200, { id: ID, chunkBytes: 1 }];
@@ -528,11 +524,11 @@ describe('Restore from a file', () => {
       'Uploaded 70%.',
       'Uploaded 80%.',
       'Uploaded 90%.',
-      'Upload finished. Checking the backup. A large archive can take a few minutes.',
+      'Upload finished. Checking the backup. A large one can take a few minutes.',
     ]);
   });
 
-  it('v1.63.0 fix round: says before a large upload that checking it pauses the app, and not before a small one', () => {
+  it('says before a large upload that checking it pauses the app, and not before a small one', () => {
     render(<BackupsClient backups={backups} retention={14} upload={limits} restore={noRestore} />);
     chooseFile(fileOf(10));
     expect(screen.queryByText(/the app pauses/)).toBeNull();

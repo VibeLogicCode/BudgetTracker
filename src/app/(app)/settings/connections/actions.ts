@@ -47,6 +47,7 @@ export async function forgetConnectionAction(): Promise<ConnectionsState> {
     detail: `${affectedNames.length} ${affectedNames.length === 1 ? 'account' : 'accounts'} reverted to CSV import`,
   });
   revalidatePath('/settings/connections');
+  revalidatePath('/settings/advanced');
   revalidatePath('/import');
 
   return {
@@ -78,11 +79,13 @@ export async function setSimplefinAutoSyncAction(value: string): Promise<Connect
     deleteSetting(SETTING_AUTO_SYNC);
     deleteSetting(SETTING_AUTO_SYNC_USER_ID);
     revalidatePath('/settings/connections');
+    revalidatePath('/settings/advanced');
     return { message: 'Automatic sync is off.' };
   }
 
   setSetting(SETTING_AUTO_SYNC, parsed.data);
   setSetting(SETTING_AUTO_SYNC_USER_ID, String(admin.id));
   revalidatePath('/settings/connections');
+  revalidatePath('/settings/advanced');
   return { message: `Automatic sync is on: ${AUTO_SYNC_INTERVALS[parsed.data].label.toLowerCase()}.` };
 }

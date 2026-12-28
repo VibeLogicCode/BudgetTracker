@@ -27,7 +27,7 @@ import { requireAdmin } from '@/lib/auth/session';
 import { revalidatePath } from 'next/cache';
 import { getProfileByName, setProfileActive } from '@/lib/import/presets';
 import { linkAccount } from '@/lib/simplefin/connection';
-import { PROFILE_RENDERING_ROUTES } from '@/app/(app)/settings/managers/revalidation-routes';
+import { PROFILE_RENDERING_ROUTES } from '@/app/(app)/settings/formats/revalidation-routes';
 
 let current: TestDb | null = null;
 
@@ -130,7 +130,7 @@ describe('setAccountActiveAction (archive only — there is no delete)', () => {
     const id = listAccounts({}, currentUser)[0].id;
 
     const off = await setAccountActiveAction({}, formData({ accountId: String(id), active: '0' }));
-    expect(off.message).toMatch(/deactivated/i);
+    expect(off.message).toMatch(/is hidden/i);
     expect(listAccounts({}, currentUser)).toHaveLength(0);
     expect(listAccounts({ includeInactive: true }, currentUser)).toHaveLength(1);
     expect(getAccount(id)).toMatchObject({ id, isActive: false });
@@ -243,7 +243,7 @@ describe('updateAccountAction (spec 2026-08-22 v1.7.0 Task 1b: one form replaces
       {},
       formData({ accountId: String(id), name: 'Joint Chequing', owner: 'not-a-number', profile: '' }),
     );
-    expect(result.error).toBe('Pick an owner, or Joint.');
+    expect(result.error).toBe('Pick a person, or Shared.');
   });
 
   it('refuses an owner who does not exist', async () => {
@@ -261,7 +261,7 @@ describe('updateAccountAction (spec 2026-08-22 v1.7.0 Task 1b: one form replaces
       {},
       formData({ accountId: String(id), name: 'Joint Chequing', owner: '', profile: 'not-a-number' }),
     );
-    expect(result.error).toBe('Pick a mapping, or None.');
+    expect(result.error).toBe('Pick a bank file format.');
   });
 
   it('refuses a mapping that is not offered -- unknown or deactivated', async () => {
@@ -417,7 +417,7 @@ describe('updateAccountAction — manual balance entry (spec 2026-08-22 v1.7.0 T
     );
 
     expect(result.error).toBeUndefined();
-    expect(result.message).toMatch(/kept the figure from the bank statement/i);
+    expect(result.message).toMatch(/the one you typed was not used/i);
     // The bank figure survives untouched -- the whole point of the message being honest.
     expect(snapshotRows()).toEqual([{ account_id: id, date: '2026-08-20', balance_cents: 500000, source: 'csv' }]);
   });

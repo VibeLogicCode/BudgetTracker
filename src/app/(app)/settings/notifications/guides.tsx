@@ -1,10 +1,9 @@
-import { GuidePanel as Panel } from '@/components/ui/GuidePanel';
+import { DisclosureSummary } from '@/components/ui/Disclosure';
 import type { SmtpPreset } from '@/lib/notify/config';
 
 /**
- * MUST-11.5 / MUST-11.6 — the built-in setup guides. This copy is SHIPPED VERBATIM from
- * spec §11.7. It is content, not placeholder text, and it lives in one module so it is
- * reviewable as prose and testable by string match (§17.5, R10).
+ * MUST-11.5 / MUST-11.6 — the built-in setup guides (spec §11.7), in one module so they can be
+ * read as prose and tested by string match.
  *
  * MUST-9.1a / decision 26 — every external address here is PLAIN TEXT, never a clickable
  * anchor. Nothing in the app resolves, fetches, embeds, previews or link-checks any of them. That
@@ -42,19 +41,13 @@ function Heading({ children }: { children: React.ReactNode }) {
   return <p className="text-sm font-semibold text-ink">{children}</p>;
 }
 
-/**
- * MUST-11.5: a <details> with the shared summary, so every form carries the same shape.
- *
- * The shell moved to `@/components/ui/GuidePanel` when the per-page guides wanted the same
- * panel (ruling A6). What stays here is the one thing that is specific to this page: the
- * question. Every notification form asks it with the same words, which is what MUST-11.5
- * asserts, so the string is bound once here rather than repeated at each call site.
- */
-export function GuidePanel({ open, children }: { open: boolean; children: React.ReactNode }) {
+/** MUST-11.5: every channel asks the same question, and folds its answer away once it is set up. */
+export function SetupGuide({ open, children }: { open: boolean; children: React.ReactNode }) {
   return (
-    <Panel summary="How do I set this up?" open={open}>
-      {children}
-    </Panel>
+    <details open={open} className="group/disclosure">
+      <DisclosureSummary className="min-h-11 sm:min-h-0">How do I set this up?</DisclosureSummary>
+      <div className="flex flex-col gap-3 pt-3">{children}</div>
+    </details>
   );
 }
 

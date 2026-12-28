@@ -3,23 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NAV } from '@/components/app-shell/nav';
+import { PLACE_NOTES } from '@/app/(app)/help/content';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
-const exists = (rel: string) => fs.existsSync(path.join(root, rel));
 
 /**
  * Two guards over whole sets rather than chosen fixtures: every EmptyState call site, and every
  * navigation entry. No expected counts, so an added one is in scope the day it lands.
  */
-
-/** The help page does not document itself. */
-const HELP_EXEMPT_HREFS: readonly string[] = ['/help'];
-
-/** A place whose page is not built yet has nothing to document; tests/lib/places.test.ts lists those. */
-const guardedNav = NAV.filter(
-  (item) => !HELP_EXEMPT_HREFS.includes(item.href) && exists(`src/app/(app)${item.href}/page.tsx`),
-);
 
 /** Every `.tsx` under src/, so a new call site in a new file is in scope the day it lands. */
 function tsxFiles(relDir: string): string[] {
@@ -158,41 +150,14 @@ describe('Guard 1 (spec 2026-08-23, Component 6): every EmptyState offers an act
   });
 });
 
-/**
- * Whole-path-segment match for `href` inside `content`: neither edge of the match may sit
- * adjacent to a word character, `-`, or `/`, so `/settings/goals` does not satisfy `/goals`
- * (leading boundary) any more than `/settings` used to satisfy `/settings` by matching inside
- * `/settings/accounts` (trailing boundary, ruling P20's original fix). Shared by the guard and
- * its own self-check so the two cannot drift into testing different regexes.
- */
-const documented = (href: string, content: string) =>
-  new RegExp(`(?<![\\w-])${href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w\\-/])`).test(content);
-
-describe('Guard 2 (ruling A7): every nav section is documented in the help page', () => {
-  it('guards the navigation, less the stated exemption', () => {
-    expect(guardedNav.length).toBeGreaterThan(3);
-    expect(guardedNav.map((item) => item.href)).not.toContain('/help');
+describe('Guard 2: Help says what every place in the navigation is for', () => {
+  it('has one line for each, in the same order, and none for a place that is gone', () => {
+    const places = NAV.map((item) => item.id).filter((id) => id !== 'help');
+    expect(places.length).toBeGreaterThan(3);
+    expect(PLACE_NOTES.map((line) => line.id)).toEqual(places);
   });
 
-  it('each non-exempt NAV href appears as a WHOLE PATH SEGMENT in the help feature index', () => {
-    const content = read('src/app/(app)/help/content.tsx');
-    // Item B (ruling P20). This was content.includes(item.href), so /settings was satisfied six
-    // times over by /settings/accounts and friends -- and a future /report or /budget route
-    // would have been silently satisfied by the already-documented /reports or /budgets, which
-    // is the one failure this guard exists to prevent.
-    const undocumented = guardedNav.filter((item) => !documented(item.href, content));
-    expect(undocumented.map((item) => `${item.href} (${item.label})`)).toEqual([]);
-  });
-
-  it('does not accept a strict prefix as documentation (the failure this guard is for)', () => {
-    expect(documented('/report', '<Where path="/reports">Reports —</Where>')).toBe(false);
-    expect(documented('/reports', '<Where path="/reports">Reports —</Where>')).toBe(true);
-  });
-
-  it('does not accept a strict suffix as documentation either (the leading-boundary case)', () => {
-    // /settings/goals contains /goals as a trailing segment; without the leading boundary
-    // (?<![\w-]) that would satisfy a NAV entry for /goals that is documented nowhere.
-    expect(documented('/goals', '/settings/goals')).toBe(false);
-    expect(documented('/goals', '<Where path="/goals">Goals —</Where>')).toBe(true);
+  it('says something real about each', () => {
+    for (const { id, note } of PLACE_NOTES) expect({ id, long: note.length >= 30 }).toEqual({ id, long: true });
   });
 });

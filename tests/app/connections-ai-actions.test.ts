@@ -27,7 +27,7 @@ import {
   saveLocalAiAction,
   testLocalAiAction,
   turnOffLocalAiAction,
-} from '@/app/(app)/settings/connections/ai-actions';
+} from '@/app/(app)/settings/local-ai/actions';
 
 let fx: AiFixture | null = null;
 let server: FakeModelServer | null = null;

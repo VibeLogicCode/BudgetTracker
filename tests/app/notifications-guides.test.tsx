@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
-import { EmailGuide, GuidePanel, TelegramGuide } from '@/app/(app)/settings/notifications/guides';
+import { EmailGuide, SetupGuide, TelegramGuide } from '@/app/(app)/settings/notifications/guides';
 import type { SmtpPreset } from '@/lib/notify/config';
 
 afterEach(cleanup);
@@ -83,9 +83,9 @@ describe('MUST-11.6: the four email guides', () => {
 describe('MUST-11.5 / MUST-11.7: the panel', () => {
   it('is a <details> whose summary is the shared question', () => {
     const { container } = render(
-      <GuidePanel open>
+      <SetupGuide open>
         <p>body</p>
-      </GuidePanel>,
+      </SetupGuide>,
     );
     const details = container.querySelector('details');
     expect(details).not.toBeNull();
@@ -95,9 +95,9 @@ describe('MUST-11.5 / MUST-11.7: the panel', () => {
 
   it('renders collapsed when open is false', () => {
     const { container } = render(
-      <GuidePanel open={false}>
+      <SetupGuide open={false}>
         <p>body</p>
-      </GuidePanel>,
+      </SetupGuide>,
     );
     expect(container.querySelector('details')?.open).toBe(false);
   });

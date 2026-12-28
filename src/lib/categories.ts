@@ -142,7 +142,7 @@ export function setCategoryTaxRelevant(id: number, taxRelevant: boolean): void {
  *
  * Deleted, not kept as pre-emption, because there is no flip path to guard: nothing outside its
  * own tests ever called it. The categories manager RENDERS the income/spend badge
- * (settings/managers/managers-client.tsx) and offers no control that changes `is_income` on an
+ * (settings/categories) and offers no control that changes `is_income` on an
  * existing category, and no action, route, importer or backup path writes that column either --
  * only createCategory sets it, at insert time. Its docblock nonetheless read as though a live
  * flip path existed, which is worse than silence: a reviewer checking whether the invariant is

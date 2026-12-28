@@ -41,7 +41,7 @@ describe('ConnectionsClient — forget connection warns about affected accounts 
       />,
     );
 
-    fireEvent.click(getByText('Forget connection'));
+    fireEvent.click(getByText('Forget connection…'));
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     const message = confirmSpy.mock.calls[0][0] as string;
@@ -59,7 +59,7 @@ describe('ConnectionsClient — forget connection warns about affected accounts 
     const { getByText, findByText } = render(
       <ConnectionsClient connection={CONNECTION} links={[]} accounts={[]} remainingRequests={20} dailyLimit={20} />,
     );
-    fireEvent.click(getByText('Forget connection'));
+    fireEvent.click(getByText('Forget connection…'));
 
     expect(await findByText('Cross-origin request rejected')).toBeTruthy();
     confirmSpy.mockRestore();
@@ -72,7 +72,7 @@ describe('ConnectionsClient — forget connection warns about affected accounts 
       <ConnectionsClient connection={CONNECTION} links={[]} accounts={[]} remainingRequests={20} dailyLimit={20} />,
     );
 
-    fireEvent.click(getByText('Forget connection'));
+    fireEvent.click(getByText('Forget connection…'));
 
     const message = confirmSpy.mock.calls[0][0] as string;
     expect(message).not.toMatch(/CSV import/i);
@@ -134,7 +134,7 @@ describe('ConnectionsClient — a bridge error with zero accounts is a FAILED sy
     );
     fireEvent.click(getByText('Sync now'));
 
-    expect(await findByText(/review queue/i)).toBeTruthy();
+    expect(await findByText(/waiting in Review/)).toBeTruthy();
   });
 
   it('NEW-5 fix-round: says so when loan payment matching failed', async () => {
@@ -455,7 +455,7 @@ describe('ConnectionsClient — held possible duplicates in the sync notice', ()
       <ConnectionsClient connection={CONNECTION} links={[]} accounts={[]} remainingRequests={20} dailyLimit={20} />,
     );
     fireEvent.click(getByText('Sync now'));
-    expect(await findByText(/2 possible duplicates wait in Needs review\./)).toBeTruthy();
+    expect(await findByText(/2 possible duplicates wait in Review\./)).toBeTruthy();
   });
 
   it('says waits for one', async () => {
@@ -464,7 +464,7 @@ describe('ConnectionsClient — held possible duplicates in the sync notice', ()
       <ConnectionsClient connection={CONNECTION} links={[]} accounts={[]} remainingRequests={20} dailyLimit={20} />,
     );
     fireEvent.click(getByText('Sync now'));
-    expect(await findByText(/1 possible duplicate waits in Needs review\./)).toBeTruthy();
+    expect(await findByText(/1 possible duplicate waits in Review\./)).toBeTruthy();
   });
 
   it('says nothing about duplicates when none were held', async () => {

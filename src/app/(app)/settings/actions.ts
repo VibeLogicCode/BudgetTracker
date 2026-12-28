@@ -30,7 +30,8 @@ import {
   totpQrDataUri,
   verifyTotpCounter,
 } from '@/lib/auth/totp';
-import { findUserByUsername, setUserPassword } from '@/lib/auth/users';
+import { findUserByUsername, setUserName, setUserPassword, userNameSchema } from '@/lib/auth/users';
+import { SELF_ONLY_ERROR, isSelfScoped } from '@/lib/auth/viewer';
 import { parseChangelog } from '@/lib/changelog';
 import type { ChangelogRelease } from '@/lib/changelog';
 import { raiseAccountSecurityEvent } from '@/lib/notify/raise';
@@ -54,6 +55,12 @@ export interface ProfileFormState {
 }
 
 const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
+
+/** The two pages that show how a person signs in. */
+function revalidateSignIn(): void {
+  revalidatePath('/settings');
+  revalidatePath('/settings/sign-in');
+}
 
 // Ruling (d): the candidate secret is held out-of-band, server-side, and
 // enableTotpForUser is only ever called with the secret this server generated —
@@ -110,6 +117,18 @@ function currentCodeCounter(userId: number, code: string): number | null {
   return existingSecret ? verifyTotpCounter(existingSecret, code) : null;
 }
 
+/** A person's own name. It is on every page, in the account menu, so every page is drawn again. */
+export async function changeNameAction(_prev: ProfileFormState, formData: FormData): Promise<ProfileFormState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
+  const parsed = userNameSchema.safeParse(formData.get('name') ?? '');
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  setUserName(user.id, parsed.data);
+  revalidatePath('/', 'layout');
+  return { message: 'Saved.' };
+}
+
 export async function changePasswordAction(_prev: ProfileFormState, formData: FormData): Promise<ProfileFormState> {
   const requestHeaders = await headers();
   if (!isSameOrigin(requestHeaders)) return { error: CROSS_ORIGIN_ERROR };
@@ -134,7 +153,7 @@ export async function changePasswordAction(_prev: ProfileFormState, formData: Fo
   if (token) destroyOtherSessionsForUser(user.id, token);
 
   raiseAccountSecurityEvent({ userId: user.id, event: 'password_changed', at: new Date() });
-  revalidatePath('/settings');
+  revalidateSignIn();
   return { message: 'Password updated. Every other session was signed out.' };
 }
 
@@ -220,8 +239,8 @@ export async function confirmTotpEnrollmentAction(_prev: ProfileFormState, formD
     if (token) destroyOtherSessionsForUser(user.id, token);
     raiseAccountSecurityEvent({ userId: user.id, event: 'mfa_replaced', at: new Date() });
   }
-  revalidatePath('/settings');
-  return { message: 'Two-factor authentication is on. Save these recovery codes now.', recoveryCodes: codes };
+  revalidateSignIn();
+  return { message: 'Two-step sign-in is on. Save these recovery codes now.', recoveryCodes: codes };
 }
 
 /**
@@ -254,7 +273,7 @@ export async function disableTotpAction(_prev: ProfileFormState, formData: FormD
     .safeParse({ currentPassword: formData.get('currentPassword') ?? '', currentCode: formData.get('currentCode') ?? '' });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'Enter your current password.' };
 
-  if (!findUserByUsername(user.username)?.totpEnabled) return { error: 'Two-factor authentication is already off.' };
+  if (!findUserByUsername(user.username)?.totpEnabled) return { error: 'Two-step sign-in is already off.' };
 
   const check = await verifyCurrentPassword({ user, password: parsed.data.currentPassword, headers: requestHeaders });
   if (!check.ok) return { error: check.error };
@@ -275,8 +294,8 @@ export async function disableTotpAction(_prev: ProfileFormState, formData: FormD
   if (token) destroyOtherSessionsForUser(user.id, token);
 
   raiseAccountSecurityEvent({ userId: user.id, event: 'mfa_disabled', at: new Date() });
-  revalidatePath('/settings');
-  return { message: 'Two-factor authentication is off. Every other session was signed out.' };
+  revalidateSignIn();
+  return { message: 'Two-step sign-in is off. Every other session was signed out.' };
 }
 
 /**
@@ -313,7 +332,7 @@ export async function signOutSessionAction(_prev: ProfileFormState, formData: Fo
     redirect('/login');
   }
 
-  revalidatePath('/settings');
+  revalidateSignIn();
   return { message: 'That device was signed out.' };
 }
 
@@ -444,7 +463,7 @@ export interface ReviewUpdateState {
   version?: string;
 }
 
-const UPDATE_PATH = '/settings';
+const UPDATE_PATH = '/settings/updates';
 const STALE_VERSION_ERROR = 'That version is no longer the one on offer. Press Check now and read the notes again.';
 const NO_UPDATE_ERROR = 'There is no update on offer right now.';
 
@@ -528,29 +547,9 @@ export async function checkForUpdateNowAction(_prev: UpdateActionState, formData
   // Check now on an install configured to install small updates automatically installs the
   // small update; anything else would be a surprising second policy.
   const result = await runUpdateCheck({ now: new Date(), manual: true });
-  /**
-   * NO revalidatePath HERE, and this is the one action where that matters.
-   *
-   * Reported 2026-09-09: "when i press check for updates it goes to this page and stays
-   * there until a refresh." The button's label comes from useActionState's `checkPending`
-   * (updates-client.tsx, v1.32.0 UP-1), which stays true for the WHOLE transition — the GitHub
-   * request AND everything a revalidation causes to re-render behind it. UPDATE_PATH is
-   * '/settings', so a five-second call to GitHub was followed by a rebuild of every card on that
-   * page — accounts, users, sessions, backups, connections, item types, merchant rules, audit,
-   * notifications — each with its own queries, on a NAS. The button went on saying "Asking
-   * GitHub…" for all of it, which is a promise about a request that had already answered.
-   *
-   * It bought nothing. Item M-3 made every action here return currentAvailability(), and
-   * resolveView() prefers that over props exactly so the card shows the new answer without
-   * waiting to be revalidated. UpdatesCard is the ONLY reader of update state on that page —
-   * AboutPanel beside it reads APP_VERSION, a build constant, and the changelog file, neither of
-   * which a check can change. So the re-render refreshed nine cards' worth of unrelated queries
-   * to tell one card something it had already been handed.
-   *
-   * The other five actions here keep theirs: they write local state and return instantly, so
-   * there is no network wait for a page rebuild to hide behind, and disable's MUST-3.4 wipe in
-   * particular must not leave a stale render anywhere. The distinction is the wait, not tidiness.
-   */
+  // No revalidatePath here, unlike the other update actions. The button says "Asking GitHub" until
+  // the whole transition ends, so a redraw would keep it saying so after GitHub had answered. The
+  // state returned below already carries what the page needs.
   // Task 3d (symptom A): read AFTER runUpdateCheck's writes, so this reflects exactly what the
   // check just committed rather than the render that is about to go stale again.
   const availability = currentAvailability();

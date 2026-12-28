@@ -26,8 +26,9 @@ export async function setRetentionAction(_prev: BackupActionState, formData: For
   setBackupRetention(count);
   const pruned = pruneBackups(count);
   appendAudit({ userId: admin.id, action: 'set_retention', entity: 'settings', entityId: 0, detail: `retention ${count}` });
+  revalidatePath('/settings');
   revalidatePath('/settings/backups');
-  return { message: `Retention set to ${count}. Removed ${pruned.length} old backups.` };
+  return { message: `Keeping ${count}. ${pruned.length === 0 ? 'None were' : pruned.length === 1 ? '1 old one was' : `${pruned.length} old ones were`} removed.` };
 }
 
 export async function runBackupNowAction(): Promise<BackupActionState> {
@@ -36,8 +37,9 @@ export async function runBackupNowAction(): Promise<BackupActionState> {
 
   try {
     const result = runNightlyJob(new Date());
-    revalidatePath('/settings/backups');
-    return { message: `Wrote ${result.backup.name} (${result.backup.bytes} bytes).` };
+    revalidatePath('/settings');
+  revalidatePath('/settings/backups');
+    return { message: `Backed up as ${result.backup.name}.` };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Backup failed.' };
   }
@@ -88,9 +90,10 @@ export async function stageRestoreAction(
 
   appendAudit({ userId: user.id, action: 'stage_restore', entity: 'settings', entityId: 0, detail: `restore staged from ${request.sourceName}` });
   armRestart();
+  revalidatePath('/settings');
   revalidatePath('/settings/backups');
   return {
     restarting: true,
-    message: `Restoring ${request.sourceName} — the app will restart. Refresh this page in about 30 seconds.`,
+    message: `Restoring ${request.sourceName}. The app will restart. Refresh this page in about 30 seconds.`,
   };
 }

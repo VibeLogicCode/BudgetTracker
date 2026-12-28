@@ -6,7 +6,7 @@ import { OLD_ADDRESSES } from '@/lib/old-addresses';
 import { PLACES } from '@/lib/places';
 
 /** Pages a later part of the redesign creates. Empty once every page exists. */
-const PENDING: readonly string[] = ['/bills', '/settings/sign-in', '/settings/categories', '/settings/advanced'];
+const PENDING: readonly string[] = ['/bills'];
 
 const pathOf = (address: string) => address.split(/[?#]/)[0];
 

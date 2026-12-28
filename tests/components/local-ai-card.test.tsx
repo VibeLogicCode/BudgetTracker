@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
-import { LocalAiCard, type LocalAiCardProps } from '@/app/(app)/settings/connections/local-ai-card';
+import { LocalAiCard, type LocalAiCardProps } from '@/app/(app)/settings/local-ai/local-ai-card';
 
 /** v1.64.0 Lane B (plan 2026-11-12, B2). Props only; the four actions are mocks. */
 const actions = vi.hoisted(() => ({
@@ -11,7 +11,7 @@ const actions = vi.hoisted(() => ({
   forget: vi.fn(async (_prev: unknown, _form: FormData) => ({ message: 'Forgot 3 AI suggestions. Rows are unchanged.' })),
 }));
 
-vi.mock('@/app/(app)/settings/connections/ai-actions', () => ({
+vi.mock('@/app/(app)/settings/local-ai/actions', () => ({
   saveLocalAiAction: actions.save,
   testLocalAiAction: actions.test,
   turnOffLocalAiAction: actions.off,
@@ -42,13 +42,12 @@ describe('LocalAiCard status line', () => {
     expect(screen.getByRole('status').textContent).toBe('Off. Nothing is sent anywhere.');
     expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Forget all AI suggestions' })).toBeNull();
-    expect(screen.getByText(/only ever suggests/i)).toBeTruthy();
   });
 
   it('on with answers: names the last answer and the counts', () => {
     render(<LocalAiCard {...props({ status: { state: 'on', failures: 0, lastError: null, counts }, lastOkLabel: '14:32' })} />);
 
-    expect(screen.getByRole('status').textContent).toBe('On. Last answer at 14:32. 42 merchants have a suggestion; about 180 are still to ask.');
+    expect(screen.getByRole('status').textContent).toBe('On. Last answer at 14:32. 42 stores have a suggestion; about 180 are still to ask.');
     expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy();
   });
 

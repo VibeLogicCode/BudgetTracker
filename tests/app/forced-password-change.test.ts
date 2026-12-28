@@ -41,7 +41,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }
 import ChangePasswordPage from '@/app/(auth)/change-password/page';
 import { forcedChangePasswordAction } from '@/app/(auth)/change-password/actions';
 import { saveWizardProfileAction } from '@/app/(app)/import/actions';
-import { turnOffLocalAiAction } from '@/app/(app)/settings/connections/ai-actions';
+import { turnOffLocalAiAction } from '@/app/(app)/settings/local-ai/actions';
 import { changePasswordAction } from '@/app/(app)/settings/actions';
 import { POST as logoutPost } from '@/app/api/auth/logout/route';
 import {

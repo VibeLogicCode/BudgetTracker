@@ -2,11 +2,10 @@
 
 import { useState } from 'react';
 import { FormError } from '@/components/FormError';
-import { Card, CardBody, CardHeader } from '@/components/ui/Card';
+import { Section } from '../parts';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Money } from '@/components/ui/Money';
 import { Notice } from '@/components/ui/Notice';
-import { PageHeader } from '@/components/ui/PageHeader';
 import { Field, inputClass, selectClass, textareaClass } from '@/components/ui/form';
 import { dayLabel, isIsoDate } from '@/lib/dates';
 import { originLabel, type RowOrigin } from '@/lib/import/origin';
@@ -188,7 +187,7 @@ export function ConnectionsClient({
     // v1.61.0 item 3d: possible duplicates the sync held instead of counting twice.
     const held = typeof result.totalHeld === 'number' ? result.totalHeld : 0;
     const heldNote =
-      held > 0 ? ` ${held} possible ${held === 1 ? 'duplicate waits' : 'duplicates wait'} in Needs review.` : '';
+      held > 0 ? ` ${held} possible ${held === 1 ? 'duplicate waits' : 'duplicates wait'} in Review.` : '';
     if (errors.length > 0 && synced.length === 0) {
       // Spec section 12: a non-empty errlist with zero accounts IS a failed
       // sync. Reporting "Nothing to import." in green next to the bridge's
@@ -205,7 +204,7 @@ export function ConnectionsClient({
         return `${a.accountName}: ${a.added} added, ${a.duplicates} already had${decided}${early}, ${a.skippedPending} still pending, ${a.errors} errors`;
       })
       .join(' · ');
-    const engineNote = result.engineFailed ? ' Categorization failed, so the new rows are waiting in the review queue.' : '';
+    const engineNote = result.engineFailed ? ' Categorization failed, so the new rows are waiting in Review.' : '';
     // NEW-5 fix-round: same honest-note treatment as engineFailed — applyPaymentMatchers is
     // internally guarded (MUST-13.5) so a matcher failure never fails the sync either.
     const loanNote = result.loanMatchFailed ? ' Loan payment matching failed for these rows.' : '';
@@ -228,13 +227,7 @@ export function ConnectionsClient({
   const autoSyncLabel = autoSyncOptions.find((option) => option.value === autoSync)?.label ?? autoSync ?? '';
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-5">
-      <PageHeader
-        eyebrow="Settings"
-        title="Connections"
-        description="SimpleFIN fetches transactions from your bank through a bridge you control. It is entirely optional — leave this page alone and the app never makes a single network request."
-      />
-
+    <div className="flex flex-col gap-6">
       <FormError message={error} />
       {notice ? <Notice tone="success">{notice}</Notice> : null}
       {errlist.length > 0 ? (
@@ -248,18 +241,16 @@ export function ConnectionsClient({
       ) : null}
 
       {connection === null ? (
-        <Card className="max-w-xl">
-          <CardHeader
+        <Section
             title="Connect a SimpleFIN bridge"
             description={
               <>
-                Paste the setup token from your bridge. It can only be claimed <strong className="font-semibold text-ink">once</strong> — if this
-                fails, generate a fresh token. The access URL it returns is a read-only credential for your bank data; it is encrypted before it is
-                stored and is never displayed again.
+                Paste the setup token from your bridge. It works <strong className="font-semibold text-ink">once</strong>, so if this fails, make
+                a fresh one. It can read your bank data and nothing else, and it is stored encrypted.
               </>
             }
-          />
-          <CardBody className="flex flex-col gap-3">
+>
+          <div className="flex flex-col gap-3">
             <Field label="Setup token">
               <textarea
                 value={setupToken}
@@ -277,13 +268,12 @@ export function ConnectionsClient({
             >
               {busy ? 'Claiming…' : 'Claim token'}
             </button>
-          </CardBody>
-        </Card>
+          </div>
+        </Section>
       ) : (
         <>
-          <Card>
-            <CardHeader
-              title="Bridge"
+          <Section
+              title="Connection"
               description={
                 <>
                   Connected {connection.claimedAt.slice(0, 10)} · last sync{' '}
@@ -291,8 +281,8 @@ export function ConnectionsClient({
                   <strong className="font-semibold text-ink">{remainingRequests}</strong> of {dailyLimit} requests left today
                 </>
               }
-            />
-            <CardBody className="flex flex-col gap-3">
+>
+            <div className="flex flex-col gap-3">
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => void sync()} disabled={busy} className={buttonClass('primary')}>
                   {busy ? 'Working…' : 'Sync now'}
@@ -321,7 +311,7 @@ export function ConnectionsClient({
                   }}
                   className={buttonClass('ghost')}
                 >
-                  Forget connection
+                  Forget connection…
                 </button>
               </div>
               <Field
@@ -354,12 +344,11 @@ export function ConnectionsClient({
                   {`Automatic sync is waiting after ${autoSyncWaiting.failures} failed ${autoSyncWaiting.failures === 1 ? 'try' : 'tries'}. Next try about ${autoSyncWaiting.nextTry}.`}
                 </p>
               ) : null}
-            </CardBody>
-          </Card>
+            </div>
+          </Section>
 
-          <Card>
-            <CardHeader title="Linked accounts" description="Each remote account maps to exactly one account here." />
-            <CardBody className="flex flex-col gap-3">
+          <Section title="Linked accounts" description="Each bank account feeds one account here.">
+            <div className="flex flex-col gap-3">
               {links.length === 0 ? (
                 // Guard 1 (tests/ops/onboarding-coverage.test.ts): the action calls the same
                 // loadRemote() the "List remote accounts" button above already does -- the
@@ -390,7 +379,7 @@ export function ConnectionsClient({
                         </span>
                       </span>
                       <button type="button" onClick={() => void unlink(link.simplefinAccountId)} className={buttonClass('ghost', 'sm')}>
-                        unlink
+                        Unlink
                       </button>
                     </li>
                   ))}
@@ -401,13 +390,12 @@ export function ConnectionsClient({
                   Linked accounts are synced from SimpleFIN, so CSV import is turned off for them. Unlink to switch an account back to CSV.
                 </p>
               ) : null}
-            </CardBody>
-          </Card>
+            </div>
+          </Section>
 
           {remote ? (
-            <Card>
-              <CardHeader title="Remote accounts" description="What the bridge can see. Map each one to an account here." />
-              <CardBody>
+            <Section title="Remote accounts" description="What the bridge can see. Map each one to an account here.">
+              <div>
                 <ul className="flex flex-col">
                   {remote.map((account) => (
                     <li
@@ -460,16 +448,15 @@ export function ConnectionsClient({
                     </li>
                   ))}
                 </ul>
-              </CardBody>
-            </Card>
+              </div>
+            </Section>
           ) : null}
         </>
       )}
 
       <p className="text-xs text-subtle">
-        The access URL is stored encrypted in the database, which means it is also inside your unencrypted nightly backups. If you keep offsite
-        copies, turn on your backup tool&apos;s client-side encryption. Rotating <code className="font-mono">SECRET_KEY</code> makes the stored URL
-        undecryptable and you will need a fresh setup token.
+        The connection is stored encrypted, and your backups hold a copy of it. If the app&rsquo;s{' '}
+        <code className="font-mono">SECRET_KEY</code> changes, you will need a fresh setup token.
       </p>
     </div>
   );

@@ -41,8 +41,10 @@ export const usernameSchema = z
       .regex(/^[a-z0-9._-]+$/, 'Username may contain only letters, digits, dot, underscore and hyphen'),
   );
 
+export const userNameSchema = z.string().trim().min(1, 'Name is required').max(80, 'Name must be at most 80 characters');
+
 export const createUserSchema = z.object({
-  name: z.string().trim().min(1, 'Name is required').max(80),
+  name: userNameSchema,
   username: usernameSchema,
   password: passwordSchema,
   role: z.enum(['admin', 'member']),
@@ -50,7 +52,7 @@ export const createUserSchema = z.object({
 
 /** R5: no password, never admin, never a session. username is still required and still unique. */
 export const createPersonSchema = z.object({
-  name: z.string().trim().min(1, 'Name is required').max(80),
+  name: userNameSchema,
   username: usernameSchema,
 });
 
@@ -227,6 +229,10 @@ export async function createFirstAdmin(input: { name: string; username: string; 
       .returning(PUBLIC_COLUMNS)
       .get();
   });
+}
+
+export function setUserName(userId: number, name: string): void {
+  getDb().update(users).set({ name: userNameSchema.parse(name) }).where(eq(users.id, userId)).run();
 }
 
 /**

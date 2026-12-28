@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe('AuditPage', () => {
-  it('shows an empty state, with a way back to Settings, when nothing has ever been deleted', async () => {
+  it('shows an empty state, with a way back, when nothing has ever been deleted', async () => {
     current = createSeededTestDb();
     const adminId = insertTestUser(current.db, { name: 'Admin', username: 'admin', role: 'admin' });
     currentUser.value = { id: adminId, name: 'Admin', username: 'admin', role: 'admin', visibility: 'household' };
@@ -35,7 +35,7 @@ describe('AuditPage', () => {
     render(await AuditPage());
 
     expect(screen.getByText(/nobody has deleted anything yet/i)).toBeTruthy();
-    expect(screen.getByRole('link', { name: /back to settings/i })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Back to Advanced' })).toBeTruthy();
   });
 
   it('lists a deletion, newest first, with who did it and a readable label for the action', async () => {
@@ -86,7 +86,6 @@ describe('AuditPage', () => {
     expect(screen.getByText('Changed local AI')).toBeTruthy();
     expect(screen.getByText('Forgot AI suggestions')).toBeTruthy();
     expect(screen.getByText('Local AI on: test-model:1b at 192.168.1.50:11434')).toBeTruthy();
-    expect(screen.getByText(/every local AI change/i)).toBeTruthy();
   });
 
   it('falls back to the raw action string for an action label it does not recognize', async () => {

@@ -11,4 +11,5 @@ export interface OldAddress {
  */
 export const OLD_ADDRESSES: readonly OldAddress[] = [
   { source: '/review', destination: '/transactions?review=1' },
+  { source: '/settings/managers', destination: '/settings/categories' },
 ];

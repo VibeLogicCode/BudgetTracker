@@ -5,8 +5,9 @@ import { useActionState, useEffect, useState } from 'react';
 import { FormError } from '@/components/FormError';
 import { renderEmphasis } from '@/components/render-emphasis';
 import { SubmitButton } from '@/components/SubmitButton';
-import { Card, CardBody, CardHeader } from '@/components/ui/Card';
+import { Section } from './parts';
 import { Notice } from '@/components/ui/Notice';
+import { PLACES } from '@/lib/places';
 import { COULD_NOT_REACH_GITHUB } from '@/lib/update/network-error';
 import { markRestartExpected } from '@/lib/update/restart-notice';
 import type { UpdateSeverity } from '@/lib/update/semver';
@@ -250,10 +251,10 @@ export function UpdatesClient(props: UpdatesViewProps) {
     packNotice.dismissedPackVersion === props.canadianPackUpdate.bundledVersion ? null : (
       <Notice tone="info" title="Preset rules: an update is available">
         <p>
-          The Canadian merchant pack you installed is v{props.canadianPackUpdate.installedVersion}; this build ships
-          v{props.canadianPackUpdate.bundledVersion}.{' '}
-          <Link href="/settings/merchant-rules" className="underline">
-            Review the change and apply it on Settings → Merchant rules
+          You have version {props.canadianPackUpdate.installedVersion} of the Canadian store rules; version{' '}
+          {props.canadianPackUpdate.bundledVersion} is ready.{' '}
+          <Link href={PLACES.rules.href} className="underline">
+            See the change under {PLACES.rules.label}
           </Link>
           .
         </p>
@@ -269,28 +270,25 @@ export function UpdatesClient(props: UpdatesViewProps) {
   // MUST-9.3: the off state. One button, no other control.
   if (!resolved.enabled) {
     return (
-      <Card>
-        <CardHeader title="Updates" description={`Budget Tracker v${props.currentVersion} · update checks are off.`} />
-        <CardBody className="flex flex-col gap-4">
+      <Section title="Update checks are off" description={`This is version ${props.currentVersion}.`}>
+        <div className="flex flex-col gap-4">
           {/* v1.59.1: shown with checks off too. Watchtower answers the shared default whether or
               not this app ever asks it for an update, and checks start off on a new install. */}
           {props.legacyToken ? <UpdateTokenLine token={updateToken} /> : null}
           {canadianPackNotice}
           <p className="text-sm text-muted">
-            This app does not check for updates unless you ask it to. Switch this on and once a day it will ask GitHub
-            whether a newer version of Budget Tracker has been published. That request carries the version you are
-            running and nothing else — not your data, not your address, not how many people use this install.
+            Turn this on and the app asks GitHub once a day whether a newer version is out. It sends the version you
+            run and nothing else.
           </p>
           <p className="text-sm text-muted">
-            Small updates (bug fixes and new features) install themselves. A major version never does: you will be
-            told, shown exactly what changed, and asked.
+            Small updates then install themselves. For a major version you are shown what changed and asked first.
           </p>
           <FormError message={error} />
           <form action={enable}>
-            <SubmitButton className={buttonClass('primary')}>Enable update checks</SubmitButton>
+            <SubmitButton className={buttonClass('primary')}>Turn on update checks</SubmitButton>
           </form>
-        </CardBody>
-      </Card>
+        </div>
+      </Section>
     );
   }
 
@@ -331,10 +329,8 @@ export function UpdatesClient(props: UpdatesViewProps) {
     );
 
   return (
-    <Card>
-      <CardHeader
-        title="Updates"
-        description={
+    <Section
+        title={
           offered !== null
             ? `Version ${offered} is available`
             : checkFailed
@@ -346,8 +342,8 @@ export function UpdatesClient(props: UpdatesViewProps) {
             <span className="badge badge--amber">{SEVERITY_BADGE[severity]}</span>
           )
         }
-      />
-      <CardBody className="flex flex-col gap-4">
+>
+      <div className="flex flex-col gap-4">
         {canadianPackNotice}
         {/*
           v1.32.0 (UP-1). Two things were wrong with this line while a check was running: it said
@@ -429,15 +425,19 @@ export function UpdatesClient(props: UpdatesViewProps) {
               {checkPending ? 'Asking GitHub…' : 'Check now'}
             </button>
           </form>
-          <form action={saveAuto} className="flex items-center gap-2">
-            <label className="flex items-center gap-2 text-sm text-muted">
-              <input type="checkbox" name="autoApply" defaultChecked={resolved.autoApply} />
+          <form action={saveAuto}>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-ink sm:min-h-0">
+              <input
+                type="checkbox"
+                name="autoApply"
+                defaultChecked={resolved.autoApply}
+                onChange={(event) => event.currentTarget.form?.requestSubmit()}
+              />
               Install small updates automatically
             </label>
-            <SubmitButton className={buttonClass('ghost', 'sm')}>Save</SubmitButton>
           </form>
           <form action={disable} className="ml-auto">
-            <SubmitButton className={buttonClass('ghost')}>Disable update checks</SubmitButton>
+            <SubmitButton className={buttonClass('ghost')}>Turn off update checks</SubmitButton>
           </form>
         </div>
 
@@ -502,7 +502,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
               </form>
             </div>
             {!panelOpen ? null : (
-              <div className="flex flex-col gap-3 rounded-md border border-line px-4 py-4">
+              <div className="flex flex-col gap-3 rounded-lg bg-surface-2 px-4 py-4">
                 <h3 className="text-sm font-semibold text-ink">What changed in {offered}</h3>
                 {reviewPending ? (
                   // Review fix (MED): this used to be indistinguishable from a genuinely
@@ -522,7 +522,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
                     // M-7 (2026-09-02 review): same fix as about-panel.tsx -- `group.title`
                     // alone collides when a release has two same-named `###` groups.
                     <div key={`${index}-${group.title}`} className="flex flex-col gap-1.5">
-                      <h4 className="eyebrow">{group.title}</h4>
+                      <h4 className="text-sm font-semibold text-muted">{group.title}</h4>
                       <ul className="flex flex-col gap-1 text-sm text-muted">
                         {group.items.map((item, index) => (
                           <li key={index} className="flex gap-2">
@@ -593,7 +593,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
 
         {/* MUST-9.9: no spinner, no polling, no auto-reload. The container is going away; a
             page trying to poll it is a page showing a network error. */}
-      </CardBody>
-    </Card>
+      </div>
+    </Section>
   );
 }

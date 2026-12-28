@@ -322,8 +322,8 @@ describe('backlog item 17 / Part 4: the pack_update_available registry entry', (
     const entry = eventDef('pack_update_available');
     expect(entry).toEqual({
       id: 'pack_update_available',
-      label: 'A merchant rules pack update is available',
-      blurb: 'A merchant rules pack has a newer version. Shown on the Merchant rules page rather than sent, since nothing breaks by waiting.',
+      label: 'New preset rules are available',
+      blurb: 'The preset store rules have a newer version. Shown under Remembered rules and never sent, since nothing breaks by waiting.',
       audience: 'admin',
       trigger: 'tick',
       defaultEnabled: true,

@@ -1,0 +1,143 @@
+'use client';
+
+import { useState } from 'react';
+import { MappingEditor } from '@/components/MappingEditor';
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu';
+import type { ImportMapping } from '@/lib/import/mapping';
+import type { ProfileRecord, ProfileUsage } from '@/lib/import/presets';
+import { PLACES } from '@/lib/places';
+import { Row, Rows, RowText, SettingsFrame } from '../parts';
+import { FormDialog, useRowActions } from '../row-actions';
+import { deleteProfileAction, saveProfileMappingAction, setProfileActiveAction } from './actions';
+
+export type BankFormat = ProfileRecord & { usage: ProfileUsage };
+
+const TITLE = 'Bank file formats';
+
+const accounts = (n: number) => `${n} account${n === 1 ? '' : 's'}`;
+
+function detailOf(format: BankFormat): string {
+  return [
+    format.isActive ? null : 'Off',
+    format.institution === format.name ? null : format.institution,
+    format.isBuiltin ? 'Came with the app' : 'Yours',
+    format.usage.accounts > 0 ? `Used by ${accounts(format.usage.accounts)}` : null,
+  ]
+    .filter((part) => part !== null && part !== '')
+    .join(' · ');
+}
+
+function whatDeletingDoes({ accounts: inUse, imports }: ProfileUsage): string {
+  const parts = [
+    inUse > 0 ? `${accounts(inUse)} will need another format` : null,
+    imports > 0 ? `${imports} past import${imports === 1 ? '' : 's'} will no longer say which format was used` : null,
+  ].filter((part) => part !== null);
+  return parts.length > 0 ? `${parts.join(', and ')}.` : 'Nothing uses it.';
+}
+
+type OpenDialog = { kind: 'edit' | 'off' | 'delete'; format: BankFormat };
+
+export function FormatsClient({ formats }: { formats: BankFormat[] }) {
+  const { run, say, errorLine, note } = useRowActions();
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const close = () => setDialog(null);
+
+  const menuFor = (format: BankFormat): ActionMenuItem[] => {
+    const turn = (isActive: '0' | '1') => run(setProfileActiveAction, { profileId: format.id, isActive });
+    return [
+      ...(format.mapping === null ? [] : [{ label: 'Edit…', onSelect: () => setDialog({ kind: 'edit', format }) }]),
+      !format.isActive
+        ? { label: 'Turn on', onSelect: () => turn('1') }
+        : format.usage.accounts > 0
+          ? { label: 'Turn off…', onSelect: () => setDialog({ kind: 'off', format }) }
+          : { label: 'Turn off', onSelect: () => turn('0') },
+      ...(format.isBuiltin ? [] : [{ label: 'Delete…', danger: true, onSelect: () => setDialog({ kind: 'delete', format }) }]),
+    ];
+  };
+
+  return (
+    <SettingsFrame
+      title={TITLE}
+      description="A format says which column of a bank’s file holds the date, the store and the amount. Turn off the banks you do not use."
+      back={PLACES.advanced}
+    >
+      {errorLine}
+      <Rows label={TITLE}>
+        {formats.map((format) => (
+          <Row key={format.id}>
+            <span className="min-w-0 flex-1">
+              <RowText title={format.name} detail={detailOf(format)} />
+              {format.mapping === null ? (
+                <span className="block text-sm text-negative-soft-fg">
+                  Its columns can no longer be read ({format.mappingError}).{' '}
+                  {format.isBuiltin ? 'Set the bank up again.' : 'Delete it and set the bank up again.'}
+                </span>
+              ) : null}
+            </span>
+            <ActionMenu label="More" subject={format.name} items={menuFor(format)} />
+          </Row>
+        ))}
+      </Rows>
+
+      {dialog?.kind === 'edit' && dialog.format.mapping !== null ? (
+        <EditFormat key={dialog.format.id} format={dialog.format} mapping={dialog.format.mapping} onClose={close} onDone={say} />
+      ) : null}
+      {dialog?.kind === 'off' ? (
+        <FormDialog
+          dialogId="format-off"
+          title={`Turn off ${dialog.format.name}?`}
+          description={`${accounts(dialog.format.usage.accounts)} ${dialog.format.usage.accounts === 1 ? 'uses' : 'use'} it. Importing for ${
+            dialog.format.usage.accounts === 1 ? 'that account' : 'those accounts'
+          } will ask for a format until it is on again.`}
+          action={setProfileActiveAction}
+          fields={{ profileId: dialog.format.id, isActive: '0' }}
+          submitLabel="Turn off"
+          onClose={close}
+          onDone={say}
+        />
+      ) : null}
+      {dialog?.kind === 'delete' ? (
+        <FormDialog
+          dialogId="format-delete"
+          title={`Delete ${dialog.format.name}?`}
+          description={`This cannot be undone. ${whatDeletingDoes(dialog.format.usage)}`}
+          action={deleteProfileAction}
+          fields={{ profileId: dialog.format.id }}
+          submitLabel="Delete"
+          danger
+          onClose={close}
+          onDone={say}
+        />
+      ) : null}
+      {note}
+    </SettingsFrame>
+  );
+}
+
+function EditFormat({
+  format,
+  mapping: saved,
+  onClose,
+  onDone,
+}: {
+  format: BankFormat;
+  mapping: ImportMapping;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const [mapping, setMapping] = useState(saved);
+  return (
+    <FormDialog
+      dialogId="format-edit"
+      title={`Edit ${format.name}`}
+      description={format.isBuiltin ? 'This one came with the app, so your changes are saved as a copy.' : undefined}
+      action={saveProfileMappingAction}
+      fields={{ profileId: format.id, mapping: JSON.stringify(mapping) }}
+      wide
+      onClose={onClose}
+      onDone={onDone}
+    >
+      <MappingEditor mapping={mapping} onChange={setMapping} />
+    </FormDialog>
+  );
+}

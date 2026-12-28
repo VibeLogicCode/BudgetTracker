@@ -1,10 +1,10 @@
 import { requireAdmin } from '@/lib/auth/session';
 import { listUsers } from '@/lib/auth/users';
-import { UsersManager } from './users-manager';
+import { PeopleClient } from './people-client';
 
 export const dynamic = 'force-dynamic';
 
-export default async function UsersPage() {
+export default async function PeoplePage() {
   await requireAdmin();
-  return <UsersManager users={listUsers()} />;
+  return <PeopleClient people={listUsers()} />;
 }

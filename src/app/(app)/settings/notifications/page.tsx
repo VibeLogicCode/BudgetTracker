@@ -1,32 +1,25 @@
-import { requireUser } from '@/lib/auth/session';
+import { redirect } from 'next/navigation';
 import { getDb } from '@/db/client';
 import { users } from '@/db/schema';
-import { PageHeader } from '@/components/ui/PageHeader';
+import { SendDigestNow } from '@/components/SendDigestNow';
+import { requireUser } from '@/lib/auth/session';
+import { isSelfScoped } from '@/lib/auth/viewer';
+import { localTimeLabel } from '@/lib/dates';
 import { SMTP_PRESETS, getPrefs, getSmtp, getTarget, getUserSettings } from '@/lib/notify/config';
 import { eventsFor } from '@/lib/notify/events';
-// v1.28.0 Lane 2 (family channels): the household-scoped reads, one import path per that
-// module's own docblock. listHouseholdTargets/householdEventPrefs/householdEligibleEvents are
-// reads for this page; householdTarget/upsertHouseholdTarget/deleteHouseholdTarget/
-// setHouseholdEventPref (the write paths) live in actions.ts, not here.
 import { listHouseholdTargets, householdEventPrefs, householdEligibleEvents } from '@/lib/notify/household';
 import { listRecentDeliveries, type DeliveryRow } from '@/lib/notify/outbox';
+import { PLACES } from '@/lib/places';
+import { SettingsFrame } from '../parts';
 import { NotificationsClient, type NotificationsPageData } from './notifications-client';
-// From ./tabs, never from ./notifications-client: that module is `'use client'`, and Next hands a
-// Server Component a client reference for every one of its exports rather than the value itself,
-// so calling isNotificationTab across that boundary throws at request time. v1.29.0 shipped
-// exactly that crash. Only the component and `import type` may cross the line above.
-import { DEFAULT_NOTIFICATION_TAB, isNotificationTab } from './tabs';
+import { openTab } from './tabs';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * Review fix (MED): `subject` is a rendered message line (for coming_due it names the
- * warranty/subscription, for budget events the category) and `attempts` is internal retry
- * bookkeeping. Neither is ever displayed by the client (see NotificationsClient's Recent
- * deliveries table), yet an admin's "household-wide view" spread every OTHER member's row
- * wholesale into their own RSC flight payload, leaking other members' subjects to the admin's
- * browser even though nothing on the page shows them. Narrowed explicitly, field by field, so
- * a future spread can't reintroduce it silently.
+ * A delivery as the browser may have it. `subject` is a line of a message, which can name an item or a
+ * category of somebody else's, and `attempts` is bookkeeping. Neither is shown, so neither is sent.
+ * Field by field, so that a new column has to be let through on purpose.
  */
 export function toDeliveryForClient(
   row: DeliveryRow,
@@ -51,18 +44,12 @@ export default async function NotificationsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
+  if (isSelfScoped(user)) redirect(PLACES.home.href);
+  const admin = user.role === 'admin';
 
-  // v1.29.0 (four URL-driven tabs, replacing six long cards on one scroll). Same
-  // fallback-on-malformed-input idiom dashboard/page.tsx already uses for `?month=`: a missing
-  // or garbage `?tab=` is a reason to show the default tab, never a reason to throw. See
-  // notifications-client.tsx's own docblock on NotificationTab for why this is a URL at all
-  // rather than client state.
-  const params = await searchParams;
-  const rawTab = Array.isArray(params.tab) ? params.tab[0] : params.tab;
-  const tab = isNotificationTab(rawTab) ? rawTab : DEFAULT_NOTIFICATION_TAB;
+  const { tab } = await searchParams;
 
-  // MUST-3.7: the page renders EFFECTIVE values, resolved once here so the client never
-  // re-implements the fallback rule.
+  // MUST-3.7: effective values, resolved once here so the client never repeats the fallback rule.
   const stored = getPrefs(user.id);
   const prefs: Record<string, boolean> = {};
   for (const event of eventsFor(user.role)) {
@@ -71,7 +58,6 @@ export default async function NotificationsPage({
     }
   }
 
-  // §11.6: admins get the household-wide view with a name column.
   const nameById = new Map(
     getDb()
       .select({ id: users.id, name: users.name })
@@ -79,68 +65,62 @@ export default async function NotificationsPage({
       .all()
       .map((row) => [row.id, row.name] as const),
   );
-  const deliveries = listRecentDeliveries({ userId: user.role === 'admin' ? null : user.id }).map((row) =>
-    // v1.28.0: a household send carries user_id NULL (src/lib/notify/outbox.ts's own docblock
-    // on DeliveryRow: "render it with a household label, never by looking a user up") -- a
-    // member never sees one of these rows at all (listRecentDeliveries' own userId filter
-    // excludes them), so this branch is reachable only in the admin's household-wide view.
-    toDeliveryForClient(row, row.userId === null ? 'Household' : (nameById.get(row.userId) ?? 'Unknown')),
+  // §11.6: an admin sees everyone's. A message to the family channel belongs to no one person.
+  const deliveries = listRecentDeliveries({ userId: admin ? null : user.id }).map((row) =>
+    toDeliveryForClient(row, row.userId === null ? 'Family channel' : (nameById.get(row.userId) ?? 'Unknown')),
   );
 
   const relay = getSmtp();
+  const smtp = admin ? relay : null;
+  const targets = { telegram: getTarget(user.id, 'telegram'), email: getTarget(user.id, 'email') };
 
-  // v1.28.0 Lane 2 (family channels). MUST-4.3-style narrowing, extended to this new section:
-  // a member's payload only ever carries the eligible events THEIR OWN role could otherwise
-  // receive personally -- routing an admin-only event to the family channel can never replace
-  // a personal copy a member was never going to get in the first place, so there is nothing
-  // for a member to be told about it.
   const householdList = listHouseholdTargets();
-  const householdTelegram = householdList.find((row) => row.channel === 'telegram') ?? null;
-  const householdEmail = householdList.find((row) => row.channel === 'email') ?? null;
-  const householdEligible = householdEligibleEvents().filter(
-    (event) => user.role === 'admin' || event.audience === 'all',
-  );
-  const householdPrefsRaw = householdEventPrefs();
-  // Resolved to a plain boolean per (event, channel), default OFF when unset -- unlike the
-  // personal matrix's `event.defaultEnabled` fallback above, a routing switch nobody has ever
-  // touched must default to "not routed": silently moving a household's messages the moment
-  // this feature ships would be the opposite of decision 4 (a routed event REPLACES the
-  // personal copy -- an admin has to choose that, it cannot be the shipped default).
+  const household = {
+    telegram: householdList.find((row) => row.channel === 'telegram') ?? null,
+    email: householdList.find((row) => row.channel === 'email') ?? null,
+  };
+  // A member is told only about events their own role could have received.
+  const eligibleEvents = householdEligibleEvents().filter((event) => admin || event.audience === 'all');
+  const storedHousehold = householdEventPrefs();
+  // Off where nobody has chosen: a message moves to the family channel only when an admin says so.
   const householdPrefs: Record<string, { telegram: boolean; email: boolean }> = {};
-  for (const event of householdEligible) {
+  for (const event of eligibleEvents) {
     householdPrefs[event.id] = {
-      telegram: householdPrefsRaw[event.id]?.telegram ?? false,
-      email: householdPrefsRaw[event.id]?.email ?? false,
+      telegram: storedHousehold[event.id]?.telegram ?? false,
+      email: storedHousehold[event.id]?.email ?? false,
     };
   }
 
+  const now = new Date();
+  const when: Record<string, string> = {};
+  const instants = [
+    ...deliveries.map((row) => row.sentAt ?? row.createdAt),
+    ...[targets.telegram, targets.email, smtp, ...(admin ? [household.telegram, household.email] : [])].flatMap((row) => [
+      row?.lastErrorAt,
+      row?.lastSuccessAt,
+    ]),
+  ];
+  for (const iso of instants) if (iso) when[iso] = localTimeLabel(iso, now);
+
   const data: NotificationsPageData = {
     role: user.role,
-    tab,
-    // MUST-5.3: getSmtp() returns passwordSet, never the password; getTarget() returns
-    // secretSet, never the token. §11.3: members see none of the relay's configuration,
-    // only whether one exists, so their email card can explain itself.
-    smtp: user.role === 'admin' ? relay : null,
+    tab: openTab(Array.isArray(tab) ? tab[0] : tab, user.role),
+    // MUST-5.3: these carry whether a password or a token is saved, never the thing itself.
+    smtp,
     relayConfigured: relay?.enabled === true,
-    targets: { telegram: getTarget(user.id, 'telegram'), email: getTarget(user.id, 'email') },
+    targets,
     events: eventsFor(user.role),
     prefs,
     settings: getUserSettings(user.id),
     deliveries,
     presets: SMTP_PRESETS,
-    household: {
-      // Admin only -- a member never learns the family channel's destination or secret
-      // state, the same withholding §11.3 already applies to `smtp` just above.
-      targets: user.role === 'admin' ? { telegram: householdTelegram, email: householdEmail } : null,
-      eligibleEvents: householdEligible,
-      prefs: householdPrefs,
-    },
+    household: { targets: admin ? household : null, eligibleEvents, prefs: householdPrefs },
+    when,
   };
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-5">
-      <PageHeader title="Notifications" description="Nothing is sent anywhere until you set up a channel below." />
+    <SettingsFrame title={PLACES.notifications.label} actions={<SendDigestNow canNotifyHousehold />}>
       <NotificationsClient {...data} />
-    </div>
+    </SettingsFrame>
   );
 }

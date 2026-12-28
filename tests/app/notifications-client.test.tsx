@@ -5,10 +5,7 @@ import {
   NotificationsClient,
   type NotificationsPageData,
 } from '@/app/(app)/settings/notifications/notifications-client';
-// From the plain ./tabs module, mirroring what page.tsx must do: a Server Component cannot call
-// a function it imported from a 'use client' file, so the tab vocabulary does not live in
-// notifications-client.tsx. See tabs.ts's docblock (v1.29.1 fix).
-import { isNotificationTab } from '@/app/(app)/settings/notifications/tabs';
+import { openTab } from '@/app/(app)/settings/notifications/tabs';
 import { SMTP_PRESETS } from '@/lib/notify/config';
 import { NOTIFICATION_EVENTS, eventsFor, householdEligibleEvents } from '@/lib/notify/events';
 
@@ -51,10 +48,6 @@ function props(over: Partial<NotificationsPageData> = {}): NotificationsPageData
   const role = over.role ?? 'admin';
   return {
     role,
-    // v1.29.0: four URL-driven tabs replace six cards on one scroll. 'email' is page.tsx's own
-    // default when `?tab=` is absent or malformed, so it is this fixture's default too -- every
-    // existing test written before tabs existed keeps rendering the same content it always did
-    // unless it explicitly asks for a different tab below.
     tab: over.tab ?? 'email',
     smtp: null,
     relayConfigured: over.smtp != null,
@@ -112,10 +105,10 @@ function target(over: Partial<NonNullable<NotificationsPageData['targets']['emai
 }
 
 describe('MUST-11.2: the status banner', () => {
-  it('says the app makes no outbound connection when nothing is configured', () => {
+  it('says nothing is sent when nothing is set up', () => {
     const { container } = render(<NotificationsClient {...props()} />);
     expect(container.textContent).toContain(
-      'Notifications are off. This app makes no outbound connection until you configure a channel here.',
+      'Nothing is sent to you until you set up email or Telegram.',
     );
   });
 
@@ -141,7 +134,7 @@ describe('MUST-11.1 / §11.3: the admin SMTP section', () => {
 
   it('MUST-8.15 / MUST-11.7: changing the preset prefills host/port/security and swaps the guide', () => {
     const { container, getByLabelText } = render(<NotificationsClient {...props()} />);
-    const preset = getByLabelText(/preset/i) as HTMLSelectElement;
+    const preset = getByLabelText(/email service/i) as HTMLSelectElement;
 
     fireEvent.change(preset, { target: { value: 'gmail' } });
     expect((getByLabelText(/^server/i) as HTMLInputElement).value).toBe('smtp.gmail.com');
@@ -232,15 +225,13 @@ describe('MUST-11.3: the matrix is generated from the registry', () => {
     const telegram = container.querySelector('input[name="pref:coming_due:telegram"]') as HTMLInputElement;
     const email = container.querySelector('input[name="pref:coming_due:email"]') as HTMLInputElement;
     expect(telegram.disabled).toBe(true);
-    /*
-      F6 (review): the explanation is VISIBLE now, not a `title`. A tooltip on a disabled input is
-      the one control a browser will not fire hover events for on touch, so on a phone the box was
-      simply dead with no reason given.
-    */
+    // In view and not a `title`: a phone never shows a tooltip on a box that is off.
     expect(telegram.title).toBe('');
-    expect(telegram.closest('td')?.textContent).toContain('Set up this channel first.');
+    const reason = document.getElementById(telegram.getAttribute('aria-describedby') ?? '') as HTMLElement;
+    expect(reason.textContent).toBe('Not set up yet: Telegram. Its boxes can be ticked once it is.');
+    expect(within(reason).getByRole('link').getAttribute('href')).toBe('/settings/notifications?tab=telegram');
     expect(email.disabled).toBe(false);
-    expect(email.closest('td')?.textContent).not.toContain('Set up this channel first.');
+    expect(email.hasAttribute('aria-describedby')).toBe(false);
   });
 
   it('reflects the effective value, not the raw stored one', () => {
@@ -265,9 +256,12 @@ describe('MUST-11.3: the matrix is generated from the registry', () => {
     );
   });
 
-  it('MUST-5.8: the page says these credentials are inside the unencrypted backup', () => {
-    const { container } = render(<NotificationsClient {...props({ tab: 'events' })} />);
-    expect(container.textContent).toMatch(/backup/i);
+  it('MUST-5.8: every view that takes a password or a token says that backups hold it', () => {
+    for (const tab of ['email', 'telegram', 'family'] as const) {
+      const { container } = render(<NotificationsClient {...props({ tab })} />);
+      expect(container.textContent).toContain('every backup holds a copy of them');
+      cleanup();
+    }
   });
 
   it('MUST-17.2: the six v1.4.0 events render for a member with no component edit', () => {
@@ -301,14 +295,13 @@ describe('MUST-11.3: the matrix is generated from the registry', () => {
     }
   });
 
-  it('renders the five knobs with their defaults in the hint text', () => {
+  it('renders every choice about how often and how early', () => {
     const { container, getByLabelText } = render(<NotificationsClient {...props({ tab: 'events' })} />);
     for (const name of ['comingDueDays', 'budgetThresholdPct', 'staleImportWeeks', 'dailyHour', 'digestWeekday', 'digestHour']) {
       expect(container.querySelector(`[name="${name}"]`)).not.toBeNull();
     }
     expect((getByLabelText(/days before/i) as HTMLInputElement).defaultValue).toBe('14');
-    // Spec 2026-09-28 §2.2: this number is now the DEFAULT; each account may carry its own.
-    expect(container.textContent).toContain('an account can set its own under Settings → Accounts');
+    expect(container.textContent).toContain('An account can have its own under Accounts.');
   });
 });
 
@@ -401,25 +394,12 @@ describe('Fix: the Chat ID field explains the token-first flow while it is still
   });
 });
 
-// The page has three "Enabled" checkboxes (SMTP, Telegram, Email), all named "enabled" in
-// separate <form>s, so neither text nor name alone is unique. Scoping from the Chat ID
-// input's own <form> (unique by its #telegram-chat id) is what pins this to the Telegram one.
 function telegramEnabledCheckbox(container: HTMLElement): HTMLInputElement {
   const chatIdInput = container.querySelector('#telegram-chat') as HTMLInputElement;
   const form = chatIdInput.closest('form') as HTMLFormElement;
   return form.querySelector('input[name="enabled"]') as HTMLInputElement;
 }
 
-/**
- * v1.28.0 Lane 2 (family channels): the admin page now also renders a "Family Telegram" card
- * with its own "Family chat ID" field and "Detect family chat ID" / "Send family test message"
- * buttons -- distinctly LABELLED (see notifications-client.tsx's own comment on
- * HouseholdTelegramFields), but a loose case-insensitive regex like /chat id/i still matches
- * both "Chat ID" and "Family chat ID" as a substring, and every query below predates that
- * second card. Scoping to the `#telegram-channel` wrapper (the personal Telegram Card's own
- * id, present since before this feature) is what keeps these pinned to the PERSONAL control
- * they were written to test, the same fix telegramEnabledCheckbox above already uses.
- */
 function personalTelegram(container: HTMLElement) {
   return within(container.querySelector('#telegram-channel') as HTMLElement);
 }
@@ -514,15 +494,15 @@ describe('MUST-11.8: the guide closing line matches the rendered button label', 
   });
 });
 
-describe('§11.4: the unverified badge', () => {
-  it('shows until verified_at is set', () => {
+describe('§11.4: an email address nobody has tried', () => {
+  it('says so until a test has gone through', () => {
     const unverified = render(<NotificationsClient {...props({ targets: { telegram: null, email: target() } })} />);
-    expect(unverified.container.textContent).toContain('Unverified');
+    expect(unverified.container.textContent).toContain('Not tested yet');
     cleanup();
     const verified = render(
       <NotificationsClient {...props({ targets: { telegram: null, email: target({ verifiedAt: '2026-08-17T12:00:00.000Z' }) } })} />,
     );
-    expect(verified.container.textContent).not.toContain('Unverified');
+    expect(verified.container.textContent).not.toContain('Not tested yet');
   });
 });
 
@@ -553,11 +533,12 @@ describe('§11.6: recent deliveries', () => {
     expect(queryByText(/retry/i)).toBeNull();
   });
 
-  it('renders the timestamp in the app convention, not a raw ISO string', () => {
+  it('shows the household clock the server worked out, and never a raw instant', () => {
     const { container } = render(
       <NotificationsClient
         {...props({
           tab: 'deliveries',
+          when: { '2026-08-17T12:35:00.000Z': '08:35' },
           deliveries: [
             {
               id: 1,
@@ -574,7 +555,7 @@ describe('§11.6: recent deliveries', () => {
         })}
       />,
     );
-    expect(container.textContent).toContain('2026-08-17 12:35');
+    expect(container.querySelector('td[data-label="When"]')?.textContent).toBe('08:35');
     expect(container.textContent).not.toContain('2026-08-17T12:35:00.000Z');
   });
 
@@ -609,8 +590,6 @@ describe('§11.6: recent deliveries', () => {
   });
 
   it('review fix (LOW): shows an EmptyState instead of an empty table when there are zero rows', () => {
-    // The page has one other <table> (the event/channel matrix), so scope the "no table"
-    // assertion to the deliveries table specifically by checking its header cell is absent.
     const { container, queryByText } = render(<NotificationsClient {...props({ tab: 'deliveries', deliveries: [] })} />);
     expect(container.textContent).toContain('Nothing sent yet.');
     expect(queryByText('When')).toBeNull();
@@ -715,10 +694,6 @@ describe('review fix (MED): the admin payload never carries a delivery subject o
 describe('v1.15.0 (responsive rows, ruling S3): the preference matrix headline', () => {
   it('the Event cell of the first row carries cell-stack-headline', () => {
     const { container } = render(<NotificationsClient {...props({ tab: 'events' })} />);
-    // v1.29.0: the preference matrix and the (admin-only) routing matrix both now live on the
-    // Events tab, having moved off a page that used to also carry SMTP/Telegram/Email/
-    // deliveries -- none of which render a table of their own. The preference matrix is still
-    // the FIRST <table> on this tab; the routing matrix, when it renders at all, is the second.
     const matrix = container.querySelectorAll('table')[0];
     const headlineCell = matrix.querySelector('tbody tr td:first-child');
     expect(headlineCell?.className).toContain('cell-stack-headline');
@@ -736,7 +711,7 @@ describe('MUST-5.3: no credential ever reaches these props', () => {
 
   it('v1.28.0 Lane 2: the same holds for the family channel -- serialized props and the rendered token field', () => {
     const data = props({
-      tab: 'telegram',
+      tab: 'family',
       household: {
         targets: { telegram: householdTargetFixture({ secretSet: true }), email: null },
         eligibleEvents: householdEligibleEvents(),
@@ -755,37 +730,24 @@ describe('MUST-5.3: no credential ever reaches these props', () => {
   });
 });
 
-describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
-  // v1.29.0: the single "Family channels" card (one heading, three sub-sections) was split
-  // three ways across the Email/Telegram/Events tabs -- see notifications-client.tsx's own
-  // docblock beside the Family email card for why. There is no longer one render that shows
-  // every family control at once, so what used to be one assertion against one render is now
-  // one assertion per tab that actually carries it -- nothing here is weaker, each render
-  // covers exactly the sub-section its own tab now owns.
-  it('renders for an admin, and its controls are entirely absent for a member', () => {
-    const adminTelegram = render(<NotificationsClient {...props({ role: 'admin', tab: 'telegram' })} />);
-    expect(adminTelegram.container.textContent).toContain('Family Telegram');
+describe('the family channel', () => {
+  it('is one view for an admin, and none of its controls exist for a member', () => {
+    const admin = render(<NotificationsClient {...props({ role: 'admin', tab: 'family' })} />);
+    expect(admin.container.textContent).toContain('Family Telegram');
+    expect(admin.container.textContent).toContain('Family email');
+    expect(admin.container.querySelector('input[name^="household-pref:"]')).not.toBeNull();
     cleanup();
 
-    const adminEmail = render(<NotificationsClient {...props({ role: 'admin', tab: 'email' })} />);
-    expect(adminEmail.container.textContent).toContain('Family email');
-    cleanup();
-
-    const memberTelegram = render(<NotificationsClient {...props({ role: 'member', tab: 'telegram' })} />);
-    expect(memberTelegram.container.textContent).not.toContain('Family Telegram');
-    expect(memberTelegram.container.querySelector('#household-telegram-token')).toBeNull();
-    cleanup();
-
-    const memberEmail = render(<NotificationsClient {...props({ role: 'member', tab: 'email' })} />);
-    expect(memberEmail.container.textContent).not.toContain('Family email');
-    cleanup();
-
-    const memberEvents = render(<NotificationsClient {...props({ role: 'member', tab: 'events' })} />);
-    expect(memberEvents.container.querySelector('input[name^="household-pref:"]')).toBeNull();
+    for (const tab of ['events', 'email', 'telegram', 'deliveries'] as const) {
+      const member = render(<NotificationsClient {...props({ role: 'member', tab })} />);
+      expect(member.container.querySelector('[id^="household-"], input[name^="household-pref:"]')).toBeNull();
+      expect(member.container.textContent).not.toContain('Family');
+      cleanup();
+    }
   });
 
   it('a member sees nothing about the family channel when nothing is routed away from them -- no zero state', () => {
-    const { container } = render(<NotificationsClient {...props({ role: 'member', tab: 'email' })} />);
+    const { container } = render(<NotificationsClient {...props({ role: 'member', tab: 'events' })} />);
     expect(container.textContent).not.toContain('Family channel');
   });
 
@@ -796,7 +758,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
       <NotificationsClient
         {...props({
           role: 'member',
-          tab: 'email',
+          tab: 'events',
           household: {
             targets: null,
             eligibleEvents: eligible,
@@ -815,10 +777,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
   it('states the routing consequence in view, for both an admin and a member who is affected by it', () => {
     const SENTENCE =
       "Turn one of these on and that event goes to the family channel instead of to each person's own notifications — not both.";
-    // For an admin the sentence sits beside the routing matrix (Events tab); for an affected
-    // member it sits on the read-only summary card (Email tab) -- the two places that sentence
-    // now lives since the split.
-    const admin = render(<NotificationsClient {...props({ role: 'admin', tab: 'events' })} />);
+    const admin = render(<NotificationsClient {...props({ role: 'admin', tab: 'family' })} />);
     expect(admin.container.textContent).toContain(SENTENCE);
     cleanup();
 
@@ -828,7 +787,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
       <NotificationsClient
         {...props({
           role: 'member',
-          tab: 'email',
+          tab: 'events',
           household: { targets: null, eligibleEvents: eligible, prefs: { [comingDue.id]: { telegram: false, email: true } } },
         })}
       />,
@@ -840,7 +799,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
     const eligible = householdEligibleEvents();
     const { container } = render(
       <NotificationsClient
-        {...props({ tab: 'events', household: { targets: { telegram: null, email: null }, eligibleEvents: eligible, prefs: {} } })}
+        {...props({ tab: 'family', household: { targets: { telegram: null, email: null }, eligibleEvents: eligible, prefs: {} } })}
       />,
     );
     for (const event of eligible) {
@@ -860,7 +819,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
     const { container } = render(
       <NotificationsClient
         {...props({
-          tab: 'events',
+          tab: 'family',
           household: { targets: { telegram: null, email: householdTargetFixture({ channel: 'email' }) }, eligibleEvents: eligible, prefs: {} },
         })}
       />,
@@ -868,7 +827,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
     const telegramBox = container.querySelector(`input[name="household-pref:${comingDue.id}:telegram"]`) as HTMLInputElement;
     const emailBox = container.querySelector(`input[name="household-pref:${comingDue.id}:email"]`) as HTMLInputElement;
     expect(telegramBox.disabled).toBe(true);
-    expect(telegramBox.title).toBe('Set up this channel first.');
+    expect(document.getElementById(telegramBox.getAttribute('aria-describedby') ?? '')?.textContent).toContain('Not set up yet: Telegram');
     expect(emailBox.disabled).toBe(false);
   });
 
@@ -878,7 +837,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
     const { container, getByText } = render(
       <NotificationsClient
         {...props({
-          tab: 'telegram',
+          tab: 'family',
           household: {
             targets: { telegram: householdTargetFixture(), email: null },
             eligibleEvents: eligible,
@@ -887,9 +846,6 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
         })}
       />,
     );
-    // Exactly one "Remove" button exists before the dialog opens: the personal Telegram card
-    // renders none of its own (its target is null in this fixture), so this is the family
-    // Telegram one.
     fireEvent.click(getByText('Remove'));
     const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
     expect(dialog).not.toBeNull();
@@ -909,7 +865,7 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
   });
 
   it('setting a family Telegram channel submits to saveHouseholdTelegramTargetAction', async () => {
-    const { container } = render(<NotificationsClient {...props({ tab: 'telegram' })} />);
+    const { container } = render(<NotificationsClient {...props({ tab: 'family' })} />);
     const tokenField = container.querySelector('#household-telegram-token') as HTMLInputElement;
     const chatField = container.querySelector('#household-telegram-chat') as HTMLInputElement;
     fireEvent.change(tokenField, { target: { value: '123456789:AAHk3f-EXAMPLE-tokenxxxxxxxxxxxxxxxxxx' } });
@@ -923,20 +879,20 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
     expect(submitted.get('botToken')).toBe('123456789:AAHk3f-EXAMPLE-tokenxxxxxxxxxxxxxxxxxx');
   });
 
-  it('toggling a routing checkbox and saving submits to saveHouseholdPreferencesAction', async () => {
+  it('ticking a box saves at once, with no Save button', async () => {
     const eligible = householdEligibleEvents();
     const comingDue = eligible.find((event) => event.id === 'coming_due')!;
     const { container } = render(
       <NotificationsClient
         {...props({
-          tab: 'events',
+          tab: 'family',
           household: { targets: { telegram: null, email: householdTargetFixture({ channel: 'email' }) }, eligibleEvents: eligible, prefs: {} },
         })}
       />,
     );
     const emailBox = container.querySelector(`input[name="household-pref:${comingDue.id}:email"]`) as HTMLInputElement;
     fireEvent.click(emailBox);
-    fireEvent.click(emailBox.closest('form')!.querySelector('button[type="submit"]')!);
+    expect(emailBox.closest('form')!.querySelector('button[type="submit"]')).toBeNull();
 
     const actionsModule = await import('@/app/(app)/settings/notifications/actions');
     await waitFor(() => expect(actionsModule.saveHouseholdPreferencesAction).toHaveBeenCalledTimes(1));
@@ -945,75 +901,88 @@ describe('v1.28.0 Lane 2 / v1.29.0 split: the family channel cards', () => {
   });
 });
 
-describe('v1.29.0: four URL-driven tabs', () => {
-  it('isNotificationTab accepts exactly the four tab values and rejects anything else', () => {
-    expect(isNotificationTab('email')).toBe(true);
-    expect(isNotificationTab('telegram')).toBe(true);
-    expect(isNotificationTab('events')).toBe(true);
-    expect(isNotificationTab('deliveries')).toBe(true);
-    expect(isNotificationTab('sms')).toBe(false);
-    expect(isNotificationTab('')).toBe(false);
-    expect(isNotificationTab(undefined)).toBe(false);
-    expect(isNotificationTab(42)).toBe(false);
+describe('the views', () => {
+  it('opens what the address names, and the first one for anything else', () => {
+    for (const tab of ['events', 'email', 'telegram', 'family', 'deliveries']) expect(openTab(tab, 'admin')).toBe(tab);
+    for (const other of ['sms', '', undefined, 42]) expect(openTab(other, 'admin')).toBe('events');
+    expect(openTab('family', 'member')).toBe('events');
   });
 
-  it('each tab renders its own distinctive heading and none of the others', () => {
-    const email = render(<NotificationsClient {...props({ tab: 'email' })} />);
-    expect(email.container.textContent).toContain('Outbound email (SMTP)');
-    expect(email.container.textContent).not.toContain('What you get told about');
-    expect(email.container.textContent).not.toContain('Recent deliveries');
-    cleanup();
-
-    const telegram = render(<NotificationsClient {...props({ tab: 'telegram' })} />);
-    expect(telegram.container.textContent).toContain('Family Telegram');
-    expect(telegram.container.textContent).not.toContain('Outbound email (SMTP)');
-    expect(telegram.container.textContent).not.toContain('What you get told about');
-    cleanup();
-
-    const events = render(<NotificationsClient {...props({ tab: 'events' })} />);
-    expect(events.container.textContent).toContain('What you get told about');
-    expect(events.container.textContent).not.toContain('Recent deliveries');
-    expect(events.container.textContent).not.toContain('Outbound email (SMTP)');
-    cleanup();
-
-    const deliveries = render(<NotificationsClient {...props({ tab: 'deliveries' })} />);
-    expect(deliveries.container.textContent).toContain('Recent deliveries');
-    expect(deliveries.container.textContent).not.toContain('What you get told about');
-    expect(deliveries.container.textContent).not.toContain('Outbound email (SMTP)');
+  it('each shows its own part and none of the others', () => {
+    const own = {
+      events: 'Tell me when',
+      email: 'My email',
+      telegram: 'My Telegram',
+      family: 'Send here instead',
+      deliveries: 'Recent messages',
+    } as const;
+    for (const tab of Object.keys(own) as (keyof typeof own)[]) {
+      const { container } = render(<NotificationsClient {...props({ tab })} />);
+      const headings = [...container.querySelectorAll('h2')].map((node) => node.textContent);
+      for (const [other, heading] of Object.entries(own)) {
+        expect({ tab, heading, shown: headings.includes(heading) }).toEqual({ tab, heading, shown: other === tab });
+      }
+      cleanup();
+    }
   });
 
-  it('the PillNav marks exactly one option aria-current="page", matching the passed tab', () => {
-    const { container } = render(<NotificationsClient {...props({ tab: 'events' })} />);
-    const current = container.querySelectorAll('nav a[aria-current="page"]');
-    expect(current).toHaveLength(1);
-    expect(current[0]?.textContent).toBe('Events');
-  });
-
-  it('the PillNav renders all four options in order, each linking to its own ?tab=', () => {
-    const { container } = render(<NotificationsClient {...props({ tab: 'email' })} />);
-    const nav = container.querySelector('nav[aria-label="Which notification settings to show"]') as HTMLElement;
-    const links = within(nav).getAllByRole('link');
-    expect(links.map((link) => link.textContent)).toEqual(['Email', 'Telegram', 'Events', 'Deliveries']);
-    expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      '/settings/notifications?tab=email',
-      '/settings/notifications?tab=telegram',
-      '/settings/notifications?tab=events',
-      '/settings/notifications?tab=deliveries',
+  it('are links in order, with the open one marked', () => {
+    const { getByRole } = render(<NotificationsClient {...props({ tab: 'events' })} />);
+    const links = within(getByRole('navigation', { name: 'What I am told about' })).getAllByRole('link');
+    expect(links.map((link) => link.textContent)).toEqual(['What and when', 'Email', 'Telegram', 'Family channel', 'Sent']);
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(
+      ['events', 'email', 'telegram', 'family', 'deliveries'].map((tab) => `/settings/notifications?tab=${tab}`),
+    );
+    expect(links.filter((link) => link.getAttribute('aria-current') === 'page').map((link) => link.textContent)).toEqual([
+      'What and when',
     ]);
-  });
-
-  it('a member on the Email tab does not see the "Outbound email (SMTP)" heading', () => {
-    const { container } = render(<NotificationsClient {...props({ role: 'member', tab: 'email' })} />);
-    expect(container.textContent).not.toContain('Outbound email (SMTP)');
   });
 });
 
-/**
- * Review F5. Twenty-nine preferences in one flat run: "Coming due" next to "New sign-in" next to
- * "Loan interest posted". A household deciding what it wants to hear about had to read every line
- * to find the three it cared about.
- */
-describe('F5: the preferences are grouped', () => {
+describe('what and when saves itself', () => {
+  const withEmail = () => props({ tab: 'events', targets: { telegram: null, email: target() } });
+
+  it('sends the whole form on a tick, so one save never drops another', async () => {
+    const actions = await import('@/app/(app)/settings/notifications/actions');
+    const { container, getByRole } = render(<NotificationsClient {...withEmail()} />);
+    const box = (id: string) => container.querySelector(`input[name="pref:${id}:email"]`) as HTMLInputElement;
+    expect(box('budget_exceeded').checked).toBe(true);
+
+    fireEvent.click(box('budget_exceeded'));
+    fireEvent.click(box('new_signin'));
+    await waitFor(() => expect(actions.savePreferencesAction).toHaveBeenCalledTimes(2));
+    const last = vi.mocked(actions.savePreferencesAction).mock.calls[1]![1];
+    expect(last.has('pref:budget_exceeded:email')).toBe(false);
+    expect(last.get('comingDueDays')).toBe('14');
+    expect(last.get('summaryFrequency')).toBe('weekly');
+    await waitFor(() => expect(getByRole('status').textContent).toContain('Saved'));
+  });
+
+  it('sends a typed number when the field is left, not on every key', async () => {
+    const actions = await import('@/app/(app)/settings/notifications/actions');
+    const { getByLabelText } = render(<NotificationsClient {...withEmail()} />);
+    const days = getByLabelText(/days before/i);
+    fireEvent.blur(days);
+    fireEvent.change(days, { target: { value: '2' } });
+    fireEvent.change(days, { target: { value: '21' } });
+    expect(actions.savePreferencesAction).not.toHaveBeenCalled();
+    fireEvent.blur(days);
+    await waitFor(() => expect(actions.savePreferencesAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(actions.savePreferencesAction).mock.calls[0]![1].get('comingDueDays')).toBe('21');
+  });
+
+  it('says why when a number is refused', async () => {
+    const actions = await import('@/app/(app)/settings/notifications/actions');
+    vi.mocked(actions.savePreferencesAction).mockResolvedValueOnce({ error: 'Too big: expected number to be <=365' });
+    const { getByLabelText, findByText } = render(<NotificationsClient {...withEmail()} />);
+    const days = getByLabelText(/days before/i);
+    fireEvent.change(days, { target: { value: '400' } });
+    fireEvent.blur(days);
+    expect(await findByText('Too big: expected number to be <=365')).toBeTruthy();
+  });
+});
+
+describe('the preferences are grouped', () => {
   it('renders one heading per group, in order', () => {
     const { container } = render(<NotificationsClient {...props({ tab: 'events' })} />);
     const headings = [...container.querySelectorAll('th[scope="rowgroup"]')].map(
