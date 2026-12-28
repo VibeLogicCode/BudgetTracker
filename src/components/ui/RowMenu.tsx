@@ -248,12 +248,26 @@ export function RowMenuDivider() {
   return <div role="separator" className="my-1 border-t border-line" />;
 }
 
-export function RowMenuLink({ href, danger, children }: { href: string; danger?: boolean; children: ReactNode }) {
+export function RowMenuLink({
+  href,
+  danger,
+  download,
+  children,
+}: {
+  href: string;
+  danger?: boolean;
+  /** A file to fetch: a plain anchor, which the router neither prefetches nor navigates to. */
+  download?: boolean;
+  children: ReactNode;
+}) {
   const close = useRowMenuClose();
-  return (
-    <Link href={href} role="menuitem" tabIndex={-1} onClick={() => close()} className={itemClass(danger)}>
+  const props = { href, role: 'menuitem', tabIndex: -1, onClick: () => close(), className: itemClass(danger) };
+  return download ? (
+    <a {...props} download>
       {children}
-    </Link>
+    </a>
+  ) : (
+    <Link {...props}>{children}</Link>
   );
 }
 

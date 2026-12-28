@@ -27,7 +27,7 @@ export interface SavingsChartRow extends MonthTrendRow {
  * tested directly, without mounting the chart: jsdom has no layout engine, so
  * ResponsiveContainer always measures 0x0 here and renders none of its children -- the same
  * limitation every other chart in this codebase already works around by not asserting on chart
- * internals in tests (see reports-client.test.tsx and reports.test.tsx).
+ * internals in tests (see tests/components/SavingsChart.test.tsx).
  */
 export interface SavingsSeriesPoint {
   month: string;

@@ -7,6 +7,8 @@ export interface ActionMenuItem {
   /** Give one of `onSelect` or `href`. */
   onSelect?: () => void;
   href?: string;
+  /** `href` is a file to fetch, not a page: a plain link, so nothing prefetches it. */
+  download?: boolean;
   /** Takes something away for good. Drawn red, last, under a divider, wherever it was given. */
   danger?: boolean;
 }
@@ -33,9 +35,9 @@ export function ActionMenu({
   );
 }
 
-function menuItem({ label, onSelect, href, danger }: ActionMenuItem) {
+function menuItem({ label, onSelect, href, download, danger }: ActionMenuItem) {
   return href !== undefined ? (
-    <RowMenuLink key={label} href={href} danger={danger}>
+    <RowMenuLink key={label} href={href} download={download} danger={danger}>
       {label}
     </RowMenuLink>
   ) : (

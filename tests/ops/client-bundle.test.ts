@@ -213,7 +213,7 @@ describe("a 'use client' file never value-imports the database/server module gra
 
   it('finds at least the known client components (a scan that matches nothing proves nothing)', () => {
     expect(clientFiles.length).toBeGreaterThanOrEqual(30);
-    expect(clientFiles).toContain('src/app/(app)/reports/reports-client.tsx');
+    expect(clientFiles).toContain('src/app/(app)/reports/filters.tsx');
   });
 
   // The real bug this guard exists for (client-bundle fix, 2026-08-23): reports-client.tsx

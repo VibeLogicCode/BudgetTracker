@@ -87,3 +87,13 @@ describe('ActionMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'Import statements' }).getAttribute('href')).toBe('/import');
   });
 });
+
+describe('ActionMenu downloads', () => {
+  it('draws a file to fetch as a plain download link', () => {
+    render(<ActionMenu label="Export" items={[{ label: 'Spreadsheet', href: '/api/reports/export', download: true }]} />);
+    open('Export');
+    const item = within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Spreadsheet' });
+    expect(item.getAttribute('href')).toBe('/api/reports/export');
+    expect(item.hasAttribute('download')).toBe(true);
+  });
+});

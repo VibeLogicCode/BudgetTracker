@@ -46,18 +46,3 @@ export const NetWorthChart = dynamic(() => import('./NetWorthChart').then((m) =>
   ssr: false,
   loading: () => <ChartSkeleton height={260} />,
 });
-
-export const CategoryBarChart = dynamic(() => import('./CategoryBarChart').then((m) => m.CategoryBarChart), {
-  ssr: false,
-  loading: () => <ChartSkeleton height={320} />,
-});
-
-export const DebtTrendChart = dynamic(() => import('./DebtTrendChart').then((m) => m.DebtTrendChart), {
-  ssr: false,
-  loading: () => <ChartSkeleton height={260} />,
-});
-
-export const CashflowChart = dynamic(() => import('./CashflowChart').then((m) => m.CashflowChart), {
-  ssr: false,
-  loading: () => <ChartSkeleton height={260} />,
-});
