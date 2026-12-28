@@ -30,7 +30,7 @@ vi.mock('@/app/(app)/settings/merchant-rules/preset-actions', () => ({
   installCanadianPackAction: vi.fn(),
   removeCanadianPackAction: vi.fn(),
 }));
-vi.mock('@/app/(app)/settings/merchant-rules/store-actions', () => ({ setStoreNextTimeAction: vi.fn(), undoStoreAction: vi.fn() }));
+vi.mock('@/app/(app)/settings/merchant-rules/store-actions', () => ({ seenSwitchedAction: vi.fn(), setStoreNextTimeAction: vi.fn(), undoStoreAction: vi.fn() }));
 
 beforeEach(() => {
   vi.mocked(countRuleRowsAction).mockResolvedValue({ undoes: 0, sendsBack: 0 });
@@ -119,7 +119,7 @@ function show({
     more: { text: [], amount: [], person: [], name: [], transfer: [], bill: [], ...more },
     ...over,
   });
-  const page = (shown: RememberedRules) => <RulesClient rules={shown} categories={CATEGORIES} people={PEOPLE} pack={pack} search={search} />;
+  const page = (shown: RememberedRules) => <RulesClient rules={shown} switched={[]} categories={CATEGORIES} people={PEOPLE} pack={pack} search={search} />;
   const view = render(page(rules()));
   return { ...view, then: (over: Partial<RememberedRules>) => view.rerender(page(rules(over))) };
 }

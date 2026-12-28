@@ -56,7 +56,8 @@ export function homeTodo(input: {
   const admin = viewer.role === 'admin';
   return [
     ...reviewLine(input.reviewCount),
-    ...switchedLine(input.switched),
+    // Only an admin can open the list it leads to. A member is asked about these stores in Review.
+    ...(admin ? switchedLine(input.switched) : []),
     ...billLines(bills, today),
     ...importLine(viewer, now, tz, today),
     ...findingLines(bills, viewer, today),

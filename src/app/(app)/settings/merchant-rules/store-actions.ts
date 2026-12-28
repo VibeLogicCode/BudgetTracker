@@ -1,14 +1,16 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireAdmin } from '@/lib/auth/session';
 import { listCategories } from '@/lib/categories';
 import { alwaysAskSendBackIds, applyRuleNow, buildContext, eligibleForRerun, sendAlwaysAskRowsToReview } from '@/lib/categorize/engine';
-import { setNextTime } from '@/lib/categorize/next-time';
+import { acknowledgeSwitched, setNextTime, switchedStores } from '@/lib/categorize/next-time';
 import type { MerchantRuleRecord } from '@/lib/categorize/rules';
 import { storeName, storeRuleFor } from '@/lib/categorize/stores';
 import { captureBefore, recordChange, undoChanges } from '@/lib/changes';
+import { PLACES } from '@/lib/places';
 import { z } from '@/lib/zod';
 import { revalidateRules, transactionsWord } from './revalidate';
 
@@ -88,4 +90,22 @@ export async function undoStoreAction(_prev: StoreActionState, formData: FormDat
   if (!result.ok) return { error: result.error };
   revalidateRules();
   return { message: 'Undone.' };
+}
+
+const shownStores = z.array(z.string().max(500)).max(10_000);
+
+/**
+ * This admin has the stores that now ask in front of them, so Home stops naming those. The page
+ * sends this once it is on screen: a write while it is drawn would let a link's prefetch clear the line.
+ */
+export async function seenSwitchedAction(keys: string[]): Promise<void> {
+  if (!isSameOrigin(await headers())) return;
+  const admin = await requireAdmin();
+  const shown = shownStores.safeParse(keys);
+  if (!shown.success) return;
+  const unseen = switchedStores(admin);
+  // A store that started to ask after the page was drawn was not on it, so the line stays.
+  if (unseen.length === 0 || unseen.some((store) => !shown.data.includes(store.key))) return;
+  acknowledgeSwitched(admin, new Date());
+  revalidatePath(PLACES.home.href);
 }

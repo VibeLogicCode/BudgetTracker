@@ -201,6 +201,12 @@ describe('the to-do list on Home', () => {
     }
   });
 
+  it('names the stores that now ask to an admin only, who can open the list', () => {
+    settledHousehold();
+    const member = { id: s.sam, role: 'member', visibility: 'household' } as const;
+    expect(kinds(todo({ viewer: member, reviewCount: 3, switched: [{ name: 'Amazon' }] }))).toEqual(['review']);
+  });
+
   it('gives a self-only member nothing', () => {
     imported(s.chequing, '2026-10-08');
     s.row({ date: '2026-12-08', cents: -2300, person: s.sam });

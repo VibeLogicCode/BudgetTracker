@@ -17,7 +17,7 @@ import { setRuleDisabledAction } from './actions';
 import type { EditableRule, RememberedRules, RuleLine, StoreLine } from './lines';
 import { PresetPackRow, type PresetPack } from './preset-pack';
 import { DeleteRule, EditStore, RerunRules, RuleForm, type PersonChoice } from './rule-dialogs';
-import { setStoreNextTimeAction, undoStoreAction } from './store-actions';
+import { seenSwitchedAction, setStoreNextTimeAction, undoStoreAction } from './store-actions';
 import { KIND_GROUPS } from './words';
 
 const PAGE = 30;
@@ -33,12 +33,15 @@ const ruleText = (line: RuleLine) => `${line.rule.pattern} ${line.title} ${line.
 
 export function RulesClient({
   rules,
+  switched,
   categories,
   people,
   pack,
   search,
 }: {
   rules: RememberedRules;
+  /** The stores the app made ask since this person last looked: the ones Home names. */
+  switched: string[];
   categories: CategoryRecord[];
   people: PersonChoice[];
   pack: PresetPack;
@@ -54,16 +57,19 @@ export function RulesClient({
   const follow = useMovedStore(rules, dialog !== null);
 
   const wanted = query.trim().toUpperCase();
+  const news = useSeenOnce(switched, wanted === '');
   const finds = (text: string) => text.toUpperCase().includes(wanted);
   const categoryOf = (line: StoreLine) => categories.find((category) => String(category.id) === line.nextTime)?.name ?? '';
   const findsStore = (line: StoreLine) => finds(`${line.name} ${line.merchant} ${categoryOf(line)}`);
-  const ask = rules.ask.filter(findsStore);
+  const asking = rules.ask.filter(findsStore);
+  const nowAsk = asking.filter((line) => news.includes(line.merchant));
+  const ask = asking.filter((line) => !news.includes(line.merchant));
   const file = rules.file.filter(findsStore);
   const preset = rules.preset.filter((line) => finds(ruleText(line)));
   const groups = KIND_GROUPS.map((group) => ({ ...group, lines: rules.more[group.id].filter((line) => finds(ruleText(line))) })).filter((group) => group.lines.length > 0);
   const moreCount = groups.reduce((sum, group) => sum + group.lines.length, 0);
   const stores = rules.ask.length + rules.file.length;
-  const nothing = wanted !== '' && ask.length + file.length + preset.length + moreCount === 0;
+  const nothing = wanted !== '' && asking.length + file.length + preset.length + moreCount === 0;
 
   const ruleMenu = (name: string, rule: EditableRule, onEdit: (() => void) | null, mixed = false) => {
     const items: ActionMenuItem[] = [
@@ -156,6 +162,13 @@ export function RulesClient({
         </EmptyState>
       ) : null}
 
+      {nowAsk.length > 0 ? (
+        <Section title="Now ask each time" id="now-ask">
+          <Paged key={wanted} lines={nowAsk}>
+            {storeRow}
+          </Paged>
+        </Section>
+      ) : null}
       {ask.length > 0 ? (
         <Section title="Stores that ask" id="ask">
           <Paged key={wanted} lines={ask}>
@@ -223,6 +236,22 @@ export function RulesClient({
       {note}
     </SettingsFrame>
   );
+}
+
+/**
+ * The stores that are news on this visit. Showing them all is what clears the line on Home, and they
+ * stay news until the page is left, though that very answer draws the page again without them.
+ */
+function useSeenOnce(switched: string[], showsAll: boolean): string[] {
+  const [news] = useState(switched);
+  const told = useRef(false);
+  useEffect(() => {
+    if (!showsAll || news.length === 0 || told.current) return;
+    told.current = true;
+    // Lost on the way, the line stays on Home, and the next visit clears it.
+    seenSwitchedAction(news).catch(() => undefined);
+  }, [news, showsAll]);
+  return news;
 }
 
 /**

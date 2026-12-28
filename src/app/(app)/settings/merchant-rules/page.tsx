@@ -2,6 +2,7 @@ import { requireAdmin } from '@/lib/auth/session';
 import { listUsers } from '@/lib/auth/users';
 import { canadianPackState, canadianPackUpdateDiff, previewCanadianPackInstall, previewCanadianPackRemoval } from '@/lib/canadian-pack';
 import { listCategories } from '@/lib/categories';
+import { switchedStores } from '@/lib/categorize/next-time';
 import { rememberedRules } from './lines';
 import type { PresetPack } from './preset-pack';
 import { RulesClient } from './rules-client';
@@ -21,7 +22,7 @@ function presetPack(): PresetPack {
 
 /** `?q=` fills the search box: a transaction links here to the rule that named or filed it. */
 export default async function RememberedRulesPage({ searchParams }: { searchParams: Promise<{ q?: string | string[] }> }) {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const { q } = await searchParams;
   const search = (Array.isArray(q) ? q[0] : q) ?? '';
 
@@ -31,6 +32,14 @@ export default async function RememberedRulesPage({ searchParams }: { searchPara
 
   return (
     // A link with another search opens the page afresh, folded groups included.
-    <RulesClient key={search} rules={rememberedRules({ categories, people })} categories={categories} people={people} pack={presetPack()} search={search} />
+    <RulesClient
+      key={search}
+      rules={rememberedRules({ categories, people })}
+      switched={switchedStores(admin).map((store) => store.key)}
+      categories={categories}
+      people={people}
+      pack={presetPack()}
+      search={search}
+    />
   );
 }
