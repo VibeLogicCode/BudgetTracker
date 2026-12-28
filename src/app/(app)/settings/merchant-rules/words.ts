@@ -8,7 +8,7 @@ import type { KindGroup } from './lines';
 export function amountWords(minCents: number | null, maxCents: number | null): string | null {
   if (minCents !== null && maxCents !== null) return `${formatCents(minCents)} – ${formatCents(maxCents)}`;
   if (minCents !== null) return `${formatCents(minCents)} or more`;
-  return maxCents === null ? null : `Up to ${formatCents(maxCents)}`;
+  return maxCents === null ? null : `up to ${formatCents(maxCents)}`;
 }
 
 /** Cents as an amount field holds them, and '' for an open side. */

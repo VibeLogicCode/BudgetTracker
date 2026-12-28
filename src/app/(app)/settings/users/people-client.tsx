@@ -12,6 +12,7 @@ import { Notice } from '@/components/ui/Notice';
 import { RowDialog } from '@/components/ui/RowDialog';
 import type { UserRecord } from '@/lib/auth/users';
 import { PLACES } from '@/lib/places';
+import { factLine } from '../fact-line';
 import { Row, Rows, RowText, SettingsFrame } from '../parts';
 import { FormDialog, useRowActions, type FormAction } from '../row-actions';
 import {
@@ -28,13 +29,11 @@ import {
 function detailOf(person: UserRecord): string {
   if (!person.isActive) return 'Deactivated';
   if (!person.canSignIn) return 'Does not sign in';
-  return [
-    person.role === 'admin' ? 'Admin' : 'Member',
-    person.visibility === 'self' ? 'Sees only their own transactions' : 'Sees everything',
-    person.totpEnabled ? 'Two-step sign-in on' : null,
-  ]
-    .filter((part) => part !== null)
-    .join(' · ');
+  return factLine([
+    person.role === 'admin' ? 'admin' : 'member',
+    person.visibility === 'self' ? 'sees only their own transactions' : 'sees everything',
+    person.totpEnabled ? 'two-step sign-in on' : null,
+  ]);
 }
 
 /** A person who signs in needs a first password and a role; one who does not needs neither. */

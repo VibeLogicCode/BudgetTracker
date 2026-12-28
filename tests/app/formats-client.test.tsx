@@ -50,7 +50,7 @@ describe('Bank file formats', () => {
 
   it('says whether a format is off, whose it is and who uses it', () => {
     render(<FormatsClient formats={[format({ isActive: false, isBuiltin: true, usage: { accounts: 2, imports: 5 } })]} />);
-    expect(screen.getByText('Off · Corner Bank · Came with the app · Used by 2 accounts')).toBeTruthy();
+    expect(screen.getByText('Off, Corner Bank, came with the app, used by 2 accounts')).toBeTruthy();
   });
 
   it('puts Delete last, and only on a format of your own', () => {

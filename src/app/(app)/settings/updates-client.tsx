@@ -380,13 +380,13 @@ export function UpdatesClient(props: UpdatesViewProps) {
                 {resolved.lastSuccessAt === null
                   ? 'No successful check yet'
                   : `Last successful check ${stamp(resolved.lastSuccessAt)}`}
-                {props.lastAppliedAt === null ? null : ` · last updated ${stamp(props.lastAppliedAt)}`}
+                {props.lastAppliedAt === null ? null : `, last updated ${stamp(props.lastAppliedAt)}`}
               </>
             ) : (
               <>
                 Last checked {stamp(resolved.lastCheckedAt)}
-                {resolved.latestPublishedAt === null ? null : ` · published ${stamp(resolved.latestPublishedAt)}`}
-                {props.lastAppliedAt === null ? null : ` · last updated ${stamp(props.lastAppliedAt)}`}
+                {resolved.latestPublishedAt === null ? null : `, published ${stamp(resolved.latestPublishedAt)}`}
+                {props.lastAppliedAt === null ? null : `, last updated ${stamp(props.lastAppliedAt)}`}
               </>
             )}
           </p>

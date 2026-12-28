@@ -68,9 +68,9 @@ describe('Accounts: the list', () => {
       account({ id: 3, name: 'Old one', isActive: false, institution: '' }),
     );
     expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
-      'ChequingChequing · Corner Bank · Shared$1,234.56on Aug 15More',
-      expect.stringMatching(/^VisaCredit card · Corner Bank · Alex.\$450\.00on Dec 31, 2025More$/),
-      'Old oneHidden · Chequing · SharedNo balance yetMore',
+      'ChequingChequing, Corner Bank, Shared$1,234.56on Aug 15More',
+      expect.stringMatching(/^VisaCredit card, Corner Bank, Alex.\$450\.00on Dec 31, 2025More$/),
+      'Old oneHidden, chequing, SharedNo balance yetMore',
     ]);
   });
 
@@ -78,7 +78,17 @@ describe('Accounts: the list', () => {
     show(account({ latestBalanceCents: 97500, latestBalanceDate: '2026-08-01', latestBalanceMovedCents: -2500 }));
     expect(screen.getByText('$975.00')).toBeTruthy();
     expect(screen.queryByText('on Aug 1')).toBeNull();
-    expect(screen.getByText('now, from Aug 1')).toBeTruthy();
+    expect(screen.getByText('Based on Aug 1')).toBeTruthy();
+  });
+
+  it('leaves the date off a balance from today or yesterday', () => {
+    show(
+      account({ latestBalanceCents: 97500, latestBalanceDate: '2026-08-22' }),
+      account({ id: 2, name: 'Visa', latestBalanceCents: -45000, latestBalanceDate: '2026-08-21', latestBalanceMovedCents: -2500 }),
+      account({ id: 3, name: 'Savings', latestBalanceCents: 100, latestBalanceDate: '2026-08-20', latestBalanceMovedCents: 50 }),
+    );
+    expect(screen.queryByText(/Aug 2[12]/)).toBeNull();
+    expect(screen.getByText('Based on Aug 20')).toBeTruthy();
   });
 
   it('shows each stretch where the statement and the transactions disagree', () => {

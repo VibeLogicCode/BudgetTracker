@@ -445,7 +445,7 @@ describe('ConnectionsClient — choose the start date, then link', () => {
       />,
     );
     expect(getByText(/from May 29/)).toBeTruthy();
-    expect(queryAllByText(/· from /)).toHaveLength(1);
+    expect(queryAllByText(/, from /)).toHaveLength(1);
   });
 });
 

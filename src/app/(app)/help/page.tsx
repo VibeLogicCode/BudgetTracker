@@ -116,7 +116,7 @@ function Household() {
         </p>
         <ul className={`flex list-disc flex-col gap-2 pl-5 ${TEXT}`}>
           <li>
-            <b>Check the list.</b> Each line is one store, with a category filled in. Change what is wrong, then press Accept. Every
+            <b>Check and accept.</b> Each line is one store, with a category filled in. Change what is wrong, then press Accept. Every
             ticked line is filed at once.
           </li>
           <li>

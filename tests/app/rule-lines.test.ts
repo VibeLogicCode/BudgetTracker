@@ -77,7 +77,7 @@ describe('Remembered rules: stores', () => {
     expect(read().ask).toEqual([]);
     home.buy('GIANT TIGER', 3);
     expect(read().ask).toMatchObject([
-      { name: 'GIANT TIGER', merchant: 'GIANT TIGER', nextTime: 'ask', detail: 'Asks unless you say otherwise · 3 transactions', rule: null, mixed: true },
+      { name: 'GIANT TIGER', merchant: 'GIANT TIGER', nextTime: 'ask', detail: 'Asks unless you say otherwise, 3 transactions', rule: null, mixed: true },
     ]);
     home.nextTime('GIANT TIGER', home.category('Groceries'));
     expect(read().ask).toEqual([]);
@@ -97,7 +97,7 @@ describe('Remembered rules: stores', () => {
     if (!written.ok) throw new Error('unexpected refusal');
     home.buy('GTIGER 12');
     home.buy('GTIGER 34');
-    expect(read().ask).toMatchObject([{ name: 'Giant Tiger', detail: 'Asks unless you say otherwise · 2 transactions' }]);
+    expect(read().ask).toMatchObject([{ name: 'Giant Tiger', detail: 'Asks unless you say otherwise, 2 transactions' }]);
   });
 
   it('says why a rule is not in use, and offers no Next time on it', () => {
@@ -108,8 +108,8 @@ describe('Remembered rules: stores', () => {
     home.rule('NORTH MARKET', 'exact', 'category', { categoryId: groceries });
     home.rule('NORTH MARKET', 'exact', 'always_ask');
     expect(stores(read().file)).toEqual([
-      ['GREEN GROCER', null, 'Turned off · Files as Groceries'],
-      ['NORTH MARKET', null, 'Not used, because this store asks · Files as Groceries'],
+      ['GREEN GROCER', null, 'Turned off, files as Groceries'],
+      ['NORTH MARKET', null, 'Files as Groceries, not used because this store asks'],
     ]);
     expect(stores(read().ask)).toEqual([['NORTH MARKET', 'ask', null]]);
   });
@@ -162,9 +162,9 @@ describe('Remembered rules: every other rule', () => {
     expect(words).toEqual({
       text: ['Names with “E-TFR” in them: Asks every time', 'Names with the word “MARKET”: Files as Groceries'],
       amount: [
-        'INSUREMART: Files as Groceries · $125.00 – $155.00',
-        'INSUREMART: Files as Groceries · $200.00 or more',
-        'INSUREMART: Files as Groceries · Up to $50.00',
+        'INSUREMART: Files as Groceries, $125.00 – $155.00',
+        'INSUREMART: Files as Groceries, $200.00 or more',
+        'INSUREMART: Files as Groceries, up to $50.00',
       ],
       person: ['GYM ONE: For Riley', 'GYM TWO: Shared'],
       name: ["Names with “MCDONALDS” in them: Shown as McDonald's"],
@@ -184,7 +184,7 @@ describe('Remembered rules: every other rule', () => {
   it('says first that a rule is turned off', () => {
     const home = household();
     setRuleDisabledFlag(home.rule('MARKET', 'word', 'category', { categoryId: home.category('Groceries') }), true);
-    expect(read().more.text).toMatchObject([{ detail: 'Turned off · Files as Groceries', rule: { off: true } }]);
+    expect(read().more.text).toMatchObject([{ detail: 'Turned off, files as Groceries', rule: { off: true } }]);
   });
 });
 

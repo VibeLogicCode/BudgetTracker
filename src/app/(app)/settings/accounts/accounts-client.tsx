@@ -8,10 +8,11 @@ import { Field, inputClass, selectClass } from '@/components/ui/form';
 import { Money } from '@/components/ui/Money';
 import type { AccountType } from '@/lib/accounts';
 import type { Discrepancy } from '@/lib/balance-reconcile';
-import { dayLabel } from '@/lib/dates';
+import { addDaysIso, dayLabel } from '@/lib/dates';
 import { discrepancyMessage } from '@/lib/discrepancy-message';
 import { IMPORT_CADENCE_OPTIONS, cadenceFormValue, cadenceLabel } from '@/lib/import/cadence';
 import { PLACES } from '@/lib/places';
+import { factLine } from '../fact-line';
 import { Row, Rows, RowText, SettingsFrame } from '../parts';
 import { FormDialog, useRowActions } from '../row-actions';
 import { createAccountAction, setAccountActiveAction, updateAccountAction } from './actions';
@@ -113,9 +114,7 @@ export function AccountsClient({
             <Row key={account.id} wrap>
               <RowText
                 title={account.name}
-                detail={[account.isActive ? null : 'Hidden', TYPE_NAMES[account.type], account.institution || null, personOf(account)]
-                  .filter((part) => part !== null)
-                  .join(' · ')}
+                detail={factLine([account.isActive ? null : 'hidden', TYPE_NAMES[account.type].toLowerCase(), account.institution, personOf(account)])}
               />
               <Balance account={account} today={today} />
               <ActionMenu
@@ -159,16 +158,17 @@ export function AccountsClient({
   );
 }
 
-/** A figure with transactions added on top is today's, so it may not carry the statement's date as its own. */
+/** A figure with transactions added on top is today's, so it may not carry the statement's date as its own. A fresh one needs no date. */
 function Balance({ account, today }: { account: AccountRow; today: string }) {
   if (account.latestBalanceCents === null || account.latestBalanceDate === null) {
     return <span className="text-sm text-muted">No balance yet</span>;
   }
   const day = dayLabel(account.latestBalanceDate, today);
+  const fresh = account.latestBalanceDate >= addDaysIso(today, -1);
   return (
     <span className="shrink-0 text-right">
       <Money cents={account.latestBalanceCents} plain className="block" />
-      <span className="block text-sm text-muted">{account.latestBalanceMovedCents === 0 ? `on ${day}` : `now, from ${day}`}</span>
+      {fresh ? null : <span className="block text-sm text-muted">{account.latestBalanceMovedCents === 0 ? `on ${day}` : `Based on ${day}`}</span>}
     </span>
   );
 }

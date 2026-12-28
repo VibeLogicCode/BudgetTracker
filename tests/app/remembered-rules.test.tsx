@@ -263,7 +263,7 @@ describe('Remembered rules: the menu', () => {
   });
 
   it('turns a rule off at once, and a rule that is off on again', async () => {
-    show({ file: [store('GREEN GROCER'), store('BAKERY', { nextTime: null, detail: 'Turned off · Files as Groceries' }, { off: true })] });
+    show({ file: [store('GREEN GROCER'), store('BAKERY', { nextTime: null, detail: 'Turned off, files as Groceries' }, { off: true })] });
     expect(screen.queryByLabelText('Next time for BAKERY')).toBeNull();
     choose('GREEN GROCER', 'Turn off');
     await screen.findByText('Done.');
@@ -516,7 +516,7 @@ describe('Remembered rules: the preset pack', () => {
   it('removes them all after saying what goes back', async () => {
     show({ pack: { state: INSTALLED, install: null, removal: { ruleCount: 188, transactionsRevert: 24 }, update: null } });
     unfold(/^Preset rules/);
-    expect(row().textContent).toContain('188 of 190 rules · version 1');
+    expect(row().textContent).toContain('188 of 190 rules, version 1');
     choose('common Canadian stores', 'Remove all…');
     expect(dialog().textContent).toContain('Remove 188 preset rules?');
     expect(dialog().textContent).toContain('24 transactions go back to the bank’s wording. A rule you changed is yours and stays.');

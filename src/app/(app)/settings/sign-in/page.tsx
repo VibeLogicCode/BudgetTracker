@@ -7,6 +7,7 @@ import { isSelfScoped } from '@/lib/auth/viewer';
 import { localTimeLabel } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { PLACES } from '@/lib/places';
+import { factLine } from '../fact-line';
 import { Section, SettingsFrame } from '../parts';
 import { deviceName } from './device-name';
 import { Devices, type DeviceView } from './devices';
@@ -26,9 +27,7 @@ export default async function SignInPage() {
   const devices: DeviceView[] = listSessionsForUser(user.id).map((session) => ({
     id: session.id,
     name: deviceName(session.userAgent),
-    detail: [`Last used ${localTimeLabel(session.lastSeenAt, now)}`, trustProxy ? session.ip : null]
-      .filter(Boolean)
-      .join(' · '),
+    detail: factLine([`last used ${localTimeLabel(session.lastSeenAt, now)}`, trustProxy ? session.ip : null]),
     isCurrent: session.id === currentId,
   }));
 

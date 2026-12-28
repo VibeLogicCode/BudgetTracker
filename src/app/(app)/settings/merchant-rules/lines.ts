@@ -6,6 +6,7 @@ import { isBounded } from '@/lib/categorize/amount-bounds';
 import { buildContext, ruleImpactCounts, type CategorizeContext } from '@/lib/categorize/engine';
 import type { MatchType, MerchantRuleRecord, RuleKind } from '@/lib/categorize/rules';
 import { askRuleFor, isMixedStore, isStoreRule, purchaseAsks, storeKey, storeName, storeNameOfKey, storeRuleFor } from '@/lib/categorize/stores';
+import { factLine } from '../fact-line';
 import { amountWords } from './words';
 
 /** What the page needs to change a rule: its own fields, and whether a preset pack put it here. */
@@ -75,8 +76,6 @@ function editable(rule: MerchantRuleRecord): EditableRule {
   };
 }
 
-const joined = (parts: readonly (string | null)[]) => parts.filter((part) => part !== null).join(' · ');
-
 function countWords(count: number | undefined): string | null {
   return count === undefined || count === 0 ? null : `${count} ${count === 1 ? 'transaction' : 'transactions'}`;
 }
@@ -112,31 +111,31 @@ function titleOf(rule: MerchantRuleRecord): string {
 function outcomeOf(rule: MerchantRuleRecord, names: Names): string {
   switch (rule.ruleKind) {
     case 'category':
-      return rule.categoryArchived ? archivedWords(rule, names) : `Files as ${categoryName(rule.categoryId, names)}`;
+      return rule.categoryArchived ? archivedWords(rule, names) : `files as ${categoryName(rule.categoryId, names)}`;
     case 'always_ask':
-      return 'Asks every time';
+      return 'asks every time';
     case 'attribution': {
       const person = names.people.find((candidate) => candidate.id === rule.attributedUserId);
-      return person === undefined ? 'Shared' : `For ${person.name}`;
+      return person === undefined ? 'Shared' : `for ${person.name}`;
     }
     case 'rename':
-      return `Shown as ${rule.renameTo ?? ''}`;
+      return `shown as ${rule.renameTo ?? ''}`;
     case 'transfer':
-      return 'A transfer, not spending';
+      return 'a transfer, not spending';
     case 'not_transfer':
-      return 'Spending, not a transfer';
+      return 'spending, not a transfer';
     case 'recurring':
-      return 'A bill';
+      return 'a bill';
     case 'not_recurring':
-      return 'Not a bill';
+      return 'not a bill';
   }
 }
 
 function lineOf(rule: MerchantRuleRecord, names: Names, counts: ReadonlyMap<number, number>): RuleLine {
   return {
     title: titleOf(rule),
-    detail: joined([
-      rule.disabledAt === null ? null : 'Turned off',
+    detail: factLine([
+      rule.disabledAt === null ? null : 'turned off',
       outcomeOf(rule, names),
       isBounded(rule) ? amountWords(rule.amountMinCents, rule.amountMaxCents) : null,
       countWords(counts.get(rule.id)),
@@ -154,14 +153,14 @@ function storeLineOf(rule: MerchantRuleRecord, names: Names, counts: ReadonlyMap
     merchant: rule.pattern,
     name: storeNameOfKey(key, ctx),
     detail:
-      joined([
-        off ? 'Turned off' : null,
-        silenced ? 'Not used, because this store asks' : null,
+      factLine([
+        off ? 'turned off' : null,
         // Without its select the row has to say what the rule was for.
         off || silenced ? outcomeOf(rule, names) : null,
-        !off && rule.categoryArchived ? archivedWords(rule, names) : null,
-        rule.pattern === key ? null : `Only for “${rule.pattern}”`,
-        rule.switchedFrom === null ? null : `Filed as ${categoryName(rule.switchedFrom, names)} before`,
+        silenced ? 'not used because this store asks' : null,
+        !off && !silenced && rule.categoryArchived ? archivedWords(rule, names) : null,
+        rule.pattern === key ? null : `only for “${rule.pattern}”`,
+        rule.switchedFrom === null ? null : `filed as ${categoryName(rule.switchedFrom, names)} before`,
         countWords(counts.get(rule.id)),
       ]) || null,
     nextTime: off || silenced ? null : rule.ruleKind === 'always_ask' ? 'ask' : String(rule.categoryId),
@@ -190,7 +189,7 @@ function storesOnTheList(ctx: CategorizeContext): StoreLine[] {
     id: `list-${key}`,
     merchant: store.merchant,
     name: store.name,
-    detail: joined(['Asks unless you say otherwise', countWords(store.count)]),
+    detail: factLine(['asks unless you say otherwise', countWords(store.count)]),
     nextTime: 'ask',
     rule: null,
     mixed: true,

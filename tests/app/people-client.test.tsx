@@ -63,8 +63,8 @@ describe('People: the list', () => {
       person({ id: 4, name: 'Jo', isActive: false }),
     );
     expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
-      'AlexAdmin · Sees everything · Two-step sign-in onMore',
-      'SamMember · Sees only their own transactionsMore',
+      'AlexAdmin, sees everything, two-step sign-in onMore',
+      'SamMember, sees only their own transactionsMore',
       'RileyDoes not sign inMore',
       'JoDeactivatedMore',
     ]);

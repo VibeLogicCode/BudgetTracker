@@ -29,7 +29,7 @@ export function PresetPackRow({ pack, onDone }: { pack: PresetPack; onDone: (mes
         <Row wrap>
           <RowText
             title="Common Canadian stores"
-            detail={state.installed ? `${state.presentCount} of ${rulesWord(state.totalCount)} · version ${state.installedVersion}` : `${rulesWord(state.totalCount)}, not added yet`}
+            detail={state.installed ? `${state.presentCount} of ${rulesWord(state.totalCount)}, version ${state.installedVersion}` : `${rulesWord(state.totalCount)}, not added yet`}
           />
           {install === null ? null : (
             <button type="button" className={buttonClass('secondary')} onClick={() => setOpen('install')}>

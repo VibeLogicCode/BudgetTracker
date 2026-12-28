@@ -8,6 +8,7 @@ import { Field, inputClass, selectClass } from '@/components/ui/form';
 import type { CategoryRecord } from '@/lib/categories';
 import { orderedCategoryRows } from '@/lib/category-order';
 import { PLACES } from '@/lib/places';
+import { factLine } from '../fact-line';
 import { RowText, SettingsFrame } from '../parts';
 import { FormDialog, useRowActions } from '../row-actions';
 import { archiveCategoryAction, createCategoryAction, updateCategoryAction } from './actions';
@@ -60,14 +61,12 @@ function useOpenGroups(groupIds: number[]) {
 }
 
 function detailOf(category: CategoryRecord, childCount: number): string {
-  return [
-    category.isArchived ? 'Archived' : null,
-    category.isIncome ? 'Income' : null,
+  return factLine([
+    category.isArchived ? 'archived' : null,
+    category.isIncome ? 'income' : null,
     childCount > 0 ? `${childCount} inside` : null,
-    category.taxRelevant ? 'In the tax year report' : null,
-  ]
-    .filter((part) => part !== null)
-    .join(' · ');
+    category.taxRelevant ? 'in the tax year report' : null,
+  ]);
 }
 
 const rowId = (id: number) => `category-row-${id}`;
