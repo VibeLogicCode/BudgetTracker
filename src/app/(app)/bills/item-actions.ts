@@ -106,7 +106,7 @@ const stagedSchema = z
   // M4: an unbounded array would otherwise reach the write transaction untouched.
   .max(MAX_FILES_PER_UPLOAD);
 
-const UPLOAD_INVALID_ERROR = 'That upload is no longer valid — please choose the files again.';
+const UPLOAD_INVALID_ERROR = 'That upload is no longer valid. Please choose the files again.';
 const RECEIPT_READER_BUSY_ERROR = 'The receipt reader is busy. Try again in a few minutes.';
 
 /**
@@ -747,7 +747,7 @@ export async function attachReceiptsAction(
   }
 
   revalidateAll(id.data);
-  if (attached.length === 0) return { error: 'That upload expired — please choose the file again.' };
+  if (attached.length === 0) return { error: 'That upload expired. Please choose the file again.' };
   const added = attached.length === 1 ? 'Document added.' : `${attached.length} documents added.`;
   return { message: duplicate ? `${added} It looks like one you already have.` : added };
 }

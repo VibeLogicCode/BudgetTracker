@@ -27,9 +27,9 @@ describe('the app error boundary (item W / UX-1, ruling R7)', () => {
     expect(reset).toHaveBeenCalledTimes(1);
   });
 
-  it('offers a way back to the Dashboard', () => {
+  it('offers a way back to Home', () => {
     render(<AppError error={new Error('x')} reset={() => {}} />);
-    expect(screen.getByRole('link', { name: /Dashboard/ }).getAttribute('href')).toBe('/dashboard');
+    expect(screen.getByRole('link', { name: /Home/ }).getAttribute('href')).toBe('/dashboard');
   });
 
   it('renders with no digest at all', () => {
@@ -45,7 +45,7 @@ describe('the app not-found boundary (item W / UX-1)', () => {
   it('says the thing is gone and links back', () => {
     render(<NotFound />);
     expect(document.body.textContent).toContain('gone');
-    expect(screen.getByRole('link', { name: /Dashboard/ }).getAttribute('href')).toBe('/dashboard');
+    expect(screen.getByRole('link', { name: /Home/ }).getAttribute('href')).toBe('/dashboard');
   });
 });
 /**
@@ -80,12 +80,12 @@ describe('UP-2: a planned restart is not reported as a crash', () => {
     arm('99.0.0', 30_000);
     render(<AppError error={new Error('Failed to fetch')} reset={() => {}} />);
 
-    expect(screen.getByRole('heading').textContent).toBe('Installing v99.0.0 — the app is restarting');
+    expect(screen.getByRole('heading').textContent).toBe('Installing v99.0.0, the app is restarting');
     expect(document.body.textContent).not.toContain(CRASH);
-    expect(document.body.textContent).toContain('this screen is that gap, not a fault');
+    expect(document.body.textContent).toContain('This screen is that gap, not a fault');
     expect(screen.getByRole('button', { name: 'Reload the page' })).toBeTruthy();
     // The crash screen's controls are gone: "Try again" re-runs a render against a container
-    // that is not there, and a link to the Dashboard is a second dead end during a restart.
+    // that is not there, and a link to Home is a second dead end during a restart.
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 

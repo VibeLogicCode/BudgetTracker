@@ -21,7 +21,7 @@ export function ChangePasswordForm({ name, minLength }: { name: string; minLengt
   return (
     <AuthCard
       title="Choose your own password"
-      description={`Hi ${name} — the password you signed in with was set by an admin, so they know it. Pick one only you know before you carry on. Everywhere else you are signed in will be signed out.`}
+      description={`Hi ${name}. The password you signed in with was set by an admin, so they know it. Pick one only you know before you carry on. Everywhere else you are signed in will be signed out.`}
     >
       <div className="flex flex-col gap-4">
         <FormError message={state.error} />

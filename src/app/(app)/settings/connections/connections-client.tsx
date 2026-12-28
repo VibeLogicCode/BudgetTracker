@@ -56,8 +56,11 @@ export function ConnectionsClient({
   autoSyncOptions = [],
   autoSyncWaiting = null,
   today = null,
+  when = { connected: '', synced: null },
 }: {
   connection: ConnectionRecord | null;
+  /** The connection's two times in household time, written by the server. */
+  when?: { connected: string; synced: string | null };
   links: AccountLink[];
   accounts: { id: number; name: string }[];
   remainingRequests: number;
@@ -208,7 +211,7 @@ export function ConnectionsClient({
     // NEW-5 fix-round: same honest-note treatment as engineFailed — applyPaymentMatchers is
     // internally guarded (MUST-13.5) so a matcher failure never fails the sync either.
     const loanNote = result.loanMatchFailed ? ' Loan payment matching failed for these rows.' : '';
-    setNotice(`${perAccount || 'Nothing to import.'} — ${result.remainingRequests} of ${dailyLimit} requests left today.${heldNote}${engineNote}${loanNote}`);
+    setNotice(`${perAccount || 'Nothing to import'}. ${result.remainingRequests} of ${dailyLimit} requests left today.${heldNote}${engineNote}${loanNote}`);
   }
 
   async function setAutoSync(value: string) {
@@ -276,8 +279,7 @@ export function ConnectionsClient({
               title="Connection"
               description={
                 <>
-                  Connected {connection.claimedAt.slice(0, 10)}, last sync{' '}
-                  {connection.lastSyncAt ? connection.lastSyncAt.slice(0, 16).replace('T', ' ') : 'never'},{' '}
+                  Connected {when.connected}, last sync {when.synced ?? 'never'},{' '}
                   <strong className="font-semibold text-ink">{remainingRequests}</strong> of {dailyLimit} requests left today
                 </>
               }
@@ -296,7 +298,7 @@ export function ConnectionsClient({
                     const affectedNames = links.map((l) => accounts.find((a) => a.id === l.accountId)?.name ?? `account ${l.accountId}`);
                     const impact =
                       affectedNames.length > 0
-                        ? ` This will also unlink ${affectedNames.join(', ')} — ${affectedNames.length === 1 ? 'it reverts' : 'they revert'} to CSV import.`
+                        ? ` This will also unlink ${affectedNames.join(', ')}. ${affectedNames.length === 1 ? 'It goes' : 'They go'} back to CSV import.`
                         : '';
                     if (!window.confirm(`Delete the stored connection?${impact} You will need a fresh setup token to reconnect.`)) return;
                     const result = await forgetConnectionAction();

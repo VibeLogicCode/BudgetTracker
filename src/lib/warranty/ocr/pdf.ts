@@ -4,7 +4,7 @@ import fs from 'node:fs';
 export const MIN_PDF_TEXT_CHARS = 20;
 
 export const SCANNED_PDF_MESSAGE =
-  'This PDF has no text layer — it looks like a scan. Scanned-PDF OCR is not supported yet; photograph the receipt instead.';
+  'This PDF has no text in it, so it looks like a scan. Scanned-PDF OCR is not supported yet; photograph the receipt instead.';
 
 export class ScannedPdfError extends Error {
   constructor() {

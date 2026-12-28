@@ -118,7 +118,7 @@ describe('MUST-9.4: the on state', () => {
 
   it('MUST-5.9: a dismissed version collapses to the status line and a Show again control', () => {
     render(<UpdatesClient {...base} severity="minor" latestVersion="1.4.0" dismissedVersion="1.4.0" />);
-    expect(screen.getByText('Version 1.4.0 is available — you chose to skip it for now.')).toBeTruthy();
+    expect(screen.getByText('Version 1.4.0 is available. You chose to skip it for now.')).toBeTruthy();
     expect(screen.getByText('Show again')).toBeTruthy();
     expect(screen.queryByText('Update now')).toBeNull();
   });
@@ -250,14 +250,14 @@ describe("MUST-9.8: the two apply outcomes render their exact sentences", () => 
   it('the accepted-unconfirmed sentence is shown verbatim', async () => {
     vi.mocked(applyUpdateAction).mockResolvedValueOnce({
       message:
-        'Update requested. This app is being replaced right now, so it could not wait for a reply. Reload this page in a minute or two — the version at the bottom of this card will tell you whether it worked.',
+        'Update requested. This app is being replaced right now, so it could not wait for a reply. Reload this page in a minute or two. The version at the bottom of this card will tell you whether it worked.',
     });
     render(<UpdatesClient {...base} severity="minor" latestVersion="1.4.0" />);
     submit('Update now');
     await waitFor(() =>
       expect(
         screen.getByText(
-          'Update requested. This app is being replaced right now, so it could not wait for a reply. Reload this page in a minute or two — the version at the bottom of this card will tell you whether it worked.',
+          'Update requested. This app is being replaced right now, so it could not wait for a reply. Reload this page in a minute or two. The version at the bottom of this card will tell you whether it worked.',
         ),
       ).toBeTruthy(),
     );
@@ -667,7 +667,7 @@ describe('UP-1: Check now says what it is doing, and the old stamp stops claimin
     // The duration comes from the SAME constant AbortSignal.timeout() is handed, so the promise
     // on screen cannot outlive the budget behind it.
     expect(document.body.textContent).toContain(
-      `it gives up after ${timeoutSeconds(GITHUB_INTERACTIVE_TIMEOUT_MS)} seconds`,
+      `It gives up after ${timeoutSeconds(GITHUB_INTERACTIVE_TIMEOUT_MS)} seconds`,
     );
 
     finish({ message: 'You are on the newest published version.' });

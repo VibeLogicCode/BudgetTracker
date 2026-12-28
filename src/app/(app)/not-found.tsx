@@ -20,7 +20,7 @@ export default function NotFound() {
           followed a bookmark, what it pointed to no longer exists.
         </p>
         <Link href="/dashboard" className={buttonClass('primary')}>
-          Back to the Dashboard
+          Back to Home
         </Link>
       </CardBody>
     </Card>

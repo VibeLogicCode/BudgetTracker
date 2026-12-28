@@ -254,7 +254,7 @@ describe('MUST-8.15: an upload is never blocked by the scanner', () => {
       // The tile is there, so upload() has already put READING_MESSAGE on the shared notice.
       await screen.findByText('receipt.jpg');
       expect(screen.getByText(SCANNER_NO_PAPER_MESSAGE)).toBeTruthy();
-      expect(SCANNER_NO_PAPER_MESSAGE).toBe("Couldn't find the paper edges — using the whole photo.");
+      expect(SCANNER_NO_PAPER_MESSAGE).toBe("Couldn't find the paper edges, so using the whole photo.");
       expect((fetchMock.mock.calls[0][1].body as FormData).getAll('file')[0]).toBe(original);
     },
   );

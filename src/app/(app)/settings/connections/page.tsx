@@ -33,6 +33,10 @@ export default async function ConnectionsPage() {
     >
       <ConnectionsClient
         connection={connection}
+        when={{
+          connected: connection ? localTimeLabel(connection.claimedAt, now) : '',
+          synced: connection?.lastSyncAt ? localTimeLabel(connection.lastSyncAt, now) : null,
+        }}
         links={listLinks()}
         today={todayIso(now)}
         accounts={listAccounts({}, user).map((a) => ({ id: a.id, name: a.name }))}

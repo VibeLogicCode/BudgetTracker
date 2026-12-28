@@ -121,7 +121,7 @@ async function readStatement(request: Request, user: Viewer): Promise<Response> 
         {
           prefilledFrom: 'csv',
           csv: { headers: detected.headers, mapping, confident: false, preview: previewOf(text) },
-          error: 'Could not find a date and a balance in that file — say which columns they are in.',
+          error: 'Could not find a date and a balance in that file. Say which columns they are in.',
         },
         { status: 200 },
       );
@@ -161,7 +161,7 @@ async function readStatement(request: Request, user: Viewer): Promise<Response> 
   } catch (error) {
     if (error instanceof ScannedPdfError) {
       return Response.json(
-        { error: 'This PDF has no text layer — it looks like a scan. Type the figures from the statement instead.' },
+        { error: 'This PDF has no text in it, so it looks like a scan. Type the figures from the statement instead.' },
         { status: 422 },
       );
     }

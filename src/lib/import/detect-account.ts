@@ -109,7 +109,7 @@ function decide(input: {
       return {
         account: null,
         confidence: 'none',
-        reason: `${pinned.length} accounts use this bank file format (${pinned.map((a) => a.name).join(', ')}) — more than one could be right, so pick the account yourself.`,
+        reason: `${pinned.length} accounts use this bank file format (${pinned.map((a) => a.name).join(', ')}). More than one could be right, so pick the account yourself.`,
         scores,
       };
     }

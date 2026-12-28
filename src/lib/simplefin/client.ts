@@ -146,7 +146,7 @@ export async function claimSetupToken(setupToken: string, fetcher: Fetcher = def
     if (response.status === 403 || response.status === 404 || response.status === 409) {
       throw new SimplefinError(
         'claim_failed',
-        'The bridge rejected this setup token. A setup token can only be claimed once — generate a fresh one and try again.',
+        'The bridge rejected this setup token. A setup token can only be claimed once. Generate a fresh one and try again.',
         response.status,
       );
     }

@@ -642,7 +642,7 @@ export async function applyUpdateAction(_prev: UpdateActionState, formData: Form
       message:
         result.outcome === 'accepted'
           ? `Update requested. Watchtower is pulling ${parsed.data} and will restart this app in a moment. Reload this page in a minute or two.`
-          : `Update requested. This app is being replaced right now, so it could not wait for a reply. Reload this page in a minute or two — the version at the bottom of this card will tell you whether it worked.`,
+          : `Update requested. This app is being replaced right now, so it could not wait for a reply. Reload this page in a minute or two. The version at the bottom of this card will tell you whether it worked.`,
       ...availability,
     };
   } catch (error) {

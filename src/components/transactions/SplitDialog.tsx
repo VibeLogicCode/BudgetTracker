@@ -6,6 +6,7 @@ import { buttonClass } from '@/components/ui/Button';
 import { inputClass, selectClass } from '@/components/ui/form';
 import { RowDialog } from '@/components/ui/RowDialog';
 import type { CategoryLike } from '@/lib/category-order';
+import { dayLabel } from '@/lib/dates';
 import { formatCents, parseAmountToCents, sumCents } from '@/lib/money';
 import { splitPersonOf } from '@/lib/split-person';
 import type { SplitRow } from '@/lib/splits';
@@ -95,7 +96,7 @@ export function SplitDialog({
     <RowDialog
       dialogId="split-dialog"
       title={`Split ${target.merchant}`}
-      description={`${target.date}, ${money(target.amountCents)}. The parts add up to the whole amount.`}
+      description={`${dayLabel(target.date, '')}, ${money(target.amountCents)}. The parts add up to the whole amount.`}
       onClose={onClose}
       maxWidthClassName="max-w-3xl"
     >

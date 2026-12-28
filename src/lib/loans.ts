@@ -1797,7 +1797,7 @@ export function assignTransactionToBill(input: {
       .get();
     if (item === undefined) return { linked: false, reason: 'That item no longer exists.' };
     if (item.kind !== 'bill') {
-      return { linked: false, reason: `${item.name} has no installments to pay — only a bill does.` };
+      return { linked: false, reason: `${item.name} has no installments to pay. Only a bill does.` };
     }
 
     if (input.installmentId !== undefined) {

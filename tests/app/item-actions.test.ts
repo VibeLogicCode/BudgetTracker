@@ -328,7 +328,7 @@ describe('createWarrantyAction', () => {
   // raw ZodError.message (a JSON dump of `.issues`) to the user.
   it('rejects a malformed staged payload with a written message, not a raw ZodError dump', async () => {
     const result = await createWarrantyAction({}, formData(baseFields({ staged: '{"not":"an array"}' })));
-    expect(result.error).toBe('That upload is no longer valid — please choose the files again.');
+    expect(result.error).toBe('That upload is no longer valid. Please choose the files again.');
     expect(result.error).not.toContain('{');
     expect(current!.db.get<{ c: number }>(sql`select count(*) as c from warranty_items`).c).toBe(0);
   });
@@ -336,7 +336,7 @@ describe('createWarrantyAction', () => {
   // IMPORTANT 2(b): invalid JSON must not leak the parser's raw SyntaxError text.
   it('rejects invalid JSON in the staged payload without leaking the parser error', async () => {
     const result = await createWarrantyAction({}, formData(baseFields({ staged: 'not-json' })));
-    expect(result.error).toBe('That upload is no longer valid — please choose the files again.');
+    expect(result.error).toBe('That upload is no longer valid. Please choose the files again.');
     expect(current!.db.get<{ c: number }>(sql`select count(*) as c from warranty_items`).c).toBe(0);
   });
 

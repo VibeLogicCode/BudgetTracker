@@ -41,7 +41,7 @@ export const MAX_NOTES_CHARS = 2000;
 export const MIN_PURCHASE_DATE = '1970-01-01';
 
 export const LIFETIME_WITH_TERM_ERROR =
-  'A lifetime warranty has no length — clear the months or untick Lifetime.';
+  'A lifetime warranty has no length. Clear the months or untick Lifetime.';
 export const FUTURE_PURCHASE_DATE_ERROR = 'Purchase date cannot be in the future.';
 /** v1.3.0 review fix: billing cycle and amount must be set together, or not at all. */
 export const BILLING_PAIR_ERROR = 'Enter both a billing cycle and an amount, or neither.';

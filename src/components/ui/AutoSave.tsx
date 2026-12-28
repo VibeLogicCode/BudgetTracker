@@ -60,7 +60,7 @@ export const AUTO_SAVE_CONTROL =
  * real messages in production, so what a person would actually see there is a digest hash in a
  * table cell. Exported so a test can assert the constant rather than a copied literal.
  */
-export const AUTO_SAVE_THROW_ERROR = 'Could not save — the app may be busy. Try again.';
+export const AUTO_SAVE_THROW_ERROR = 'Could not save. The app may be busy. Try again.';
 
 const SAVED_TICK_MS = 2000;
 

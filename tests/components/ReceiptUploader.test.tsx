@@ -832,7 +832,7 @@ describe('summaryOf', () => {
     expect(
       summaryOf({ vendor: 'MAPLE GROCERY CO.', purchaseDate: '2026-09-12', priceCents: 1299 }, ['vendor', 'date', 'amount']),
     ).toBe('Filled vendor, date, amount.');
-    expect(summaryOf({ dueDate: '2026-10-31' }, ['date'])).toBe('Filled date — no total found.');
+    expect(summaryOf({ dueDate: '2026-10-31' }, ['date'])).toBe('Filled date, no total found.');
     expect(summaryOf({}, [])).toBe(SCAN_SUMMARY_NOTHING);
   });
 
@@ -840,7 +840,7 @@ describe('summaryOf', () => {
     const found = { vendor: 'MAPLE GROCERY CO.', purchaseDate: '2026-09-12', priceCents: 1299 };
     expect(summaryOf(found, ['amount', 'date'])).toBe('Filled date, amount.');
     expect(summaryOf({ vendor: 'MAPLE GROCERY CO.', purchaseDate: '2026-09-12' }, ['date'])).toBe(
-      'Filled date — no total found.',
+      'Filled date, no total found.',
     );
     expect(summaryOf(found, [])).toBeNull();
   });

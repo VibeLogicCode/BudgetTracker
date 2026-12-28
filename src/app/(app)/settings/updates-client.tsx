@@ -371,7 +371,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
           <p className="text-sm text-subtle" role="status" aria-live="polite">
             {checkPending ? (
               <>
-                Asking GitHub for the newest published release — it gives up after{' '}
+                Asking GitHub for the newest published release. It gives up after{' '}
                 {timeoutSeconds(GITHUB_INTERACTIVE_TIMEOUT_MS)} seconds. Previously checked{' '}
                 {stamp(resolved.lastCheckedAt)}.
               </>
@@ -443,7 +443,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
 
         {offered === null ? null : dismissed ? (
           <div className="flex flex-wrap items-center gap-3">
-            <p className="text-sm text-muted">Version {offered} is available — you chose to skip it for now.</p>
+            <p className="text-sm text-muted">Version {offered} is available. You chose to skip it for now.</p>
             <form action={dismiss}>
               <input type="hidden" name="version" value="" />
               <SubmitButton className={buttonClass('ghost', 'sm')}>Show again</SubmitButton>
@@ -466,7 +466,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
             <p>
               This app has no way to trigger an update for itself here. That is expected if you built from source or
               run it with a bare <code>npm start</code>. If your compose file predates 1.3.1 instead, it does not
-              have this trigger either — but it may still have Watchtower&apos;s old daily auto-pull running in the
+              have this trigger either, but it may still have Watchtower&apos;s old daily auto-pull running in the
               background regardless, quietly updating this container without asking. Check that container&apos;s
               logs if you want to be sure either way.
             </p>
@@ -477,7 +477,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
             </p>
             <p>
               If you installed with the prebuilt image, you can switch to in-app updates instead by replacing your
-              compose file with the current <code>install/synology-compose-pull.yml</code> — see INSTALL.md, "Moving
+              compose file with the current <code>install/synology-compose-pull.yml</code>. See INSTALL.md, "Moving
               to in-app updates".
             </p>
           </Notice>
@@ -536,7 +536,7 @@ export function UpdatesClient(props: UpdatesViewProps) {
                 )}
                 <Notice tone="warning">
                   This is a major version. Read the notes above before continuing. Your data is not touched by an
-                  update — the database stays where it is and migrations run automatically when the new version
+                  update. The database stays where it is and migrations run automatically when the new version
                   starts.
                 </Notice>
                 <div className="flex flex-wrap items-center gap-3">

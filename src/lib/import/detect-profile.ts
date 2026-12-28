@@ -132,7 +132,7 @@ export function detectImportProfile(input: {
     return {
       profile: null,
       confidence: 'certain',
-      reason: 'This is an OFX/QFX file, which names its own columns — no bank file format is needed.',
+      reason: 'This is an OFX/QFX file, which names its own columns, so no bank file format is needed.',
       source: 'ofx',
       scores: [],
     };

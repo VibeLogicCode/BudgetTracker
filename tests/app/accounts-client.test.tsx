@@ -117,7 +117,7 @@ describe('discrepancyMessage', () => {
 
   it('says which way the statement differs, and between which days, without guessing why', () => {
     expect(discrepancyMessage({ ...gap, deltaCents: 5000 })).toBe(
-      'Your statement balance for 2026-07-20 is $50.00 lower than your imported transactions account for — an import is probably missing rows between 2026-07-01 and 2026-07-20.',
+      'Your statement balance for Jul 20, 2026 is $50.00 lower than your imported transactions account for. An import is probably missing rows between Jul 1, 2026 and Jul 20, 2026.',
     );
     expect(discrepancyMessage({ ...gap, deltaCents: -5000 })).toContain('$50.00 higher than');
   });

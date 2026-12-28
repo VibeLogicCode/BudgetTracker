@@ -30,7 +30,7 @@ function orList(values: string[]): string {
  */
 export function rejectionFor(files: readonly File[], extensions: string[]): string | null {
   if (files.length === 0) return 'That drop carried no file.';
-  if (files.length > 1) return 'One file at a time, please — drop a single statement.';
+  if (files.length > 1) return 'One file at a time, please. Drop a single statement.';
   if (extensions.length === 0) return null;
   const name = files[0]!.name.toLowerCase();
   if (extensions.some((extension) => name.endsWith(extension))) return null;
@@ -179,7 +179,7 @@ export function FileDrop({
     setRefusal(
       rejected.length === 0
         ? null
-        : `Skipped ${orList(rejected.map((entry) => entry.file.name))} — ${
+        : `Skipped ${orList(rejected.map((entry) => entry.file.name))}: ${
             extensions.length === 0 ? 'not a file this page reads' : `only ${orList(extensions)} files can be read here`
           }.`,
     );

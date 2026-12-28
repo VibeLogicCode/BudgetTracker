@@ -143,7 +143,7 @@ export function householdInsights(input: {
       date: candidate.date,
       merchant: candidate.merchant,
       amountCents: candidate.amountCents,
-      sentence: `${formatCents(Math.abs(candidate.amountCents))} at ${candidate.merchant} — usually about ${formatCents(verdict.baselineCents)}.`,
+      sentence: `${formatCents(Math.abs(candidate.amountCents))} at ${candidate.merchant}, usually about ${formatCents(verdict.baselineCents)}.`,
     });
   }
 

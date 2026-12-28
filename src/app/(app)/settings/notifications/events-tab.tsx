@@ -249,7 +249,7 @@ export function EventsTab(data: NotificationsPageData) {
             <NumberField
               name="budgetThresholdPct"
               label="Budget getting close, at %"
-              hint="Usually 80. Going over is its own message."
+              hint="Usually 80. The spending summary says so."
               value={settings.budgetThresholdPct}
               min={1}
               max={99}

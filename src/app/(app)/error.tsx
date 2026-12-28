@@ -71,10 +71,10 @@ export default function AppError({
     return (
       <Card>
         <CardBody className="flex flex-col items-start gap-4 py-10">
-          <h1 className="text-lg font-semibold text-ink">Installing v{restartingTo} — the app is restarting</h1>
+          <h1 className="text-lg font-semibold text-ink">Installing v{restartingTo}, the app is restarting</h1>
           <p className="max-w-prose text-sm text-muted">
             You asked for this update a moment ago. The container is being replaced, so the app is
-            unreachable for a minute — this screen is that gap, not a fault. Nothing you have saved is affected, and
+            unreachable for a minute. This screen is that gap, not a fault. Nothing you have saved is affected, and
             the database stays exactly where it is. Wait about a minute, then reload. If the page still will not load
             after that, check the container&apos;s logs.
           </p>
@@ -93,7 +93,7 @@ export default function AppError({
         <h1 className="text-lg font-semibold text-ink">Something went wrong on this page</h1>
         <p className="max-w-prose text-sm text-muted">
           The app could not finish loading this screen. Nothing you have saved is affected. This
-          usually sorts itself out — try again, and if it keeps happening, check that the app has
+          usually sorts itself out. Try again, and if it keeps happening, check that the app has
           somewhere to write and that the nightly backup is not still running.
         </p>
         {digest}
@@ -102,7 +102,7 @@ export default function AppError({
             Try again
           </button>
           <Link href="/dashboard" className={buttonClass('secondary')}>
-            Back to the Dashboard
+            Back to Home
           </Link>
         </div>
       </CardBody>

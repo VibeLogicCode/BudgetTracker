@@ -117,8 +117,8 @@ export function isLoanRepayment(direction: LoanDirection, amountCents: number): 
  * money moves without the reader stopping to work it out.
  */
 export const LOAN_DIRECTION_LABELS: Record<LoanDirection, string> = {
-  owed: 'Borrowed — we owe them',
-  lent: 'Lent out — they owe us',
+  owed: 'Borrowed, we owe them',
+  lent: 'Lent out, they owe us',
 };
 
 /**

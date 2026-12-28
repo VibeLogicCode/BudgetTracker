@@ -13,7 +13,7 @@ export const MAX_SEARCH_TERMS = 20;
 export const MAX_SEARCH_CHARS = 200;
 
 /** MUST-9.3: never a 500, never a raw SQLite message. */
-export const SEARCH_SYNTAX_ERROR = "That search couldn't be understood — try different words.";
+export const SEARCH_SYNTAX_ERROR = "That search couldn't be understood. Try different words.";
 
 // Ruling P4: the sort names themselves live in constants.ts (client-safe); re-exported here
 // so server code (this module, actions, pages) has one familiar import path for both.

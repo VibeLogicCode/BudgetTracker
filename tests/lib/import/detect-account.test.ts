@@ -233,7 +233,7 @@ describe('detectImportAccount: the fallbacks, in order', () => {
     });
 
     expect(result.account).toBeNull();
-    expect(result.reason).toContain('more than one');
+    expect(result.reason).toContain('More than one');
   });
 
   it('prefers the overlap over the filename when the two disagree', () => {

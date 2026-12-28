@@ -73,7 +73,7 @@ export interface SuggestedFieldsDto {
 }
 
 /** Spec 2026-09-30 §2.3: a read that found nothing says so, rather than a bare "Read". */
-export const SCAN_SUMMARY_NOTHING = 'Read, but found no vendor, date or amount — check the text below.';
+export const SCAN_SUMMARY_NOTHING = 'Read, but found no vendor, date or amount. Check the text below.';
 
 /**
  * The tile's one line on a finished read. It names only what the page filled, not everything the
@@ -85,7 +85,7 @@ export function summaryOf(fields: SuggestedFieldsDto, filled: ReadonlyArray<Fill
   if (!found) return SCAN_SUMMARY_NOTHING;
   const named = FILLED_ORDER.filter((field) => filled.includes(field));
   if (named.length === 0) return null;
-  return `Filled ${named.join(', ')}${fields.priceCents === undefined ? ' — no total found' : ''}.`;
+  return `Filled ${named.join(', ')}${fields.priceCents === undefined ? ', no total found' : ''}.`;
 }
 
 /**
@@ -116,7 +116,7 @@ export const READING_MESSAGE =
  * the copy is accurate for the case it matters most for; on a warm pick the whole window is
  * short enough that the exact wording on screen for that instant is not worth a second state.
  */
-export const SCANNER_PREPARING_MESSAGE = 'Preparing the scanner — first use downloads about 9 MB.';
+export const SCANNER_PREPARING_MESSAGE = 'Preparing the scanner. First use downloads about 9 MB.';
 /**
  * MUST-8.15's fallback (an upload is never blocked by the scanner) already ran before this
  * text existed -- scanReceiptFile() swallows every failure and hands back the original file
@@ -132,7 +132,7 @@ export const SCANNER_UNAVAILABLE_MESSAGE = 'Scanning is unavailable, uploading t
  * later, which would make this a flash nobody can read. Shown for no-paper and bad-quad only; a
  * too-large crop found the edges fine and fell back on the byte cap.
  */
-export const SCANNER_NO_PAPER_MESSAGE = "Couldn't find the paper edges — using the whole photo.";
+export const SCANNER_NO_PAPER_MESSAGE = "Couldn't find the paper edges, so using the whole photo.";
 
 interface StageResponse {
   staged?: { stagingId: string; originalFilename: string; mime: string; sizeBytes: number; sha256: string }[];

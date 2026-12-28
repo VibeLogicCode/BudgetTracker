@@ -1,3 +1,4 @@
+import { dayLabel } from '@/lib/dates';
 import { formatCents } from '@/lib/money';
 import type { Discrepancy } from '@/lib/balance-reconcile';
 
@@ -11,7 +12,7 @@ import type { Discrepancy } from '@/lib/balance-reconcile';
  * file that value-imported discrepancyMessage FROM balance-reconcile.ts would drag that whole
  * module -- getDb included -- into the browser bundle (tests/ops/client-bundle.test.ts), the
  * exact trap transaction-links.ts's own docblock describes for a different pair of modules. This
- * file imports nothing but formatCents (already client-safe) and Discrepancy as a TYPE (erased
+ * file imports nothing but dayLabel and formatCents (both client-safe) and Discrepancy as a TYPE (erased
  * at compile time), so both a Server Component and a 'use client' component can share the one
  * sentence.
  *
@@ -25,11 +26,14 @@ import type { Discrepancy } from '@/lib/balance-reconcile';
  * rendered DOM text.
  */
 export function discrepancyMessage(discrepancy: Discrepancy): string {
-  const { fromDate, toDate, deltaCents } = discrepancy;
+  const { deltaCents } = discrepancy;
+  // Always with the year: a statement can be from any of them.
+  const from = dayLabel(discrepancy.fromDate, '');
+  const to = dayLabel(discrepancy.toDate, '');
   const direction = deltaCents > 0 ? 'lower' : 'higher';
   const amount = formatCents(Math.abs(deltaCents));
   return (
-    `Your statement balance for ${toDate} is ${amount} ${direction} than your imported transactions account for ` +
-    `— an import is probably missing rows between ${fromDate} and ${toDate}.`
+    `Your statement balance for ${to} is ${amount} ${direction} than your imported transactions account for. ` +
+    `An import is probably missing rows between ${from} and ${to}.`
   );
 }

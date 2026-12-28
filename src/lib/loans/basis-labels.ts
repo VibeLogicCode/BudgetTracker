@@ -14,7 +14,7 @@ import type { InterestBasis } from './interest';
  * choosing is a real answer, and it is the one every existing loan keeps.
  */
 export const BASIS_LABELS: Record<InterestBasis, string> = {
-  none: 'Interest-free — no interest is charged',
+  none: 'Interest-free, no interest is charged',
   apr_monthly: 'Yearly rate, one twelfth charged each month',
   apr_semiannual: 'Yearly rate compounded twice a year (Canadian mortgages)',
   per_month: 'Monthly rate, charged each month',
@@ -59,7 +59,7 @@ export const INTEREST_WORDING: Record<
   owed: {
     charged: 'Interest charged',
     paid: 'Paid in interest',
-    free: 'Interest-free — every payment is principal',
+    free: 'Interest-free, every payment is principal',
     owingToday: 'Owing today',
     balance: 'Balance',
     accruing: 'building up this cycle',
@@ -68,7 +68,7 @@ export const INTEREST_WORDING: Record<
   lent: {
     charged: 'Interest earned',
     paid: 'Interest they have paid you',
-    free: 'Interest-free — every payment reduces what they owe',
+    free: 'Interest-free, every payment reduces what they owe',
     owingToday: 'Owed to you today',
     balance: 'Balance',
     accruing: 'building up this cycle',
