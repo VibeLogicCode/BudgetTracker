@@ -61,12 +61,12 @@ export function MonthNav({
     <div className={`flex flex-wrap items-center gap-2 ${className}`}>
       <nav
         aria-label="Change month"
-        className="flex items-center gap-1 rounded-full border border-line bg-surface-2 p-1"
+        className="flex items-center gap-0.5 rounded-md bg-surface-2 p-0.5"
       >
         {/* min-h-11 sm:min-h-0: the 44px tap-target floor this codebase already applies to
             every other dense control on a phone (AutoSave.tsx's AUTO_SAVE_CONTROL, the review
             picker, the filters toggle) -- .btn's own padding alone clears well under that. */}
-        <a className={buttonClass('ghost', 'sm', 'min-h-11 rounded-full sm:min-h-0')} href={hrefFor(previous)}>
+        <a className={buttonClass('ghost', 'sm', 'min-h-11 sm:min-h-0')} href={hrefFor(previous)}>
           ← {shortMonthLabel(previous)}
         </a>
         {/* The hidden extraParams fields and the jump input both need to live inside the same
@@ -79,7 +79,7 @@ export function MonthNav({
           ))}
           <label
             htmlFor="month-nav-jump"
-            className="relative flex min-h-11 cursor-pointer items-center gap-1 rounded-full bg-surface px-3 py-1 text-sm font-semibold shadow-flat sm:min-h-0"
+            className="relative flex min-h-11 cursor-pointer items-center gap-1 rounded-sm bg-surface px-3 py-1 text-sm font-semibold shadow-flat sm:min-h-0"
           >
             {monthLabel(month)}
             <ChevronDownIcon className="h-3.5 w-3.5 text-muted" />
@@ -109,7 +109,7 @@ export function MonthNav({
             />
           </label>
         </form>
-        <a className={buttonClass('ghost', 'sm', 'min-h-11 rounded-full sm:min-h-0')} href={hrefFor(next)}>
+        <a className={buttonClass('ghost', 'sm', 'min-h-11 sm:min-h-0')} href={hrefFor(next)}>
           {shortMonthLabel(next)} →
         </a>
       </nav>

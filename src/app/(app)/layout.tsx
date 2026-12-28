@@ -4,7 +4,6 @@ import { isSelfScoped } from '@/lib/auth/viewer';
 import { mustChangePassword } from '@/lib/auth/users';
 import { reviewQueueCount } from '@/lib/categorize/engine';
 import { waitingSetAsideCount } from '@/lib/import/set-aside';
-import { APP_VERSION } from '@/lib/version';
 import { AppShell } from '@/components/app-shell/AppShell';
 
 export const dynamic = 'force-dynamic';
@@ -32,7 +31,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <AppShell
       user={{ id: user.id, name: user.name, role: user.role, visibility: user.visibility }}
       reviewCount={reviewCount}
-      version={APP_VERSION}
     >
       {children}
     </AppShell>

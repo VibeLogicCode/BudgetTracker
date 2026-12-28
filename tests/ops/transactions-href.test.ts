@@ -94,9 +94,12 @@ const ALLOWED_HAND_BUILT: Record<string, string> = {
     "builds its OWN page's querystring from its own filter state (hrefWithParams) plus the " +
     "'/transactions?review=1' toggle -- this is the page linking to itself with the filters it is " +
     'already showing, which is where the scope comes FROM rather than something to re-derive',
-  'src/components/app-shell/nav.ts':
-    "REVIEW_NAV_HREF, the single definition of the review link the nav and AppShell both compare " +
-    'against; a nav destination, not a figure',
+  'src/lib/places.ts':
+    'the addresses of the Review and All tabs, written once for every link to them: places, not ' +
+    'links behind a figure, so there is no range or person to carry',
+  'src/lib/old-addresses.ts':
+    'where a moved page went; a redirect target is not a figure link, and the query string of the ' +
+    'old address is carried over by the redirect itself',
   'src/components/RuleReviewCard.tsx':
     'the same fixed audit contract as import-client.tsx (import id + source=rule + group=category), ' +
     'shown on the card that offers the rule-review pass',

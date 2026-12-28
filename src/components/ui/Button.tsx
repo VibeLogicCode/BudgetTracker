@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes } from 'react';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
+/** `text` is a plain accent-coloured word for a small action beside something: Undo, Close, Clear. */
+export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'text';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 /**

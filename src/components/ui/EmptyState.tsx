@@ -67,11 +67,8 @@ export function EmptyState({
       } ${className}`}
     >
       {Icon ? (
-        <span
-          aria-hidden="true"
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-surface-2 text-subtle"
-        >
-          <Icon className="h-5 w-5" />
+        <span aria-hidden="true" className="text-subtle">
+          <Icon className="h-6 w-6" />
         </span>
       ) : null}
       <div className="flex flex-col gap-1">

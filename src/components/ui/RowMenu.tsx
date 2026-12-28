@@ -46,20 +46,12 @@ function useRowMenuClose(): () => void {
   return context === null ? () => {} : context.close;
 }
 
-/**
- * v1.12.1 (item AV / UX-7): `py-2.5 text-sm` below the `sm:` breakpoint. Menu items were roughly
- * 26px tall stacked 4px apart -- well under the 44px minimum, and exactly where the destructive
- * items and the rule-writing select live. The menu is `position: fixed` at 14rem, so it has the
- * room. Every new value is scoped back to today's at `sm:`, so desktop is unchanged.
- *
- * Fix round 1: `py-2.5 text-sm` alone renders ~40px (20px padding + 20px line-height), 4px short
- * of the 44px floor -- the padding literal was a faithful copy of a spec value that was itself
- * wrong; the requirement is the rendered height. `min-h-11` (44px) is the explicit floor, the
- * same idiom the trigger button already uses (`h-11 w-11 ... sm:h-8 sm:w-8`); `sm:min-h-0` lets
- * desktop fall back to its unconstrained, padding-driven height exactly as before.
- */
-const ITEM_CLASS =
-  'flex w-full min-h-11 items-center rounded-xs px-2.5 py-2.5 text-left text-sm text-ink hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none sm:min-h-0 sm:py-1.5 sm:text-xs';
+/** 44 px tall on a phone. Exported for a menu item that has to be its own element, like Sign out. */
+export const MENU_ITEM_CLASS =
+  'flex w-full min-h-11 items-center rounded-sm px-3 py-2.5 text-left text-sm text-ink hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none sm:min-h-0 sm:py-1.5';
+
+const itemClass = (danger = false) =>
+  danger ? MENU_ITEM_CLASS.replace('text-ink', 'font-medium text-negative') : MENU_ITEM_CLASS;
 
 function menuItems(root: HTMLElement | null): HTMLElement[] {
   return root === null ? [] : Array.from(root.querySelectorAll<HTMLElement>('[role="menuitem"]'));
@@ -83,8 +75,9 @@ export function RowMenu({
    * v1.58.0 (design §3). The whole row is the button that opens the menu, in place of the ⋯ kebab.
    * `content` is phrasing content only (spans, an icon): it renders inside the <button>, and the menu renders
    * beside the button, never inside it. `describedBy` is the id of an element inside `content`, read after the label.
+   * `className` replaces the row's own look.
    */
-  row?: { content: ReactNode; describedBy?: string };
+  row?: { content: ReactNode; describedBy?: string; className?: string };
   /**
    * v1.59.0. A secondary button showing this text and a chevron, in place of the ⋯ kebab. `label`
    * stays the accessible name, so it should begin with the visible text ("Actions for Household").
@@ -214,7 +207,7 @@ export function RowMenu({
           onClick={() => (open ? close(false) : show())}
           className={
             row
-              ? ROW_TRIGGER_CLASS
+              ? (row.className ?? ROW_TRIGGER_CLASS)
               : triggerText !== undefined
                 ? LABELLED_TRIGGER_CLASS
                 : 'inline-flex h-11 w-11 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-ink sm:h-8 sm:w-8'
@@ -240,7 +233,7 @@ export function RowMenu({
             aria-label={label}
             onKeyDown={onKeyDown}
             style={{ position: 'fixed', top: position.top, left: position.left, width: MENU_WIDTH_REM }}
-            className="z-50 flex flex-col gap-0.5 rounded-md border border-line bg-surface p-1 shadow-card"
+            className="z-50 flex flex-col rounded-md border border-line bg-surface p-1 shadow-pop"
           >
             {children}
           </div>
@@ -250,17 +243,32 @@ export function RowMenu({
   );
 }
 
-export function RowMenuLink({ href, children }: { href: string; children: ReactNode }) {
+/** Sets off what follows, e.g. Delete. The arrow keys step over it. */
+export function RowMenuDivider() {
+  return <div role="separator" className="my-1 border-t border-line" />;
+}
+
+export function RowMenuLink({ href, danger, children }: { href: string; danger?: boolean; children: ReactNode }) {
   const close = useRowMenuClose();
   return (
-    <Link href={href} role="menuitem" tabIndex={-1} onClick={() => close()} className={ITEM_CLASS}>
+    <Link href={href} role="menuitem" tabIndex={-1} onClick={() => close()} className={itemClass(danger)}>
       {children}
     </Link>
   );
 }
 
 /** `title`, here and on RowMenuForm, is the item's tooltip (HeaderActions passes its buttons' own). */
-export function RowMenuButton({ onSelect, title, children }: { onSelect: () => void; title?: string; children: ReactNode }) {
+export function RowMenuButton({
+  onSelect,
+  title,
+  danger,
+  children,
+}: {
+  onSelect: () => void;
+  title?: string;
+  danger?: boolean;
+  children: ReactNode;
+}) {
   const close = useRowMenuClose();
   return (
     <button
@@ -272,7 +280,7 @@ export function RowMenuButton({ onSelect, title, children }: { onSelect: () => v
         close();
         onSelect();
       }}
-      className={ITEM_CLASS}
+      className={itemClass(danger)}
     >
       {children}
     </button>
@@ -328,7 +336,7 @@ export function RowMenuForm({
       {Object.entries(fields).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}
-      <button type="submit" role="menuitem" tabIndex={-1} title={title} className={ITEM_CLASS}>
+      <button type="submit" role="menuitem" tabIndex={-1} title={title} className={MENU_ITEM_CLASS}>
         {children}
       </button>
     </form>

@@ -13,7 +13,7 @@ import type { MetadataRoute } from 'next';
  * hold one static value, so this uses the light value, the default theme). Do not invent a
  * new color here if a token ever changes — re-copy it from globals.css.
  */
-const CANVAS = '#f5f5fa'; // --canvas (light)
+const CANVAS = '#ffffff'; // --canvas (light)
 
 export default function manifest(): MetadataRoute.Manifest {
   return {

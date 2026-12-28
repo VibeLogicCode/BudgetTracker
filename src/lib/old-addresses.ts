@@ -1,0 +1,14 @@
+export interface OldAddress {
+  /** A path in Next's redirect syntax, e.g. `/warranties/:id`. */
+  source: string;
+  destination: string;
+}
+
+/**
+ * Addresses that moved. next.config.ts turns each into a redirect, and Next carries the query string
+ * over, so an old bookmark keeps its filters. First match wins: put `/x/new` above `/x/:id`.
+ * Imported by next.config.ts, so this file may import nothing through the `@/` alias.
+ */
+export const OLD_ADDRESSES: readonly OldAddress[] = [
+  { source: '/review', destination: '/transactions?review=1' },
+];

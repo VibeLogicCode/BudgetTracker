@@ -47,7 +47,7 @@ export interface PillNavOption {
 export function PillNav({
   groupLabel,
   options,
-  className = 'flex flex-wrap items-center gap-1 rounded-full border border-line bg-surface-2 p-1',
+  className = 'flex flex-wrap items-center gap-0.5 rounded-md bg-surface-2 p-0.5',
 }: {
   /** The accessible name for the `<nav>` landmark -- "Which budgets to show" / "Whose money to
    *  show" today, read aloud once for the group rather than repeated on every link, and the name
@@ -89,7 +89,7 @@ export function PillNav({
           // same reason the transfer-view control's own Link carries the identical pair. `sm:
           // min-h-0` lifts the floor back off at the breakpoint where a mouse, not a thumb, is
           // doing the pointing (AUTO_SAVE_CONTROL's own comment makes the identical trade).
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-1 text-sm transition-colors sm:min-h-0 ${
+          className={`inline-flex min-h-11 items-center rounded-sm px-3 py-1 text-sm transition-colors sm:min-h-0 ${
             option.active ? 'bg-surface font-semibold text-ink shadow-flat' : 'font-medium text-muted hover:text-ink'
           }`}
         >

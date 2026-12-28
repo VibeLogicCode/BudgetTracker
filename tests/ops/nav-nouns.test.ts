@@ -1,15 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { PLACES } from '@/lib/places';
 
 /**
- * Review F4. One destination had five names: "Contracts & Coverage" in the nav and on the page,
- * "Items (N)" over its table, "Back to items" on the way out, "Warranties & bills page" on the
- * dashboard, and "Create warranty" in the transactions row menu. None of them contained the word
- * "loan", which is what most of the money on that page now is.
- *
- * The name is "Loans & Coverage". This guard is here because a sixth name costs nothing to add and
- * is invisible in review -- each of the five was reasonable where it stood.
+ * One place, one name, and the name is written once, in src/lib/places.ts. This place once had five.
+ * A sixth costs nothing to add and is invisible in review, so the old ones are refused here.
  */
 const RETIRED = ['Back to items', 'Warranties & bills page', 'Warranties &amp; bills page', 'Create warranty', 'Contracts & Coverage', 'Contracts &amp; Coverage'];
 
@@ -25,19 +21,27 @@ function sourceFiles(dir: string, found: string[] = []): string[] {
   return found;
 }
 
-describe('F4: one noun for Loans & Coverage', () => {
+describe('one name for Bills & loans', () => {
   /** A positive control: the scan has to be looking at real files with real strings in them. */
   it('reads the app source and finds the name in use', () => {
     const files = sourceFiles('src');
     expect(files.length).toBeGreaterThan(50);
-    expect(files.some((file) => fs.readFileSync(file, 'utf8').includes('Loans & Coverage'))).toBe(true);
+    expect(PLACES.bills.label).toBe('Bills & loans');
+    expect(files.some((file) => fs.readFileSync(file, 'utf8').includes(PLACES.bills.label))).toBe(true);
   });
 
-  /**
-   * Comments are stripped first. The nav's own docblock quotes the old name to explain the rename,
-   * and a comment is not a signpost -- forbidding the words that describe the change would make the
-   * code less clear, which is the argument MUST-13.1's own scan already makes.
-   */
+  /** The navigation has no wording of its own to drift. */
+  it('writes no place name in the navigation itself', () => {
+    const shell = withoutComments(
+      ['nav.ts', 'AppShell.tsx'].map((name) => fs.readFileSync(`src/components/app-shell/${name}`, 'utf8')).join('\n'),
+    );
+    const written = Object.values(PLACES)
+      .map((place) => place.label)
+      .filter((label) => shell.includes(`'${label}'`) || shell.includes(`>${label}<`));
+    expect(written).toEqual([]);
+  });
+
+  /** Comments are stripped first: a comment that explains a rename is not a signpost. */
   function withoutComments(source: string): string {
     return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   }

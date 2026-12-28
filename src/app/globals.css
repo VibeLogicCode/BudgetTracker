@@ -1,19 +1,14 @@
 @import "tailwindcss";
 
 /* ---------------------------------------------------------------------------
-   Budget Tracker design system — "Ledger"
+   Budget Tracker design system
 
-   Direction: a household ledger rendered as a calm, modern finance product.
-   Paper-white surfaces by day, ink by night; one accent (iris) used sparingly
-   so the money numbers stay the loudest thing on the page.
+   White paper, one cobalt accent, ruled lists, and raised blocks for a store or
+   a group with its rows. Every colour is a token here; components never carry a
+   raw hex. tests/ops/contrast.test.ts checks the pairs in both themes.
 
-   Dark mode is CLASS-based (`.dark` on <html>), never media-query-only: the
-   header toggle has to be able to override the device preference. The
-   pre-hydration script in src/components/theme/theme-script.tsx puts the class
-   on before first paint, so nothing flashes.
-
-   Everything below is a token. Components reference tokens, never raw hexes,
-   so a theme change is a one-file change.
+   Dark mode is a class (`.dark` on <html>), never a media query alone, so the
+   setting can override the device. theme-script.tsx sets it before first paint.
 --------------------------------------------------------------------------- */
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -22,161 +17,159 @@
 :root {
   color-scheme: light;
 
-  /* Background layers: canvas < surface < surface-2 < surface-3 */
-  --canvas: #f5f5fa;
+  /* Grounds */
+  --canvas: #ffffff;
   --surface: #ffffff;
-  --surface-2: #efeff7;
-  --surface-3: #e7e7f3;
-  /* Inputs read as recessed into the card rather than flush with it. */
+  --rail: #f4f5f8;
+  --surface-2: #eff1f5;
+  --surface-3: #dcdfe7;
   --field-bg: #ffffff;
 
-  /* Hairlines */
-  --line: #e2e2ef;
-  --line-strong: #cfcfe4;
-  /* 2026-09-15. SEPARATE FROM --line-strong, and the separation is the whole point. A divider is
-     decorative and has no contrast floor; the visual boundary of a form control is held to 3:1
-     (WCAG 1.4.11), and --line-strong was 1.53:1 against a white field -- so every input, select
-     and textarea in an app that is mostly forms had an edge a low-vision reader could not find.
-     One token cannot be both without darkening every hairline in the app into a grid. 3.59:1 on
-     --field-bg, 3.14:1 on --surface-2. */
-  --field-border: #85859f;
+  /* Lines. A divider is decoration; --field-border is the edge of a control and must reach 3:1. */
+  --line: #dfe2e9;
+  --line-strong: #cdd3df;
+  --field-border: #868c9c;
 
-  /* Text hierarchy */
-  --ink: #16162b;
-  --muted: #5a5a72;
-  /* 2026-09-15: was #6e6e88, which cleared AA on --surface and --canvas (4.94 / 4.55) and was
-     never checked against --surface-2 -- where it landed at 4.32:1, under the 4.5 floor. That is
-     every .data-table thead th in the app, the transactions day-group headers and the import
-     wizard's inactive step chips. Darkened until the WORST of its three grounds passes:
-     4.87 on --surface-2, 5.58 on --surface, 5.13 on --canvas, 4.55 on --surface-3.
-     tests/ops/contrast.test.ts recomputes all of them, so this cannot drift back. */
-  --subtle: #66667e;
-  /* Placeholder task (reported fix): `--subtle` clears 4.94:1 against --field-bg here --
-     comfortably AA for normal text, which is exactly the bug (a hinted field read almost as
-     strongly as a filled one, so it looked pre-filled). --placeholder sits below every other
-     text-hierarchy token on purpose, at ~3.3:1 -- above --line-strong's ~1.5:1 (a border, not
-     text) so it stays legible, below --subtle so a value the person actually typed still reads
-     as the stronger thing on the field. See the dark variant below for the matching pair. */
-  --placeholder: #8c8ca6;
+  /* Text */
+  --ink: #14171f;
+  --muted: #555b6a;
+  --subtle: #555b6a;
+  /* Quieter than --subtle on purpose, so a hint never looks like a typed value. */
+  --placeholder: #868c9c;
 
-  /* Accent (iris) — fill vs. on-canvas text are separate tokens because a
-     single value cannot clear AA in both roles in both themes. */
-  --accent: #4b49d6;
-  --accent-hover: #3f3dbf;
+  /* Accent. A fill and a word need different values in the dark theme, so they are two tokens. */
+  --accent: #2b57d0;
+  --accent-hover: #2246a6;
   --accent-fg: #ffffff;
-  --accent-text: #4b49d6;
-  --accent-soft: #e9e8fb;
-  --accent-soft-fg: #3a38b0;
+  --accent-text: #2b57d0;
+  --accent-soft: #eaeefa;
+  --accent-soft-fg: #2246a6;
 
-  /* Money + status. positive/negative are the money pair. */
-  --positive: #0b7a52;
-  --positive-soft: #dff4e9;
-  --positive-soft-fg: #0a6244;
-  --negative: #c2352b;
-  --negative-soft: #fdeae8;
-  --negative-soft-fg: #a52a22;
-  --warning: #9a5b00;
-  --warning-soft: #fdf0d9;
-  --warning-soft-fg: #7d4a00;
-  --info: #1d63c7;
-  --info-soft: #e5eefc;
-  --info-soft-fg: #17509f;
-  --neutral-soft: #ececf4;
-  --neutral-soft-fg: #43435c;
+  /* Money and status */
+  --positive: #1f7446;
+  --positive-soft: #e9f1ed;
+  --positive-soft-fg: #1f7446;
+  --negative: #b0242d;
+  --negative-soft: #f7e9ea;
+  --negative-soft-fg: #b0242d;
+  --warning: #7a4a12;
+  --warning-soft: #f8efe0;
+  --warning-soft-fg: #7a4a12;
+  --info: var(--accent-text);
+  --info-soft: var(--accent-soft);
+  --info-soft-fg: var(--accent-soft-fg);
+  --neutral-soft: var(--surface-2);
+  --neutral-soft-fg: var(--muted);
 
   --money-positive: var(--positive);
   --money-negative: var(--negative);
 
-  /* Graphic fills: meters, chart bars, anything that is a shape rather than a
-     word. Text needs 4.5:1 and goes dark and muted to get it; a bar only needs
-     3:1, and holding it to the text ratio is what turns amber into mud. These
-     are the same three hues opened up to the ratio their job actually needs. */
-  --positive-solid: #0f9d63;
-  --warning-solid: #cf7a00;
-  --negative-solid: #d33f33;
+  /* Bars and segments */
+  --bar-fill: #2b57d0;
+  --bar-track: var(--surface-3);
+  --due: #bd7a0c;
+  --savings: #3f8f63;
+  --negative-bar: #c5303a;
+  --positive-solid: var(--savings);
+  --warning-solid: var(--due);
+  --negative-solid: var(--negative-bar);
 
-  /* Focus */
-  --focus: #4b49d6;
+  /* A raised block: its bar, its body, and what sits inside it */
+  --block-bar: #e4e8f1;
+  --block: #f1f3f8;
+  --block-line: #dde1ea;
+  --block-control: #ffffff;
+  --block-control-line: #cdd3df;
+  --block-track: #cdd3e0;
 
-  /* Elevation — soft and low-contrast; cards should lift, not float. */
-  --elev-flat: 0 1px 2px rgb(22 22 43 / 0.05);
-  --elev-card: 0 1px 2px rgb(22 22 43 / 0.04), 0 12px 28px -18px rgb(22 22 43 / 0.28);
-  --elev-pop: 0 2px 6px rgb(22 22 43 / 0.08), 0 20px 44px -20px rgb(22 22 43 / 0.38);
+  --focus: var(--accent-text);
 
-  /* Ambient wash behind the auth pages */
-  --wash-a: rgb(75 73 214 / 0.12);
-  --wash-b: rgb(29 99 199 / 0.07);
+  --elev-flat: 0 1px 3px rgb(0 0 0 / 0.14);
+  --elev-card: 0 0 #0000;
+  --elev-pop: 0 1px 3px rgb(0 0 0 / 0.16), 0 18px 40px -14px rgb(0 0 0 / 0.36);
 }
 
 /* ---------- Dark ---------- */
 .dark {
   color-scheme: dark;
 
-  --canvas: #0e0f17;
-  --surface: #171826;
-  --surface-2: #1f2133;
-  --surface-3: #272a3f;
-  --field-bg: #10111c;
+  --canvas: #11131a;
+  --surface: #1a1d27;
+  --rail: #161821;
+  --surface-2: #212530;
+  --surface-3: #353a49;
+  --field-bg: #151821;
 
-  --line: #2a2c40;
-  --line-strong: #3a3d55;
-  /* Same role as the light value above, recomputed against this theme's own --field-bg (#10111c)
-     rather than assumed to carry over: 3.86:1 there, 3.62:1 on --surface. */
-  --field-border: #6c708a;
+  --line: #2b2f3c;
+  --line-strong: #3b4256;
+  --field-border: #6b7284;
 
-  --ink: #ededf5;
-  --muted: #a9adc4;
-  --subtle: #868ba6;
-  /* Same ~3.3:1-against-field-bg intent as the light value above, recomputed against this
-     theme's own --field-bg (#10111c) rather than assumed to carry over -- a colour tuned in one
-     theme is not tuned in the other, which is why this task checks both. */
-  --placeholder: #63687f;
+  --ink: #eceef4;
+  --muted: #a6acbb;
+  --subtle: #a6acbb;
+  --placeholder: #6b7284;
 
-  --accent: #5d59e8;
-  --accent-hover: #6f6bf2;
+  --accent: #3d67e0;
+  --accent-hover: #466de1;
   --accent-fg: #ffffff;
-  --accent-text: #a5a0ff;
-  --accent-soft: #232244;
-  --accent-soft-fg: #b6b2ff;
+  --accent-text: #9db5ff;
+  --accent-soft: #1c294d;
+  --accent-soft-fg: #9db5ff;
 
-  --positive: #3dd68c;
-  --positive-soft: #10352a;
-  --positive-soft-fg: #5fe0a4;
-  --negative: #ff7b70;
-  --negative-soft: #3a1a1a;
-  --negative-soft-fg: #ff9d94;
-  --warning: #f2b544;
-  --warning-soft: #3a2a0e;
-  --warning-soft-fg: #ffc960;
-  --info: #7cb8ff;
-  --info-soft: #14243f;
-  --info-soft-fg: #9cc9ff;
-  --neutral-soft: #232537;
-  --neutral-soft-fg: #c3c7dc;
+  --positive: #74d0a0;
+  --positive-soft: #283a3a;
+  --positive-soft-fg: #74d0a0;
+  --negative: #ff8d88;
+  --negative-soft: #3f2f37;
+  --negative-soft-fg: #ff8d88;
+  --warning: #e5b980;
+  --warning-soft: #33291b;
+  --warning-soft-fg: #e5b980;
+  --info: var(--accent-text);
+  --info-soft: var(--accent-soft);
+  --info-soft-fg: var(--accent-soft-fg);
+  --neutral-soft: var(--surface-2);
+  --neutral-soft-fg: var(--muted);
 
-  /* On ink, the AA-safe text colours are already bright enough to work as
-     fills, so the graphic tokens simply track them. */
-  --positive-solid: var(--positive);
-  --warning-solid: var(--warning);
-  --negative-solid: var(--negative);
+  /* A step lighter than --accent, which falls under 3:1 on a block's bar. */
+  --bar-fill: #5479e4;
+  --bar-track: var(--surface-3);
+  --due: #e0aa4c;
+  --savings: #62b98a;
+  --negative-bar: #f0716d;
+  --positive-solid: var(--savings);
+  --warning-solid: var(--due);
+  --negative-solid: var(--negative-bar);
 
-  --focus: #a5a0ff;
+  --block-bar: #272c3c;
+  --block: #1b1f2b;
+  --block-line: #2c3140;
+  --block-control: #30364a;
+  --block-control-line: #30364a;
+  --block-track: #3b4256;
 
-  --elev-flat: 0 1px 2px rgb(0 0 0 / 0.4);
-  --elev-card: 0 1px 2px rgb(0 0 0 / 0.5), 0 14px 32px -20px rgb(0 0 0 / 0.8);
-  --elev-pop: 0 2px 6px rgb(0 0 0 / 0.6), 0 24px 48px -22px rgb(0 0 0 / 0.9);
+  --focus: var(--accent-text);
+}
 
-  --wash-a: rgb(93 89 232 / 0.22);
-  --wash-b: rgb(124 184 255 / 0.09);
+/* Height of the phone's bottom bar. The page, the bottom note and focus scrolling keep clear of it. */
+html {
+  --tabbar-h: calc(3.75rem + env(safe-area-inset-bottom));
+  scroll-padding-bottom: calc(var(--tabbar-h) + 0.5rem);
+}
+
+@media (min-width: 64rem) {
+  html {
+    --tabbar-h: 0.5rem;
+  }
 }
 
 /* ---------- Tailwind theme bridge ----------
-   `inline` keeps the utilities pointing at the live custom properties above
-   instead of snapshotting their light-mode values, which is what makes one set
-   of utility classes work in both themes. */
+   `inline` keeps the utilities pointing at the live properties above, so one set
+   of classes works in both themes. */
 @theme inline {
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
+  --color-rail: var(--rail);
   --color-surface-2: var(--surface-2);
   --color-surface-3: var(--surface-3);
 
@@ -213,52 +206,49 @@
   --color-neutral-soft: var(--neutral-soft);
   --color-neutral-soft-fg: var(--neutral-soft-fg);
 
+  --color-bar-fill: var(--bar-fill);
+  --color-bar-track: var(--bar-track);
+  --color-due: var(--due);
+  --color-savings: var(--savings);
+  --color-negative-bar: var(--negative-bar);
+
+  --color-block: var(--block);
+  --color-block-bar: var(--block-bar);
+  --color-block-line: var(--block-line);
+  --color-block-control: var(--block-control);
+  --color-block-control-line: var(--block-control-line);
+
   --color-focus: var(--focus);
 
-  /* ----- Type scale (2026-09-15) -----
-     TWO NAMED STEPS, and neither is new: both sizes were already in the app, spelled by hand as
-     arbitrary values at ten call sites -- `text-[0.6875rem]` and `text-[11px]` are the SAME size
-     in two spellings, which is how a scale stops being a scale.
-
-     `2xs` (11px) is the micro-label: the `.eyebrow` treatment, a column caption, the "View"/"Sort"
-     labels on the transactions toolbar. `md` (15px) is the step Tailwind leaves out between `sm`
-     (14px) and `base` (16px) -- the app invented it anyway for the shell's wordmark and the header
-     title, because 14px read as body text there and 16px read as a heading.
-
-     Naming them is the whole change. An arbitrary value is invisible to a scale audit and cannot
-     be adjusted in one place; tests/ops/type-scale.test.ts now refuses new ones. */
-  --text-2xs: 0.6875rem;
-  --text-md: 0.9375rem;
-  /* The page title above `sm`. 28px, deliberately between Tailwind's 2xl (24) and 3xl (30): the
-     smaller reads as a card heading and the larger as a marketing page. One call site
-     (PageHeader), named anyway so no arbitrary font size survives anywhere in the app. */
-  --text-display: 1.75rem;
+  /* Type scale. Named steps only; tests/ops/type-scale.test.ts refuses an arbitrary size. */
+  --text-2xs: 0.71875rem; /* phone bar labels */
+  --text-xs: 0.8125rem; /* small print */
+  --text-xs--line-height: 1.45;
+  --text-md: 0.9375rem; /* body */
+  --text-lg: 1.0625rem; /* section heading */
+  --text-display: 1.75rem; /* page title from `sm` up */
 
   --radius-xs: 0.375rem;
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1rem;
-  --radius-xl: 1.25rem;
-  --radius-2xl: 1.5rem;
+  --radius-sm: 0.4375rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.25rem;
 
   --shadow-flat: var(--elev-flat);
   --shadow-card: var(--elev-card);
   --shadow-pop: var(--elev-pop);
 
-  /* No network font fetch, ever (offline invariant): a curated system stack.
-     Segoe UI Variable leads because the household runs Windows; the display
-     cut is a genuinely tighter, more refined face for headings and numbers. */
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont,
-    "SF Pro Text", Inter, Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
-  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system,
-    BlinkMacSystemFont, "SF Pro Display", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* The two Libre Franklin files are served by the app itself; see src/app/layout.tsx. */
+  --font-sans: var(--font-franklin, "Franklin Gothic Medium"), var(--font-franklin-ext, "Franklin Gothic Medium"),
+    "Franklin Gothic Medium", system-ui, sans-serif;
+  --font-display: var(--font-sans);
   --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", "JetBrains Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
 }
 
 @layer base {
-  /* Tailwind 4 defaults `border-color` to currentColor, which turns every bare
-     `border` utility into a hard black rule. Hairlines are the house default. */
+  /* Tailwind 4 defaults `border-color` to currentColor; a hairline is the house default. */
   *,
   ::before,
   ::after {
@@ -273,6 +263,7 @@
     background-color: var(--canvas);
     color: var(--ink);
     font-family: var(--font-sans);
+    font-size: var(--text-md);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -283,6 +274,7 @@
   h4 {
     font-family: var(--font-display);
     letter-spacing: -0.014em;
+    text-wrap: balance;
   }
 
   /* One visible focus treatment for the whole app. */
@@ -292,8 +284,8 @@
   }
 
   ::selection {
-    background: var(--accent-soft);
-    color: var(--accent-soft-fg);
+    background: var(--accent);
+    color: var(--accent-fg);
   }
 
   /* Native controls inherit the theme rather than painting themselves white. */
@@ -303,6 +295,17 @@
   button {
     font: inherit;
     color: inherit;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--accent);
+  }
+
+  select option,
+  select optgroup {
+    background: var(--surface);
+    color: var(--ink);
   }
 }
 
@@ -345,15 +348,11 @@
     color: var(--money-negative);
   }
 
-  /* ----- Eyebrow label -----
-     The small caps label above a number. Structural, not decorative: it names
-     what the number counts. */
+  /* ----- Small label above a figure ----- */
   .eyebrow {
-    font-size: var(--text-2xs);
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--subtle);
+    font-size: var(--text-xs);
+    font-weight: 560;
+    color: var(--muted);
   }
 
   /* ----- Badges -----
@@ -364,9 +363,9 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    border-radius: 9999px;
+    border-radius: var(--radius-xs);
     padding: 0.125rem 0.5rem;
-    font-size: 0.75rem;
+    font-size: var(--text-xs);
     font-weight: 550;
     line-height: 1.4;
     white-space: nowrap;
@@ -420,50 +419,29 @@
   }
 
   .field-hint {
-    font-size: 0.75rem;
+    font-size: var(--text-xs);
     color: var(--subtle);
   }
 
   .field-control {
     width: 100%;
+    min-height: 2.375rem;
     border-radius: var(--radius-sm);
     border: 1px solid var(--field-border);
-    background: var(--field-bg);
+    background-color: var(--field-bg);
     color: var(--ink);
-    padding: 0.5rem 0.75rem;
+    padding: 0.4375rem 0.625rem;
     font-size: 0.875rem;
     line-height: 1.4;
-    box-shadow: var(--elev-flat);
-    transition: border-color 120ms ease, box-shadow 120ms ease;
+    transition: border-color 120ms ease;
   }
 
-  /* Fix round (review C, item 5): the 44px tap-target ruling (min-h-11 sm:min-h-0) applied
-     everywhere else, but never to .field-control itself -- padding alone lands it around 36px
-     on a phone. Mobile only, so a desktop control is unaffected. */
-  @media (max-width: 639.98px) {
-    .field-control {
-      min-height: 2.75rem;
-    }
+  .field-control--sm {
+    min-height: 2rem;
+    padding-block: 0.25rem;
   }
 
-  /*
-    Reported (item 4): this used to be `color: var(--subtle)` alone -- a readable
-    secondary-TEXT colour (4.94:1 in light, 5.59:1 in dark against --field-bg, comfortably AA
-    for normal text), so a hint read almost as strongly as a real value and a merely-hinted
-    field looked pre-filled. `--placeholder` (defined beside --subtle above, in both themes) is
-    tuned lower on purpose -- about 3.3:1 against --field-bg in each theme, clearly receded from
-    --subtle/--muted/--ink but still above a hairline border's ~1.5-1.8:1, so it stays legible
-    rather than vanishing.
-
-    `opacity: 1` overrides Firefox's UA stylesheet, which applies `opacity: 0.54` to
-    `::placeholder` by default -- left alone, that would dim `--placeholder` a SECOND time on
-    top of the contrast this token was already tuned to, landing Firefox users below every other
-    browser's rendering of the same value. `font-weight`/`font-style` are set explicitly (not
-    left to inherit) so a hint is never bolder, lighter or slanted relative to the value that
-    replaces it -- same size (this rule sets none, so it already matches the input's own
-    font-size), same weight, upright -- which is what keeps the field from visibly shifting the
-    moment someone starts typing over it.
-  */
+  /* `opacity: 1` undoes Firefox, which would dim the hint a second time. */
   .field-control::placeholder {
     color: var(--placeholder);
     opacity: 1;
@@ -486,10 +464,26 @@
     cursor: not-allowed;
   }
 
+  /* The arrow is an inline data URI, so nothing is fetched. */
   select.field-control {
-    /* Native arrow, themed background — no background-image so the offline
-       invariant holds and the control keeps its platform affordance. */
-    padding-right: 0.5rem;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%237d8496' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m1.5 1.5 4.5 4.5 4.5-4.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.625rem center;
+    text-overflow: ellipsis;
+  }
+
+  /* A picker that repeats down a list: no edge until it is pointed at. */
+  .field-control--quiet:not(:hover, :focus, :disabled) {
+    border-color: transparent;
+    background-color: transparent;
+  }
+
+  /* A picker still waiting for an answer. */
+  .field-control--need {
+    border-color: transparent;
+    background-color: var(--warning-soft);
+    color: var(--warning-soft-fg);
   }
 
   /* ----- Buttons ----- */
@@ -498,16 +492,16 @@
     align-items: center;
     justify-content: center;
     gap: 0.4375rem;
+    min-height: 2.375rem;
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
-    padding: 0.5rem 0.875rem;
+    padding: 0.4375rem 0.8125rem;
     font-size: 0.875rem;
     font-weight: 560;
     line-height: 1.25;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease,
-      box-shadow 120ms ease, transform 120ms ease;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
   }
 
   .btn:active:not(:disabled) {
@@ -520,7 +514,8 @@
   }
 
   .btn--sm {
-    padding: 0.3125rem 0.625rem;
+    min-height: 2rem;
+    padding: 0.4375rem 0.6875rem;
     font-size: 0.8125rem;
   }
 
@@ -532,7 +527,6 @@
   .btn--primary {
     background: var(--accent);
     color: var(--accent-fg);
-    box-shadow: var(--elev-flat);
   }
 
   .btn--primary:hover:not(:disabled) {
@@ -542,22 +536,16 @@
   .btn--secondary {
     background: var(--surface);
     color: var(--ink);
-    /* 2026-09-15: --field-border, not --line-strong. A secondary button sits on the same surface
-       it is drawn on, so its border IS the affordance -- the thing that says "this is a control"
-       rather than a line between two regions. Same 3:1 floor as an input's edge. */
     border-color: var(--field-border);
-    box-shadow: var(--elev-flat);
   }
 
   .btn--secondary:hover:not(:disabled) {
     background: var(--surface-2);
-    border-color: var(--accent-text);
   }
 
   .btn--danger {
     background: var(--negative);
     color: var(--accent-fg);
-    box-shadow: var(--elev-flat);
   }
 
   .dark .btn--danger {
@@ -579,13 +567,59 @@
     color: var(--ink);
   }
 
-  /* ----- Cards and tables -----
-     `box-shadow` dropped (was `var(--elev-card)`): the shell tightening pass carries a card's
-     edge on the hairline border alone, matching the design references' flatter reading of "card"
-     -- a floating drop shadow on every one of nine sections per page was reading as visual noise
-     stacked on top of itself, not depth. `--elev-card` itself is untouched and still backs the
-     handful of things that DO still want to float above the page flow (RowMenu's dropdown, the
-     phone nav panel), so this is scoped to `.card` alone. */
+  .btn--text {
+    background: transparent;
+    color: var(--accent-text);
+    padding-inline: 0.5rem;
+  }
+
+  .btn--text:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+
+  /* A thumb needs 44px. */
+  @media (max-width: 639.98px) {
+    .btn,
+    .field-control {
+      min-height: 2.75rem;
+    }
+  }
+
+  /* ----- Inside a raised block (ui/Block.tsx) -----
+     The edge here is softer than 3:1 on purpose: the control is a filled shape on a tinted ground,
+     and its words, arrow and focus ring carry the contrast. */
+  [data-block] {
+    --bar-track: var(--block-track);
+  }
+
+  [data-block] .field-control:not(.field-control--quiet, .field-control--need),
+  [data-block] .btn--secondary {
+    background-color: var(--block-control);
+    border-color: var(--block-control-line);
+  }
+
+  [data-block] .field-control:is(:hover, :focus-visible):not(:disabled),
+  [data-block] .btn--secondary:is(:hover, :focus-visible):not(:disabled) {
+    border-color: var(--accent-text);
+  }
+
+  /* ----- A list with the chosen row beside it (ui/DetailPanel.tsx) -----
+     The second column exists only while a panel is in it. Any other aside that should hold the place
+     carries `data-detail-panel` too. */
+  .detail-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.375rem;
+    align-items: start;
+  }
+
+  @media (min-width: 65rem) {
+    .detail-split:has(> [data-detail-panel]) {
+      grid-template-columns: minmax(0, 1fr) 21.875rem;
+    }
+  }
+
+  /* ----- Cards and tables ----- */
   .card {
     background: var(--surface);
     border: 1px solid var(--line);
@@ -603,12 +637,10 @@
   .data-table thead th {
     position: sticky;
     top: 0;
-    background: var(--surface-2);
-    color: var(--subtle);
-    font-size: 0.6875rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 560;
     padding: 0.625rem 1rem;
     white-space: nowrap;
     border-bottom: 1px solid var(--line);
@@ -620,19 +652,15 @@
     vertical-align: middle;
   }
 
-  /* ----- Opt a dense page out of the shell's reading-width cap -----
-     AppShell caps `main` at max-w-6xl (1152px), which is right for prose and card grids and
-     too narrow for a table whose row carries controls: Transactions sized every column to
-     its content and still left the description column 10rem, so long merchant strings wrapped
-     over three lines while a wide monitor showed 400px of empty gutter either side.
+  /* ----- Page width -----
+     A page made of a wide list opts out of the reading width by marking its root element. */
+  .app-main {
+    width: 100%;
+    max-width: 71.25rem;
+  }
 
-     Raising the global cap would pay for that by lengthening the measure on every page,
-     including Help, whose whole job is reading. So the page opts in instead, by marking its
-     root element -- no prop threading through the client AppShell, and no page has to know
-     the shell exists. A browser without `:has()` support simply keeps the 6xl cap, which is
-     today's layout, so the worst case of this rule is that it does nothing. */
-  main:has(> [data-page-width='wide']) {
-    max-width: 96rem;
+  .app-main:has(> [data-page-width='wide']) {
+    max-width: 85rem;
   }
 
   /* ----- Fixed column widths (TableWrap `fixed`), see that component's docblock -----
@@ -736,19 +764,12 @@
       text-align: left;
     }
 
-    /* v1.16.0: this was a straight copy of the desktop <thead> treatment -- 0.6875rem, uppercase,
-       wide tracking. Correct set once atop a column; printed five times down one card, in a
-       column only 0.75rem wide itself, it reads as five headlines shouting over their own
-       values. Desktop's own header rule is a different selector (`.data-table thead th`) and is
-       untouched by this. */
     .data-table--stack tbody td::before {
       content: attr(data-label);
       flex: 0 0 auto;
       color: var(--subtle);
       font-size: 0.75rem;
       font-weight: 500;
-      letter-spacing: normal;
-      text-transform: none;
     }
 
     /* An empty label would still print an empty box and eat the gap. */
@@ -937,6 +958,11 @@
 
      A browser without :has() keeps two columns and an empty gutter. Cosmetic, not broken -- the
      same worst case the other :has() rules in this file accept. */
+  /* Without this a long one-line row sets the column's width and a phone scrolls sideways. */
+  .dash-split > * {
+    min-width: 0;
+  }
+
   @media (min-width: 64rem) {
     .dash-split:has(> .dash-aside:empty) > .dash-main {
       grid-column: 1 / -1;
@@ -1007,11 +1033,9 @@
     }
   }
 
-  /* ----- Ambient wash behind the signed-out pages ----- */
+  /* The ground behind the signed-out pages. */
   .auth-wash {
-    background-image:
-      radial-gradient(60rem 32rem at 12% -12%, var(--wash-a), transparent 62%),
-      radial-gradient(48rem 28rem at 96% 8%, var(--wash-b), transparent 60%);
+    background: var(--rail);
   }
 
   /* Sheet slide (v1.58.0, decision 5): a `from` only, so the panel ends on no transform and a fixed menu
@@ -1034,6 +1058,11 @@
       animation-name: sheet-from-right;
     }
   }
+}
+
+/* Outside the layers, so a `px-*` utility on a select cannot run its text under the arrow. */
+select.field-control {
+  padding-right: 1.75rem;
 }
 
 /* Motion is a nicety; anyone who has asked for less gets none. */
@@ -1071,35 +1100,16 @@
 }
 
 /* ---------------------------------------------------------------------------
-   Print
-
-   The browser's own Print-to-PDF IS the printable handbook (/help). That is the
-   whole reason this block exists and the reason it is this short: the help page
-   carries no collapsed sections, so nothing has to be forced open here — only
-   the app chrome has to get out of the way. Anything that is navigation rather
-   than content is dropped; the content itself is left exactly as designed, so
-   there is one set of styles to keep true instead of two.
-
-   The selectors are structural on purpose. AppShell marks none of its chrome
-   with a print-specific class, and reaching in to add one would put knowledge
-   of printing in a component that has nothing else to do with it. `aside` and
-   `footer` each occur once in the whole app (the nav rail and the version
-   line); `header` does not, so the sticky page header is matched by the
-   utility it is already positioned with, and the phone menu button by the
-   panel it controls.
+   Print: the browser's own Print-to-PDF is the printable help page, so only the
+   navigation has to step aside. AppShell marks its own with `data-app-chrome`.
 --------------------------------------------------------------------------- */
 @media print {
-  aside,
-  header.sticky,
-  footer,
-  [aria-controls='mobile-nav'],
-  #mobile-nav {
+  [data-app-chrome] {
     display: none !important;
   }
 
-  /* The rail is gone, so the gutter it was sitting in should go with it. */
-  .lg\:pl-64 {
-    padding-left: 0 !important;
+  .app-frame {
+    padding: 0 !important;
   }
 
   main {

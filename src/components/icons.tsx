@@ -83,6 +83,15 @@ export function BudgetsIcon(props: IconProps) {
   );
 }
 
+export function BillsIcon(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M6 3h12v18l-3-2-3 2-3-2-3 2z" />
+      <path d="M9.5 8h5M9.5 12h5" />
+    </Glyph>
+  );
+}
+
 export function GoalsIcon(props: IconProps) {
   return (
     <Glyph {...props}>
@@ -281,16 +290,11 @@ export function TrendFlatIcon(props: IconProps) {
   );
 }
 
-/**
- * The mark: three rising bars inside a rounded tile — a ledger turning into a
- * trend, which is the whole product in one glyph. Filled (not stroked) so it
- * holds up at 24px next to the wordmark.
- */
+/** The mark: three rising bars, filled so it holds up at 24px next to the wordmark. */
 export function LogoMark({ className }: IconProps) {
   return (
     <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false" className={className ?? 'h-8 w-8'}>
-      <rect width="32" height="32" rx="9" fill="var(--accent)" />
-      <g fill="var(--accent-fg)">
+      <g fill="var(--accent-text)">
         <rect x="8" y="18" width="4" height="7" rx="2" />
         <rect x="14" y="13" width="4" height="12" rx="2" />
         <rect x="20" y="7" width="4" height="18" rx="2" />

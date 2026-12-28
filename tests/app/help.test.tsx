@@ -345,11 +345,9 @@ describe('the print stylesheet', () => {
     expect(globalCss).toContain('@media print');
   });
 
-  it('hides the nav rail, the sticky header, the mobile menu button and the version footer', () => {
-    expect(block).toContain('aside');
-    expect(block).toContain('header');
-    expect(block).toContain('footer');
-    expect(block).toContain('mobile-nav');
+  it('hides the rail and the phone bar, and gives their room back to the page', () => {
+    expect(block).toMatch(/\[data-app-chrome\][^}]*display:\s*none/);
+    expect(block).toMatch(/\.app-frame[^}]*padding:\s*0/);
   });
 });
 

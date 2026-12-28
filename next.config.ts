@@ -1,4 +1,5 @@
 import type { NextConfig } from 'next';
+import { OLD_ADDRESSES } from './src/lib/old-addresses';
 
 const nextConfig: NextConfig = {
   output: 'standalone',
@@ -23,6 +24,8 @@ const nextConfig: NextConfig = {
     'onnxruntime-node',
     'sharp',
   ],
+  // Temporary, not permanent: a browser keeps a permanent redirect for good.
+  redirects: async () => OLD_ADDRESSES.map((entry) => ({ ...entry, permanent: false })),
 };
 
 export default nextConfig;

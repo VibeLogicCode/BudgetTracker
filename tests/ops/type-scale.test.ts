@@ -41,7 +41,7 @@ describe('every font size in the app has a name', () => {
   });
 
   it('declares the steps Tailwind does not ship', () => {
-    for (const token of ['--text-2xs', '--text-md', '--text-display']) {
+    for (const token of ['--text-2xs', '--text-xs', '--text-md', '--text-lg', '--text-display']) {
       expect(CSS).toContain(`${token}:`);
     }
   });
@@ -66,6 +66,7 @@ describe('every font size in the app has a name', () => {
   /** The eyebrow reads its size from the token rather than restating the number beside it. */
   it('the eyebrow uses the token it shares with the rest of the app', () => {
     const block = CSS.slice(CSS.indexOf('.eyebrow {'), CSS.indexOf('}', CSS.indexOf('.eyebrow {')));
-    expect(block).toContain('var(--text-2xs)');
+    expect(block).toContain('var(--text-xs)');
+    expect(block).not.toContain('uppercase');
   });
 });

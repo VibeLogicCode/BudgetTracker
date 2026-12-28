@@ -289,7 +289,7 @@ describe('the ledger opens on demand (reported 2026-09-20)', () => {
     expect(bodyRows()).toHaveLength(4);
   });
 
-  /** The owner asked for the shell the rest of the app uses: a dialog over a blurred page. */
+  /** The dialog shell the rest of the app uses, over a dimmed page. */
   it('opens the whole ledger in a modal dialog', () => {
     render(<LoanLedgerCard ledger={longLedger(250)} direction="owed" />);
     const trigger = screen.getByRole('button', { name: 'Show the full ledger' });
@@ -299,7 +299,7 @@ describe('the ledger opens on demand (reported 2026-09-20)', () => {
     fireEvent.click(trigger);
 
     expect(dialog().getAttribute('aria-modal')).toBe('true');
-    expect(screen.getByTestId('loan-ledger-dialog-backdrop').className).toContain('backdrop-blur-sm');
+    expect(screen.getByTestId('loan-ledger-dialog-backdrop').className).toContain('bg-black/45');
   });
 
   it('pages the dialog, opening on the newest page', () => {

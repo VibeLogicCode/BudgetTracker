@@ -486,14 +486,14 @@ describe('CategoryCombobox: Escape, mouse button and layer', () => {
     expect(onChange).toHaveBeenCalledWith(2);
   });
 
-  it('its list sits below the sticky app header', () => {
+  it('its list sits below the phone bar', () => {
     render(<CategoryCombobox options={OPTIONS} value={null} onChange={() => {}} label="Category" />);
     open();
     const listClass = screen.getByRole('listbox').className;
     expect(listClass).toMatch(/\bz-20\b/);
     const shell = readFileSync(join(process.cwd(), 'src/components/app-shell/AppShell.tsx'), 'utf8');
-    const header = /<header[^>]*className="[^"]*\bsticky\b[^"]*\bz-(\d+)\b/.exec(shell);
-    expect(header).not.toBeNull();
-    expect(Number(header![1])).toBeGreaterThan(20);
+    const bar = /data-phone-bar[\s\S]*?\bfixed\b[^"]*\bz-(\d+)\b/.exec(shell);
+    expect(bar).not.toBeNull();
+    expect(Number(bar![1])).toBeGreaterThan(20);
   });
 });

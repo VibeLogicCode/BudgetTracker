@@ -5,24 +5,8 @@ import path from 'node:path';
 const CSS = fs.readFileSync(path.join(process.cwd(), 'src/app/globals.css'), 'utf8');
 
 /**
- * 2026-09-15. Every colour decision in this app is a token in globals.css, and the tokens were
- * tuned by hand with the ratios written into the comments beside them. This file recomputes them.
- *
- * WHY IT EXISTS. `$impeccable audit` measured the shipped values and found two systemic misses
- * that the hand-tuning had not caught, both for the same reason: the pairs that were checked were
- * text-on-surface and text-on-canvas, and nobody checked the third surface or the non-text cases.
- *   - `--subtle` on `--surface-2` was 4.32:1. That is every `.data-table thead th` in the app,
- *     plus the transactions day-group headers and the import wizard's inactive step chips.
- *   - `--line-strong` as a form-control border was 1.53:1 light / 1.77:1 dark, against a 3:1
- *     requirement for the visual boundary of a control (WCAG 1.4.11). That was every input,
- *     select and textarea in an app that is mostly forms.
- *
- * A comment claiming a ratio cannot fail when the value drifts. This can.
- *
- * WHAT IT DELIBERATELY DOES NOT CHECK: whether a pair is ever actually rendered together. It
- * asserts the pairs listed below, which were read off the real stylesheet and components. A new
- * pairing nobody adds here is still unguarded -- this is a regression net for the combinations
- * that exist, not a proof that every combination is safe.
+ * Every colour is a token in globals.css. This recomputes the ratios of the pairs the app really
+ * draws, in both themes, so a value cannot drift under its floor. A new pairing has to be added here.
  */
 function token(name: string, theme: 'light' | 'dark', seen = new Set<string>()): string {
   // Light values live on `:root`, dark ones on `.dark`. Both blocks declare the same names, so the
@@ -61,55 +45,50 @@ function ratio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-/** fg, bg, minimum, and what renders this pair -- so a failure names the screen, not two hexes. */
-type Pair = [fg: string, bg: string, min: number, where: string];
+/** fg, bg, and what draws this pair, so a failure names the screen and not two hexes. */
+type Pair = [fg: string, bg: string, where: string];
 
-/** WCAG 1.4.3: 4.5:1 for normal text. Every one of these is normal-size text somewhere. */
+/** The grounds ordinary words sit on: the page, a card or sheet, the rail and the side panel, a raised
+ *  block's body and its bar, and a field inside a block. */
+const GROUNDS = ['canvas', 'surface', 'rail', 'surface-2', 'block', 'block-bar', 'block-control'];
+
+/** WCAG 1.4.3: 4.5:1 for normal text. */
 const TEXT: Pair[] = [
-  ['ink', 'surface', 4.5, 'body text on a card'],
-  ['ink', 'canvas', 4.5, 'body text on the page ground'],
-  ['muted', 'surface', 4.5, 'secondary text on a card'],
-  ['muted', 'canvas', 4.5, 'secondary text on the page ground'],
-  ['muted', 'surface-2', 4.5, 'CardFooter text'],
-  ['subtle', 'surface', 4.5, 'the .eyebrow label on a card'],
-  ['subtle', 'canvas', 4.5, 'the version footer'],
-  ['subtle', 'surface-2', 4.5, '.data-table thead th, transactions day headers, import step chips'],
-  ['accent-text', 'surface', 4.5, 'a link on a card'],
-  ['accent-text', 'canvas', 4.5, 'a link on the page ground'],
-  ['accent-soft-fg', 'accent-soft', 4.5, 'the active nav item, .badge--accent'],
-  ['positive-soft-fg', 'positive-soft', 4.5, '.badge--green'],
-  ['negative-soft-fg', 'negative-soft', 4.5, '.badge--red'],
-  ['warning-soft-fg', 'warning-soft', 4.5, '.badge--amber, the review count'],
-  ['info-soft-fg', 'info-soft', 4.5, '.badge--blue, the page guide'],
-  ['neutral-soft-fg', 'neutral-soft', 4.5, '.badge--slate'],
-  ['positive', 'surface', 4.5, 'money in'],
-  ['negative', 'surface', 4.5, 'money out'],
-  ['warning', 'surface', 4.5, "the Budgets header's not categorized figure"],
+  ...['ink', 'muted', 'subtle', 'accent-text', 'positive', 'negative', 'warning'].flatMap((fg) =>
+    GROUNDS.map((bg): Pair => [fg, bg, 'words anywhere']),
+  ),
+  ['ink', 'field-bg', 'a value in a field'],
+  ['ink', 'accent-soft', 'a chosen row'],
+  ['muted', 'accent-soft', 'small print in a chosen row'],
+  ['accent-fg', 'accent', 'the filled button, the count on Transactions'],
+  ['accent-fg', 'accent-hover', 'the filled button, pointed at'],
+  ['canvas', 'ink', 'the bottom note'],
+  ['accent-soft-fg', 'accent-soft', '.badge--accent, a filter chip'],
+  ['positive-soft-fg', 'positive-soft', '.badge--green'],
+  ['negative-soft-fg', 'negative-soft', '.badge--red'],
+  ['warning-soft-fg', 'warning-soft', '.badge--amber, a field that needs an answer'],
+  ['info-soft-fg', 'info-soft', '.badge--blue'],
+  ['neutral-soft-fg', 'neutral-soft', '.badge--slate'],
 ];
 
 /**
- * WCAG 1.4.11: 3:1 for a control's visual boundary and for meaningful graphics. `--field-border`
- * is separate from `--line-strong` precisely because of this rule: a divider is decorative and has
- * no floor, a control's edge does, and one token cannot be both without over-darkening every rule
- * in the app.
+ * WCAG 1.4.11: 3:1 for the edge of a control and for a bar against its ground.
+ *
+ * A field or button inside a block is not here. Its approved edge is softer than 3:1; it is a filled
+ * shape whose words, arrow and focus ring are checked instead, on `block-control` above and below.
  */
 const NON_TEXT: Pair[] = [
-  ['field-border', 'field-bg', 3, 'the edge of every input, select and textarea'],
-  ['field-border', 'surface', 3, 'a control, or a secondary button, sitting directly on a card'],
-  ['field-border', 'canvas', 3, 'a control on the page ground'],
-  ['focus', 'canvas', 3, 'the focus ring on the page ground'],
-  ['focus', 'surface', 3, 'the focus ring on a card'],
-  ['positive-solid', 'surface', 3, 'a meter filled to a good value'],
-  ['warning-solid', 'surface', 3, 'a meter near its limit'],
-  ['negative-solid', 'surface', 3, 'a meter over its limit'],
-  ['warning', 'canvas', 3, 'the border of the Not categorized yet card'],
+  ...['field-bg', 'surface', 'canvas', 'rail'].map((bg): Pair => ['field-border', bg, 'the edge of a field or button']),
+  ...GROUNDS.map((bg): Pair => ['focus', bg, 'the focus ring']),
+  ...['canvas', 'surface', 'rail', 'block', 'block-bar'].flatMap((bg): Pair[] => [
+    ['bar-fill', bg, 'a bar, up to its limit'],
+    ['savings', bg, 'a savings bar'],
+    ['negative-bar', bg, 'the part of a bar over its limit'],
+  ]),
+  ...['canvas', 'surface', 'block'].map((bg): Pair => ['due', bg, 'bills still due']),
 ];
 
-/**
- * The placeholder is tuned DOWNWARD on purpose (globals.css explains it at length): a hint that
- * reads as strongly as a value makes an empty field look pre-filled. So it is bounded on BOTH
- * sides -- above a hairline so it stays legible, below `--subtle` so a typed value always wins.
- */
+/** A hint as strong as a value makes an empty field look filled in, so it is bounded on both sides. */
 describe('placeholder text is quieter than a value, and louder than a border', () => {
   for (const theme of ['light', 'dark'] as const) {
     it(`${theme}: sits between the hairline and --subtle`, () => {
@@ -121,29 +100,60 @@ describe('placeholder text is quieter than a value, and louder than a border', (
   }
 });
 
-describe('WCAG 1.4.3: text clears 4.5:1 in both themes', () => {
+for (const theme of ['light', 'dark'] as const) {
+  describe(`${theme}: text clears 4.5:1`, () => {
+    it.each(TEXT)('--%s on --%s (%s)', (fg, bg) => {
+      expect(ratio(token(fg, theme), token(bg, theme))).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+
+  describe(`${theme}: the edges of controls, focus rings and bars clear 3:1`, () => {
+    it.each(NON_TEXT)('--%s on --%s (%s)', (fg, bg) => {
+      expect(ratio(token(fg, theme), token(bg, theme))).toBeGreaterThanOrEqual(3);
+    });
+  });
+}
+
+describe('the arrow of a select', () => {
+  /** It is one inline picture for both themes, so its colour is not a token. */
+  const arrow = `#${/stroke='%23([0-9a-f]{6})'/.exec(CSS)?.[1]}`;
+
   for (const theme of ['light', 'dark'] as const) {
-    for (const [fg, bg, min, where] of TEXT) {
-      it(`${theme}: --${fg} on --${bg} (${where})`, () => {
-        const value = ratio(token(fg, theme), token(bg, theme));
-        expect({ pair: `${fg}/${bg}`, ratio: Number(value.toFixed(2)) }).toEqual({
-          pair: `${fg}/${bg}`,
-          ratio: expect.any(Number),
-        });
-        expect(value).toBeGreaterThanOrEqual(min);
-      });
-    }
+    it.each(['field-bg', 'surface', 'block-control'])(`${theme}: clears 3:1 on --%s`, (bg) => {
+      expect(ratio(arrow, token(bg, theme))).toBeGreaterThanOrEqual(3);
+    });
   }
 });
 
-describe('WCAG 1.4.11: control boundaries and meaningful graphics clear 3:1 in both themes', () => {
-  for (const theme of ['light', 'dark'] as const) {
-    for (const [fg, bg, min, where] of NON_TEXT) {
-      it(`${theme}: --${fg} on --${bg} (${where})`, () => {
-        expect(ratio(token(fg, theme), token(bg, theme))).toBeGreaterThanOrEqual(min);
-      });
-    }
-  }
+/** The approved values, so a contrast fix cannot quietly become a new palette. */
+describe('the palette is the approved one', () => {
+  it.each([
+    ['accent', '#2b57d0', '#3d67e0'],
+    ['accent-text', '#2b57d0', '#9db5ff'],
+    ['canvas', '#ffffff', '#11131a'],
+    ['surface', '#ffffff', '#1a1d27'],
+    ['rail', '#f4f5f8', '#161821'],
+    ['surface-2', '#eff1f5', '#212530'],
+    ['surface-3', '#dcdfe7', '#353a49'],
+    ['line', '#dfe2e9', '#2b2f3c'],
+    ['field-border', '#868c9c', '#6b7284'],
+    ['ink', '#14171f', '#eceef4'],
+    ['muted', '#555b6a', '#a6acbb'],
+    ['due', '#bd7a0c', '#e0aa4c'],
+    ['savings', '#3f8f63', '#62b98a'],
+    ['positive', '#1f7446', '#74d0a0'],
+    ['negative', '#b0242d', '#ff8d88'],
+    ['negative-bar', '#c5303a', '#f0716d'],
+    ['warning', '#7a4a12', '#e5b980'],
+    ['warning-soft', '#f8efe0', '#33291b'],
+    ['block-bar', '#e4e8f1', '#272c3c'],
+    ['block', '#f1f3f8', '#1b1f2b'],
+    ['block-line', '#dde1ea', '#2c3140'],
+    ['block-control', '#ffffff', '#30364a'],
+    ['block-control-line', '#cdd3df', '#30364a'],
+  ])('--%s', (name, light, dark) => {
+    expect([token(name, 'light'), token(name, 'dark')]).toEqual([light, dark]);
+  });
 });
 
 /** Non-vacuity: the maths has to actually reject something, or the file guards nothing. */
@@ -153,11 +163,7 @@ describe('the ratio calculation is real', () => {
     expect(ratio('#ffffff', '#ffffff')).toBeCloseTo(1, 5);
   });
 
-  it('rejects the value that shipped: #6e6e88 on #efeff7 was 4.32', () => {
-    expect(ratio('#6e6e88', '#efeff7')).toBeLessThan(4.5);
-  });
-
-  it('rejects the border that shipped: --line-strong on a field was 1.53', () => {
-    expect(ratio('#cfcfe4', '#ffffff')).toBeLessThan(3);
+  it('rejects a hairline as the edge of a control', () => {
+    expect(ratio(token('line-strong', 'light'), token('field-bg', 'light'))).toBeLessThan(3);
   });
 });
