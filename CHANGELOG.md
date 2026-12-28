@@ -21,6 +21,70 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+## [2.0.0] - 2026-12-28
+
+Migration 0035. A redesign of every screen. All your data, rules, budgets, loans and settings carry
+over, and old bookmarks open the matching new page. Take a backup before updating: going back to
+1.64 means restoring it.
+
+The first start after updating does four things once: stores whose purchases you filed under two or
+more categories are set to ask you each time, past months are closed without sending anything,
+personal budgets are switched on if anyone already has one, and savings targets from
+more than a month ago stop at the month they were set for.
+
+### Added
+
+- Home shows one number, what is left to spend this month, and how it is made up: spent, bills still
+  due, savings and what is left. Under it, a short list of what needs you.
+- Every store has one setting, Next time: file it for me, or ask me. It can be changed in Review and
+  on any purchase.
+- Stores that sell a bit of everything (large online shops, warehouse and dollar stores, PayPal and
+  e-transfers) ask for a category each time, listed one purchase at a time.
+- After you correct the same store twice, the app starts asking about it and says so on Home.
+- Undo for 15 minutes on changes to purchases, whether one or hundreds, and on every answer in
+  Review.
+- Review accepts every ticked store with one button. A filed purchase stays on the page until you
+  leave, and "See changes" lists what was filed in the last 30 days.
+- A purchase opens in a panel beside the list, where every change saves at once.
+- Bank files with ordinary column headings are read without a setup step. For the rest, you point at
+  the columns in a picture of the file.
+
+### Changed
+
+- Five places instead of fourteen: Home, Transactions, Budget, Bills & loans and Reports, with
+  Settings and Help below them. Recurring, Insights, Goals, Warranties, Review, Import and Merchant
+  rules are now parts of those.
+- A steady monthly charge counts as a bill without being marked. One that comes back with a different
+  amount asks once.
+- A group's budget is the sum of the categories in it. A limit you had set on the group itself, above
+  that sum, is kept as its own line.
+- Months close by themselves, seven days after they end at the latest.
+- A savings target carries on until you change it. Reports can show it for months that had none
+  before.
+- A loan shows one figure, owing today. The interest detail is folded under it.
+- Preset rules no longer file the mixed stores above. A rule you wrote yourself still does.
+- A member who sees only their own transactions has a page of their own, and can change the category
+  and the note on their own purchases only. The server refuses anything else.
+- Settings has three groups. Bank sync, local AI, file formats, sharing, updates and the audit log
+  are under Advanced.
+- Help is one page.
+- New colour, and the same look in light and dark.
+
+### Removed
+
+- The Recurring, Insights and Review by merchant pages, the monthly check-in, and changing many rules
+  at once.
+
+### Fixed
+
+- A loan statement chosen in Update balance was read but not saved with it.
+- Net worth no longer reads as falling by the whole of a loan in the month its balance was first
+  entered.
+- Choosing a category before a person no longer makes the purchase leave the list.
+- A credit card bill paid from another account no longer counts on top of the purchases on that card.
+- Typing in one purchase no longer changes how that store is filed for everyone.
+- A store keeps its setting when it is renamed.
+
 ## [1.64.1] - 2026-11-14
 
 Migration 0034 adds an index for sign-in records and allows only the admin and member roles. A
