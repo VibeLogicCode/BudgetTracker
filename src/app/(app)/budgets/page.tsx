@@ -3,7 +3,7 @@ import { requireUser } from '@/lib/auth/session';
 import { listAttributablePeople } from '@/lib/auth/users';
 import { isSelfScoped, type Viewer } from '@/lib/auth/viewer';
 import { sinkingFundsFor } from '@/lib/bills';
-import { rowSuggestions, suggestionsToFill } from '@/lib/budget-suggestions';
+import { rowSuggestions } from '@/lib/budget-suggestions';
 import { budgetProgress, budgetTotals, rolloverStartMonth, uncategorizedSpend, type BudgetScope } from '@/lib/budgets';
 import { currentMonth, isMonthKey, monthEnd, monthStart, todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
@@ -86,6 +86,5 @@ function spending(
     },
     mayEdit,
     mayRollOver: mayEdit && (userId !== null || viewer.role === 'admin'),
-    mayFill: suggestions !== null && suggestionsToFill(suggestions, rows).fill.length > 0,
   };
 }

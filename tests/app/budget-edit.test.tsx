@@ -136,6 +136,16 @@ describe('a group', () => {
     expect(saved('Groceries')).toBe(600_00);
   });
 
+  it('shows "Everything else" only with a budget or spending this month', async () => {
+    h.spend('Food', 12_00);
+    h.budget('Transport', 90_00);
+    h.spend('Housing', 30_00, { date: '2026-02-09' });
+    await edit();
+    expect(screen.getByRole('group', { name: 'Housing' })).toBeTruthy();
+    const rest = screen.getAllByLabelText(/^Budget for Everything else in /).map((one) => one.getAttribute('aria-label'));
+    expect(rest).toEqual(['Budget for Everything else in Food', 'Budget for Everything else in Transport']);
+  });
+
   it('with no categories under it has its own field', async () => {
     await edit();
     type('Kids', '75');
@@ -194,6 +204,7 @@ describe('suggestions', () => {
   it('never offer the same spending twice: not on its own row and again on "Everything else"', async () => {
     h.steady('Groceries', 400_00);
     h.steady('Food', 25_00);
+    h.spend('Food', 5_00);
     h.steady('Gas', 80_00);
     h.budget('Transport', 90_00);
     await edit();
@@ -204,23 +215,26 @@ describe('suggestions', () => {
     expect(screen.getByRole('button', { name: /for Everything else in Transport$/ })).toBeTruthy();
   });
 
-  it('"Use all suggested" fills in the blanks only, and Undo empties them again', async () => {
+  it('"Use all suggested" uses every one, over a typed figure too, and Undo puts back what was there', async () => {
     h.steady('Groceries', 400_00);
     h.steady('Gas', 80_00);
-    h.budget('Gas', 95_00);
+    h.budget('Gas', 95_50);
     const { again } = await edit();
+    expect(screen.getAllByRole('button', { name: /^Use \$/ })).toHaveLength(2);
     press('Use all suggested');
-    await said(/^1 budget filled in\. 1 that was already set stays as is\./);
-    expect(saved('Groceries')).toBeGreaterThanOrEqual(400_00);
-    expect(saved('Gas')).toBe(95_00);
-    press('Undo');
-    await said('1 budget taken out again.');
-    expect(saved('Groceries')).toBeNull();
-    expect(saved('Gas')).toBe(95_00);
-
-    h.budget('Groceries', 1_00);
+    await said(/^Used 2 suggestions/);
+    expect(saved('Groceries')).toBe(400_00);
+    expect(saved('Gas')).toBe(80_00);
     await again();
-    expect(screen.queryByRole('button', { name: 'Use all suggested' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Use / })).toBeNull();
+
+    press('Undo');
+    await said('2 budgets are back as they were.');
+    expect(saved('Groceries')).toBeNull();
+    expect(saved('Gas')).toBe(95_50);
+    await again();
+    expect(field('Gas').value).toBe('95.50');
+    expect(screen.getByRole('button', { name: 'Use all suggested' })).toBeTruthy();
   });
 
   it('are not offered with too little to go on, nor for another month', async () => {

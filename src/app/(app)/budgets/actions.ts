@@ -6,7 +6,7 @@ import { z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
 import { isSelfScoped, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { requireUser } from '@/lib/auth/session';
-import { applyAllSuggestions, undoSuggestions, type SuggestedRow } from '@/lib/budget-suggestions';
+import { applyAllSuggestions, undoSuggestions, type UsedRow } from '@/lib/budget-suggestions';
 import { rolloverStartMonth, saveBudgetRow, setRollover, type BudgetScope } from '@/lib/budgets';
 import { currentMonth, isMonthKey } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
@@ -16,7 +16,7 @@ import { clearSavingsTarget, saveSavingsTarget } from '@/lib/savings-target';
 export interface BudgetActionState {
   error?: string;
   message?: string;
-  /** The rows "Use all suggested" filled in, for its Undo. */
+  /** The rows "Use all suggested" changed and what each held, for its Undo. */
   filled?: string;
   /** The month a rollover that was just turned off had started in, for its Undo. */
   since?: string;
@@ -74,7 +74,7 @@ export async function setLimitAction(_prev: BudgetActionState, formData: FormDat
   // A parent's id saves its "Everything else" row, never the parent's own total.
   saveBudgetRow({ ...budget, categoryId: categoryId.data, amountCents });
   revalidateBudget();
-  return { message: amountCents === null ? 'Budget cleared.' : 'Budget saved.' };
+  return { message: amountCents === null ? 'Budget deleted.' : 'Budget saved.' };
 }
 
 /**
@@ -115,9 +115,9 @@ export async function setSavingsTargetAction(_prev: BudgetActionState, formData:
 }
 
 /**
- * Fills in every row that has a suggestion and no budget. A figure somebody typed is never
- * replaced. The amounts are worked out here, not read from the form, and only for the month under
- * way: another month's window would hold an unfinished month, or nothing anybody asked for.
+ * Uses every suggestion on the page, in place of a typed figure too: its Undo puts that back. The
+ * amounts are worked out here, not read from the form, and only for the month under way: another
+ * month's window would hold an unfinished month, or nothing anybody asked for.
  */
 export async function applyAllSuggestionsAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
@@ -126,17 +126,16 @@ export async function applyAllSuggestionsAction(_prev: BudgetActionState, formDa
   if ('error' in budget) return budget;
   if (budget.month !== currentMonth(new Date(), readEnv().tz)) return { error: NOT_CURRENT_MONTH_ERROR };
 
-  const { filled, skipped } = applyAllSuggestions(budget);
-  if (filled.length === 0) return { message: 'Every category with a suggestion already has a budget.' };
+  const used = applyAllSuggestions(budget);
+  if (used.length === 0) return { message: 'Every budget is already what is suggested.' };
   revalidateBudget();
-  const kept = skipped === 0 ? '' : ` ${skipped === 1 ? '1 that was already set stays' : `${skipped} that were already set stay`} as is.`;
   return {
-    message: `${filled.length === 1 ? '1 budget' : `${filled.length} budgets`} filled in.${kept}`,
-    filled: filled.map((row) => `${row.categoryId}:${row.amountCents}`).join(','),
+    message: used.length === 1 ? 'Used 1 suggestion' : `Used ${used.length} suggestions`,
+    filled: used.map((row) => `${row.categoryId}:${row.amountCents}:${row.wasCents ?? ''}`).join(','),
   };
 }
 
-const filledSchema = z.string().max(20_000).regex(/^\d{1,12}:\d{1,12}(,\d{1,12}:\d{1,12})*$/);
+const filledSchema = z.string().max(20_000).regex(/^\d{1,12}:\d{1,12}:\d{0,12}(,\d{1,12}:\d{1,12}:\d{0,12})*$/);
 
 /** Takes "Use all suggested" back. A row somebody changed since keeps the figure they gave it. */
 export async function undoSuggestionsAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
@@ -147,13 +146,13 @@ export async function undoSuggestionsAction(_prev: BudgetActionState, formData: 
   const filled = filledSchema.safeParse(formData.get('filled'));
   if (!filled.success) return { error: 'Invalid request.' };
 
-  const rows = filled.data.split(',').map((part): SuggestedRow => {
-    const [categoryId, amountCents] = part.split(':').map(Number);
-    return { categoryId, amountCents };
+  const rows = filled.data.split(',').map((part): UsedRow => {
+    const [categoryId, amountCents, was] = part.split(':');
+    return { categoryId: Number(categoryId), amountCents: Number(amountCents), wasCents: was === '' ? null : Number(was) };
   });
-  const cleared = undoSuggestions({ ...budget, rows });
+  const back = undoSuggestions({ ...budget, rows });
   revalidateBudget();
-  return { message: cleared === 1 ? '1 budget taken out again.' : `${cleared} budgets taken out again.` };
+  return { message: back === 1 ? '1 budget is back as it was.' : `${back} budgets are back as they were.` };
 }
 
 /**
@@ -171,7 +170,7 @@ export async function setRolloverAction(_prev: BudgetActionState, formData: Form
   const categoryId = categoryIdSchema.safeParse(formData.get('categoryId'));
   if (!categoryId.success) return { error: 'Invalid request.' };
   if (budget.scope === 'household' && user.role !== 'admin') {
-    return { error: 'Only an admin can change what rolls over in the household budget.' };
+    return { error: 'Only an admin can change what rolls over in a budget for everyone.' };
   }
 
   // An unchecked box is absent from the form.

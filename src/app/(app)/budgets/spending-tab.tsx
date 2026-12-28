@@ -12,7 +12,7 @@ import { ActionButton } from '@/components/ui/Said';
 import { applyAllSuggestionsAction, undoSuggestionsAction } from './actions';
 import { BudgetHead } from './budget-head';
 import { CategoryRows } from './category-rows';
-import { EditBudget, useSaveLine } from './edit-budget';
+import { EditBudget, offers, useSaveLine } from './edit-budget';
 import type { BudgetOf, Group } from './lines';
 import { OpenRow } from './open-row';
 import type { OpenPurchase } from './purchases';
@@ -36,8 +36,6 @@ export interface SpendingTabProps {
   people: { id: number; name: string }[];
   mayEdit: boolean;
   mayRollOver: boolean;
-  /** "Use all suggested" has something to fill in. */
-  mayFill: boolean;
 }
 
 function PersonPick({ of, people }: { of: BudgetOf; people: SpendingTabProps['people'] }) {
@@ -102,7 +100,7 @@ function Summary({ figures, planned }: { figures: SpendingFigures; planned: bool
   );
 }
 
-export function SpendingTab({ of, groups, figures, people, mayEdit, mayRollOver, mayFill }: SpendingTabProps) {
+export function SpendingTab({ of, groups, figures, people, mayEdit, mayRollOver }: SpendingTabProps) {
   const [editing, setEditing] = useState(false);
   const [opened, setOpened] = useState<OpenPurchase | null>(null);
   const [round, setRound] = useState(0);
@@ -111,7 +109,9 @@ export function SpendingTab({ of, groups, figures, people, mayEdit, mayRollOver,
   const list = useRef<HTMLDivElement>(null);
 
   const planned = groups.some((group) => group.limitCents !== null);
-  const suggesting = groups.some((group) => (group.own ? [group.own] : group.lines).some((line) => line.suggestedCents !== null));
+  const lines = groups.flatMap((group) => group.own ?? group.lines);
+  const suggesting = lines.some((line) => line.suggestedCents !== null);
+  const mayUse = lines.some(offers);
   const month = monthLabel(of.month);
 
   /** Leaves editing once everything is saved; a figure that was refused gets the focus instead. */
@@ -131,7 +131,7 @@ export function SpendingTab({ of, groups, figures, people, mayEdit, mayRollOver,
         actions={
           editing ? (
             <>
-              {mayFill ? (
+              {mayUse ? (
                 <ActionButton
                   className="sm:min-h-9.5 sm:text-sm"
                   action={applyAllSuggestionsAction}

@@ -139,6 +139,9 @@ interface Editing {
   mayRollOver: boolean;
 }
 
+/** Its suggestion is not what it holds already. */
+export const offers = (line: Line): boolean => line.suggestedCents !== null && line.suggestedCents !== line.baseCents;
+
 /** The figures of one row while editing, after its name. */
 function EditCells({ line, save, suggesting }: { line: Line } & Editing) {
   const field = useRef<HTMLInputElement>(null);
@@ -161,7 +164,7 @@ function EditCells({ line, save, suggesting }: { line: Line } & Editing) {
         <Left spentCents={line.spentCents} limitCents={line.limitCents} />
       ) : (
         <span className={LAST_CELL}>
-          {suggested === null || suggested === line.baseCents ? null : (
+          {suggested === null || !offers(line) ? null : (
             <button
               type="button"
               disabled={using}
@@ -304,12 +307,15 @@ function EditGroup({ group, ...editing }: { group: Group } & Editing) {
         </>
       }
     >
-      {group.lines.map((line) => (
+      {shown(group).map((line) => (
         <EditRow key={line.categoryId} line={line} {...editing} />
       ))}
     </Block>
   );
 }
+
+/** "Everything else" in every group would be a row of nothing; it is there once it holds something. */
+const shown = (group: Group) => group.lines.filter((line) => line.categoryId !== group.categoryId || !line.idle);
 
 /** Every category, each with its budget as a field. */
 export function EditBudget({ groups, ...editing }: { groups: Group[] } & Editing) {

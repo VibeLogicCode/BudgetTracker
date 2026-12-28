@@ -87,7 +87,7 @@ function setup() {
 const household = (month = TARGET) => formData({ scope: 'household', userId: '', month });
 
 describe('Use all suggested', () => {
-  it('fills in the blanks, names what it left alone, and never overwrites a typed figure', async () => {
+  it('uses every suggestion, over a typed figure too, and says how many', async () => {
     const { db, flatSix } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const restaurants = categoryIdByName(db, 'Restaurants');
@@ -99,10 +99,11 @@ describe('Use all suggested', () => {
 
     const state = await applyAllSuggestionsAction({}, household());
 
-    expect(state.message).toBe('1 budget filled in. 1 that was already set stays as is.');
+    expect(state.message).toBe('Used 2 suggestions');
     expect(resolveBudget('household', null, groceries, TARGET)).toBe(60000);
     expect(resolveBudget('household', null, food, TARGET)).toBeNull();
-    expect(resolveBudget('household', null, restaurants, TARGET)).toBe(11100);
+    expect(resolveBudget('household', null, restaurants, TARGET)).toBe(30000);
+    expect(resolveBudget('household', null, restaurants, PREV_MONTH)).toBe(11100);
   });
 
   it('works the amounts out itself: one in the form is ignored', async () => {
@@ -116,28 +117,37 @@ describe('Use all suggested', () => {
   });
 
   it('budgets every dollar once: the parent row gets only what no child row covers', async () => {
-    const { db, flatSix } = setup();
+    const { db, flatSix, spend } = setup();
     flatSix(categoryIdByName(db, 'Groceries'), 60000);
     flatSix(categoryIdByName(db, 'Food'), 10000);
+    spend({ categoryId: categoryIdByName(db, 'Food'), amountCents: -500, date: `${TARGET}-02` });
 
     const state = await applyAllSuggestionsAction({}, household());
 
-    expect(state.message).toBe('2 budgets filled in.');
+    expect(state.message).toBe('Used 2 suggestions');
     const rows = budgetProgress(TARGET);
     expect(rows.find((row) => row.categoryName === 'Food')?.everythingElse?.limitCents).toBe(10000);
     expect(budgetTotals(rows).budgetedLimitCents).toBe(70000);
   });
 
-  it('leaves a family alone when its own row already covers the unbudgeted children', async () => {
+  it('leaves out an "Everything else" row the page does not show: no budget and nothing spent yet', async () => {
+    const { db, flatSix } = setup();
+    const food = categoryIdByName(db, 'Food');
+    flatSix(food, 10000);
+    expect((await applyAllSuggestionsAction({}, household())).filled).toBeUndefined();
+    expect(resolveBudget('household', null, food, TARGET)).toBeNull();
+  });
+
+  it('gives a family one figure when its own row already covers the unbudgeted children', async () => {
     const { db, flatSix } = setup();
     flatSix(categoryIdByName(db, 'Groceries'), 60000);
     saveBudgetRow({ scope: 'household', userId: null, categoryId: categoryIdByName(db, 'Food'), month: TARGET, amountCents: 80000 });
 
     const state = await applyAllSuggestionsAction({}, household());
 
-    expect(state.message).toBe('Every category with a suggestion already has a budget.');
-    expect(state.filled).toBeUndefined();
-    expect(budgetTotals(budgetProgress(TARGET)).budgetedLimitCents).toBe(80000);
+    expect(state.message).toBe('Used 1 suggestion');
+    expect(resolveBudget('household', null, categoryIdByName(db, 'Groceries'), TARGET)).toBeNull();
+    expect(budgetTotals(budgetProgress(TARGET)).budgetedLimitCents).toBe(60000);
   });
 
   it('sets nothing the second time', async () => {
@@ -145,8 +155,8 @@ describe('Use all suggested', () => {
     flatSix(categoryIdByName(db, 'Groceries'), 60000);
     flatSix(categoryIdByName(db, 'Restaurants'), 30000);
 
-    expect((await applyAllSuggestionsAction({}, household())).message).toBe('2 budgets filled in.');
-    expect((await applyAllSuggestionsAction({}, household())).message).toBe('Every category with a suggestion already has a budget.');
+    expect((await applyAllSuggestionsAction({}, household())).message).toBe('Used 2 suggestions');
+    expect(await applyAllSuggestionsAction({}, household())).toEqual({ message: 'Every budget is already what is suggested.' });
   });
 
   it('writes from this month on and leaves the months before as they were', async () => {
@@ -175,12 +185,13 @@ describe('Use all suggested', () => {
   it('neither sets nor counts an archived category', async () => {
     const { db, flatSix } = setup();
     const kids = categoryIdByName(db, 'Kids');
+    upsertBudget({ scope: 'household', userId: null, categoryId: kids, month: TARGET, amountCents: 5000 });
     db.run(sql`update categories set is_archived = 1 where id = ${kids}`);
     flatSix(categoryIdByName(db, 'Groceries'), 60000);
     flatSix(kids, 6000);
 
-    expect((await applyAllSuggestionsAction({}, household())).message).toBe('1 budget filled in.');
-    expect(resolveBudget('household', null, kids, TARGET)).toBeNull();
+    expect((await applyAllSuggestionsAction({}, household())).message).toBe('Used 1 suggestion');
+    expect(resolveBudget('household', null, kids, TARGET)).toBe(5000);
   });
 
   it('writes the suggestion itself, never raised by money rolled over', async () => {
@@ -197,16 +208,16 @@ describe('Use all suggested', () => {
     expect(resolveBudget('household', null, groceries, TARGET)).toBe(60000);
   });
 
-  it('leaves a figure alone whatever has rolled over on top of it', async () => {
+  it('goes by the figure as typed, whatever has rolled over on top of it', async () => {
     const { db, flatSix } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     flatSix(groceries, 60000);
     setRollover({ scope: 'household', userId: null, categoryId: groceries, enabled: true, startMonth: PREV_MONTH });
     upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: PREV_MONTH, amountCents: 160000 });
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: TARGET, amountCents: 12345 });
+    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: TARGET, amountCents: 60000 });
 
-    await applyAllSuggestionsAction({}, household());
-    expect(resolveBudget('household', null, groceries, TARGET)).toBe(12345);
+    expect((await applyAllSuggestionsAction({}, household())).message).toBe('Every budget is already what is suggested.');
+    expect(resolveBudget('household', null, groceries, TARGET)).toBe(60000);
   });
 
   it.each([
@@ -231,15 +242,25 @@ describe('taking "Use all suggested" back', () => {
     return undoSuggestionsAction({}, form);
   };
 
-  it('clears what it filled in, child rows and "Everything else" alike', async () => {
+  it('puts back what each row held, a typed figure or none, "Everything else" included', async () => {
     const { db, flatSix } = setup();
-    flatSix(categoryIdByName(db, 'Groceries'), 60000);
-    flatSix(categoryIdByName(db, 'Food'), 10000);
-    const state = await applyAllSuggestionsAction({}, household());
-    expect(budgetTotals(budgetProgress(TARGET)).budgetedLimitCents).toBe(70000);
+    const id = (name: string) => categoryIdByName(db, name);
+    const save = (name: string, amountCents: number) => saveBudgetRow({ scope: 'household', userId: null, categoryId: id(name), month: TARGET, amountCents });
+    flatSix(id('Groceries'), 60000);
+    flatSix(id('Restaurants'), 30000);
+    flatSix(id('Food'), 10000);
+    flatSix(id('Gas'), 8000);
+    save('Restaurants', 31234);
+    save('Food', 5);
+    const held = () => budgetProgress(TARGET).flatMap((row) => [row, ...row.children, ...(row.everythingElse ? [row.everythingElse] : [])].map((one) => [one.categoryName, one.baseLimitCents]));
+    const before = held();
 
-    expect((await undo(state.filled ?? '')).message).toBe('2 budgets taken out again.');
-    expect(budgetTotals(budgetProgress(TARGET)).budgetedLimitCents).toBe(0);
+    const state = await applyAllSuggestionsAction({}, household());
+    expect(state.message).toBe('Used 3 suggestions');
+    expect(held()).not.toEqual(before);
+
+    expect((await undo(state.filled ?? '')).message).toBe('3 budgets are back as they were.');
+    expect(held()).toEqual(before);
   });
 
   it('keeps a row somebody has changed since', async () => {
@@ -251,12 +272,12 @@ describe('taking "Use all suggested" back', () => {
     const state = await applyAllSuggestionsAction({}, household());
     saveBudgetRow({ scope: 'household', userId: null, categoryId: groceries, month: TARGET, amountCents: 70000 });
 
-    expect((await undo(state.filled ?? '')).message).toBe('1 budget taken out again.');
+    expect((await undo(state.filled ?? '')).message).toBe('1 budget is back as it was.');
     expect(resolveBudget('household', null, groceries, TARGET)).toBe(70000);
     expect(resolveBudget('household', null, restaurants, TARGET)).toBeNull();
   });
 
-  it.each(['', 'x', '1:2;3', '1:-2'])('refuses a malformed list: %j', async (filled) => {
+  it.each(['', 'x', '1:2', '1:2;3', '1:-2:', '1:2:x'])('refuses a malformed list: %j', async (filled) => {
     setup();
     expect((await undo(filled)).error).toBe('Invalid request.');
   });
@@ -279,7 +300,7 @@ describe('who may use them', () => {
   it.each(both)("%s: refuses a member on somebody else's budget", async (_name, action) => {
     const { db, bob, flatSix } = setup();
     flatSix(categoryIdByName(db, 'Groceries'), 60000, bob);
-    const form = formData({ scope: 'personal', userId: String(bob), month: TARGET, filled: '1:1' });
+    const form = formData({ scope: 'personal', userId: String(bob), month: TARGET, filled: '1:1:' });
     expect((await action({}, form)).error).toBe('You can only edit your own personal budgets.');
     expect(resolveBudget('personal', bob, categoryIdByName(db, 'Groceries'), TARGET)).toBeNull();
   });
@@ -300,7 +321,7 @@ describe('who may use them', () => {
     currentUser = { ...currentUser, visibility: 'self' };
 
     for (const scope of ['household', 'personal']) {
-      const state = await action({}, formData({ scope, userId: '', month: TARGET, filled: '1:1' }));
+      const state = await action({}, formData({ scope, userId: '', month: TARGET, filled: '1:1:' }));
       expect(state).toEqual({ error: SELF_ONLY_ERROR });
     }
     expect(resolveBudget('household', null, groceries, TARGET)).toBeNull();
