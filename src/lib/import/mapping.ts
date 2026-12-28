@@ -1,5 +1,8 @@
 import { isDateFormat } from '@/lib/dates';
 import { z } from '@/lib/zod';
+import { MAX_DESC_COLS, MAX_LINES_ABOVE, MAX_SKIP_RULES, MAX_SKIP_RULE_CHARS } from './columns';
+
+export { MAX_DESC_COLS, MAX_SKIP_RULES, MAX_SKIP_RULE_CHARS };
 
 export type AmountMode = 'signed' | 'debit_credit';
 export type SignConvention = 'negative_is_spend' | 'positive_is_spend';
@@ -64,12 +67,6 @@ export interface ImportMapping {
   balanceCol: number | null;
 }
 
-/** The most columns one description is built from. */
-export const MAX_DESC_COLS = 8;
-/** The most skip-rule phrases one mapping holds, and the longest phrase. */
-export const MAX_SKIP_RULES = 50;
-export const MAX_SKIP_RULE_CHARS = 100;
-
 /*
   Every writer of a mapping parses through this schema, so the caps hold for whatever a profile
   stores. A stored profile past them reads as an unreadable mapping (presets.ts, hasReadableMapping),
@@ -77,7 +74,7 @@ export const MAX_SKIP_RULE_CHARS = 100;
 */
 const baseSchema = z.object({
   hasHeader: z.boolean(),
-  headerRows: z.number().int().min(0).max(20),
+  headerRows: z.number().int().min(0).max(MAX_LINES_ABOVE),
   dateCol: z.number().int().min(0).max(200),
   dateFormat: z.string().min(1).refine(isDateFormat, 'Choose a date format from the list.'),
   descCols: z.array(z.number().int().min(0).max(200)).min(1).max(MAX_DESC_COLS),

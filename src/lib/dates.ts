@@ -10,6 +10,7 @@ export type DateFormat =
   | 'YYYY-MM-DD'
   | 'YYYY/MM/DD'
   | 'MM/DD/YY'
+  | 'DD/MM/YY'
   | 'DD-MMM-YYYY'
   | 'DD-MMM-YY'
   | 'MMM DD, YYYY'
@@ -31,6 +32,7 @@ export const DATE_FORMATS: readonly DateFormat[] = [
   'YYYY-MM-DD',
   'YYYY/MM/DD',
   'MM/DD/YY',
+  'DD/MM/YY',
   'DD-MMM-YYYY',
   'DD-MMM-YY',
   'MMM DD, YYYY',
@@ -91,12 +93,14 @@ export function parseDateString(raw: string, format: string): string | null {
     // 70-99 -> 1900-1999. This is the common spreadsheet/Y2K pivot (Excel and most bank
     // exports use it too), chosen so a two-digit year near "now" (2026) reads as 2000s
     // rather than 1900s, while old two-digit years (say a 1970s statement) still round-trip.
-    case 'MM/DD/YY': {
+    case 'MM/DD/YY':
+    case 'DD/MM/YY': {
       const m = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2})$/.exec(text);
       if (!m) return null;
       const yy = Number(m[3]);
       const year = yy >= 70 ? 1900 + yy : 2000 + yy;
-      return buildIso(year, Number(m[1]), Number(m[2]));
+      const [month, day] = format === 'MM/DD/YY' ? [m[1], m[2]] : [m[2], m[1]];
+      return buildIso(year, Number(month), Number(day));
     }
     case 'YYYY-MM-DD':
     case 'YYYY/MM/DD': {

@@ -35,6 +35,7 @@ describe('parseDateString', () => {
     expect(parseDateString('2026-03-14', 'YYYY-MM-DD')).toBe('2026-03-14');
     expect(parseDateString('2026/03/14', 'YYYY/MM/DD')).toBe('2026-03-14');
     expect(parseDateString('03/14/26', 'MM/DD/YY')).toBe('2026-03-14');
+    expect(parseDateString('14/03/26', 'DD/MM/YY')).toBe('2026-03-14');
     expect(parseDateString('14-Mar-2026', 'DD-MMM-YYYY')).toBe('2026-03-14');
     expect(parseDateString('Mar 14, 2026', 'MMM DD, YYYY')).toBe('2026-03-14');
     expect(parseDateString('26-May-26', 'DD-MMM-YY')).toBe('2026-05-26');
@@ -107,8 +108,9 @@ describe('parseDateString', () => {
   it('exposes the format list used by the mapping wizard', () => {
     expect(DATE_FORMATS).toContain('MM/DD/YYYY');
     // 'DD-MMM-YY' and 'YYYY-MM-DD HH:mm' were added to the original 7 formats;
-    // 'YYYYMMDD' was added in v1.13.0 Task 9 for the BMO (UNVERIFIED) preset and OFX.
-    expect(DATE_FORMATS).toHaveLength(10);
+    // 'YYYYMMDD' was added in v1.13.0 Task 9 for the BMO (UNVERIFIED) preset and OFX;
+    // 'DD/MM/YY' so a day-first file with two-digit years can be read, and asked about.
+    expect(DATE_FORMATS).toHaveLength(11);
     expect(DATE_FORMATS).toContain('DD-MMM-YY');
     expect(DATE_FORMATS).toContain('YYYY-MM-DD HH:mm');
     expect(DATE_FORMATS).toContain('YYYYMMDD');
