@@ -47,7 +47,7 @@ export function DecideRows({ decide, today }: { decide: Decide; today: string })
           {mark === null ? (
             <>
               <Answer decide={decide} of={pairKey(pair)} first label="Yes, a transfer" about={pairWords(pair)} onPress={() => decide.markPair(pair)} />
-              <Answer decide={decide} of={pairKey(pair)} label="No" about={`not a transfer, ${pairWords(pair)}`} onPress={() => decide.dismissPair(pair)} />
+              <Answer decide={decide} of={pairKey(pair)} label="No" about={`not between our accounts, ${pairWords(pair)}`} onPress={() => decide.dismissPair(pair)} />
             </>
           ) : mark.changeId === null ? null : (
             <Answer decide={decide} of={`undo-${pairKey(pair)}`} first label="Undo" about={pairWords(pair)} onPress={() => decide.unmarkPair(mark)} />

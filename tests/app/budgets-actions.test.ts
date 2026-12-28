@@ -155,7 +155,7 @@ describe('setLimitAction — review finding 6', () => {
       {},
       formData({ scope: 'household', month: '2026-03', categoryId: String(groceries), userId: '', amount: '' }),
     );
-    expect(result.message).toMatch(/cleared/i);
+    expect(result.message).toMatch(/deleted/i);
     expect(resolveBudget('household', null, groceries, '2026-03')).toBeNull();
     expect(resolveBudget('household', null, groceries, '2026-02')).toBe(8000);
   });

@@ -70,7 +70,7 @@ describe('Settings, Local AI', () => {
     const { default: LocalAiPage } = await import('@/app/(app)/settings/local-ai/page');
     render(await LocalAiPage());
 
-    expect(screen.getByRole('status').textContent).toMatch(/^Off\. The saved address or model is no longer accepted/);
+    expect(screen.getByRole('status').textContent).toMatch(/^Off\. The saved address or model is no longer allowed/);
     expect((screen.getByLabelText('Model server address') as HTMLInputElement).value).toBe('http://[fd::1]:11434');
     expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Forget all AI suggestions' })).toBeTruthy();

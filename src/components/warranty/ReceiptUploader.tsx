@@ -797,10 +797,10 @@ export function ReceiptUploader({
                   <button
                     type="button"
                     onClick={() => remove(file.stagingId)}
-                    aria-label={`Remove ${file.originalFilename}`}
+                    aria-label={`Delete ${file.originalFilename}`}
                     className={buttonClass('ghost', 'sm', 'w-fit px-1.5 text-xs')}
                   >
-                    Remove
+                    Delete
                   </button>
                 </div>
               </li>

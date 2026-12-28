@@ -152,12 +152,12 @@ export function SplitDialog({
                 />
                 <button
                   type="button"
-                  aria-label={`Remove part ${n}`}
+                  aria-label={`Delete part ${n}`}
                   disabled={parts.length <= FEWEST}
                   onClick={() => setParts((now) => now.filter((_, at) => at !== index))}
                   className={buttonClass('text', 'sm')}
                 >
-                  Remove
+                  Delete
                 </button>
               </li>
             );
@@ -180,7 +180,7 @@ export function SplitDialog({
           </button>
           {existing.length === 0 ? null : (
             <button type="button" onClick={() => send([])} className={buttonClass('text', 'md', 'ml-auto')}>
-              Remove split
+              Delete split
             </button>
           )}
         </div>

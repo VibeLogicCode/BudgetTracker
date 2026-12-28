@@ -28,7 +28,7 @@ export async function setRetentionAction(_prev: BackupActionState, formData: For
   appendAudit({ userId: admin.id, action: 'set_retention', entity: 'settings', entityId: 0, detail: `retention ${count}` });
   revalidatePath('/settings');
   revalidatePath('/settings/backups');
-  return { message: `Keeping ${count}. ${pruned.length === 0 ? 'None were' : pruned.length === 1 ? '1 old one was' : `${pruned.length} old ones were`} removed.` };
+  return { message: `Keeping ${count}. ${pruned.length === 0 ? 'None were' : pruned.length === 1 ? '1 old one was' : `${pruned.length} old ones were`} deleted.` };
 }
 
 export async function runBackupNowAction(): Promise<BackupActionState> {

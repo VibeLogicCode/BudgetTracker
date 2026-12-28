@@ -471,19 +471,19 @@ export async function updateWarrantyAction(
   // compare against -- an unrelated edit (name only, the loan fieldset resubmitting the same
   // balance it was seeded with) must not re-stamp balance_updated_at to "now".
   const existing = getWarrantyItem(id.data, user);
-  if (!existing) return { error: 'That item no longer exists.' };
+  if (!existing) return { error: 'That one no longer exists.' };
 
   try {
     // The kind is fixed once the item exists: it decides what every other figure on it means.
     const parsed = readItemInput(formData, existing.ownerUserId, existing.typeId, { cents: existing.currentBalanceCents, updatedAt: existing.balanceUpdatedAt });
-    if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'Could not save that item.' };
+    if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'That was not saved.' };
     // v1.58.1: handing an item to someone else is the owner's (or an admin's) call. Other fields stay open.
     if (parsed.data.ownerUserId !== existing.ownerUserId && !canActOnOwner(existing.ownerUserId, user)) {
       return { error: NOT_YOURS_ERROR };
     }
-    if (!updateWarrantyItem(id.data, parsed.data)) return { error: 'That item no longer exists.' };
+    if (!updateWarrantyItem(id.data, parsed.data)) return { error: 'That one no longer exists.' };
   } catch (error) {
-    return failure(error, 'Could not save that item.');
+    return failure(error, 'That was not saved.');
   }
 
   revalidateAll(id.data);
@@ -509,7 +509,7 @@ export async function reconcileLoanAction(
   if (!id.success) return { error: 'Invalid request.' };
 
   const item = getWarrantyItem(id.data, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
   if (!canActOnOwner(item.ownerUserId, user)) return { error: NOT_YOURS_ERROR };
   if (item.kind !== 'loan') return { error: 'Only a loan has a balance to update.' };
 
@@ -699,15 +699,15 @@ export async function deleteWarrantyAction(
   // returns null for a self viewer, and for a household member it returns the row so canActOnOwner
   // can give the honest refusal below rather than "no longer exists".
   const item = getWarrantyItem(id.data, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
   if (!canActOnOwner(item.ownerUserId, user)) return { error: NOT_YOURS_ERROR };
 
   // M5: errors as return values, never thrown to the client. Same contract as every other
   // action, even though deleteWarrantyItem's own failure modes are narrow today.
   try {
-    if (!deleteWarrantyItem(id.data)) return { error: 'That item no longer exists.' };
+    if (!deleteWarrantyItem(id.data)) return { error: 'That one no longer exists.' };
   } catch (error) {
-    return failure(error, 'Could not delete that item.');
+    return failure(error, 'That was not deleted.');
   }
 
   // AFTER the delete succeeds, so a refused or failed attempt leaves no row. The name is the detail
@@ -729,7 +729,7 @@ export async function attachReceiptsAction(
 
   const id = idField.safeParse(formData.get('itemId'));
   if (!id.success) return { error: 'Invalid request.' };
-  if (getWarrantyItem(id.data, user) === null) return { error: 'That item no longer exists.' };
+  if (getWarrantyItem(id.data, user) === null) return { error: 'That one no longer exists.' };
 
   let attached: number[];
   let duplicate = false;
@@ -820,7 +820,7 @@ export async function reRunOcrAction(
 }
 
 const RULE_TOO_SHORT = 'Use at least three characters, or this will match almost everything.';
-const RULE_LIMIT = 'Five names is the limit.';
+const RULE_LIMIT = 'No more than five names.';
 /**
  * R27c. Above this many existing matches, the save message says so. Five is a judgement, not a
  * measurement: one or two hits is a rule doing its job, and by half a dozen the text is reaching
@@ -855,7 +855,7 @@ export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: F
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'Could not add that name.' };
 
   const item = getWarrantyItem(parsed.data.itemId, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
   // v1.12.0: bills carry matching rules too -- a match marks their earliest unpaid installment
   // paid instead of moving a balance. MUST-19.11: the sentence lives in constants.ts now.
   if (!matchingAllowedForKind(item.kind)) return { error: MATCHING_KIND_ERROR };
@@ -922,7 +922,7 @@ export async function deleteLoanRuleAction(formData: FormData): Promise<Warranty
   if (!parsed.success) return { error: 'Invalid request.' };
   // S-02 fix: the viewer gate every sibling action in this file uses -- a self-scoped member
   // must not even learn whether itemId names a rule-bearing item they cannot see.
-  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That item no longer exists.' };
+  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That one no longer exists.' };
   // F10 fix-round: the rule must actually belong to the claimed itemId, not merely exist
   // somewhere -- a mismatched (tampered, or a stale-tab race against a rule that moved) pair
   // would otherwise delete an unrelated rule and revalidate the wrong item's page. Checking
@@ -974,7 +974,7 @@ export async function addInstallmentAction(
   if (!parsed.success) return { error: 'Invalid request.' };
 
   const item = getWarrantyItem(parsed.data.itemId, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
   if (!installmentsAllowedForKind(item.kind)) return { error: INSTALLMENT_KIND_ERROR };
 
   const dueDate = str(formData, 'dueDate').trim();
@@ -1013,7 +1013,7 @@ export async function editInstallmentAction(
   if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
   const parsed = installmentRefSchema.safeParse({ id: formData.get('id'), itemId: formData.get('itemId') });
   if (!parsed.success) return { error: 'Invalid request.' };
-  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That item no longer exists.' };
+  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That one no longer exists.' };
   if (findInstallment(parsed.data.itemId, parsed.data.id) === undefined) return { error: INSTALLMENT_GONE };
 
   const cents = parseAmountToCents(str(formData, 'amount').trim());
@@ -1039,7 +1039,7 @@ export async function removeInstallmentAction(
   if (!parsed.success) return { error: 'Invalid request.' };
   // S-02 fix: the viewer gate every sibling action in this file uses, BEFORE findInstallment --
   // a self-scoped member must not be able to delete another owner's installment.
-  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That item no longer exists.' };
+  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That one no longer exists.' };
 
   // Ruling B7: NO kind check here. Removing a stored row must stay possible after a type's kind
   // has been flipped away from bill, or ruling B6's kept rows would be unreachable as well as
@@ -1081,7 +1081,7 @@ export async function setInstallmentPaidAction(
   // Hoisted out so it runs on BOTH paths; installmentsAllowedForKind stays inside `if (paid)`
   // (ruling B7 is unchanged -- un-marking must survive a kind flip).
   const item = getWarrantyItem(parsed.data.itemId, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
 
   if (paid) {
     if (!installmentsAllowedForKind(item.kind)) return { error: INSTALLMENT_KIND_ERROR };
@@ -1128,11 +1128,11 @@ export async function unlinkLedgerTransactionAction(
   });
   if (!parsed.success) return { error: 'Invalid request.' };
 
-  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That item no longer exists.' };
+  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: 'That one no longer exists.' };
 
   try {
     if (!unlinkItemTransaction(parsed.data.itemId, parsed.data.txnId, user)) {
-      return { error: 'That transaction is no longer linked to this item.' };
+      return { error: 'That transaction is no longer part of this.' };
     }
   } catch (error) {
     return failure(error, 'Could not unlink that transaction.');
@@ -1163,7 +1163,7 @@ export async function recomputeLoanBalanceAction(_prev: WarrantyActionState, for
   if (!parsed.success) return { error: 'Invalid request.' };
 
   const item = getWarrantyItem(parsed.data.itemId, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
   if (item.kind !== 'loan') return { error: MATCHING_KIND_ERROR };
 
   try {

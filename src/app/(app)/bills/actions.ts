@@ -34,7 +34,7 @@ export async function setBillCategoryAction(
   const parsed = idField.safeParse(formData.get('itemId'));
   if (!parsed.success) return { error: 'Invalid request.' };
   const item = getWarrantyItem(parsed.data, user);
-  if (!item) return { error: 'That item no longer exists.' };
+  if (!item) return { error: 'That one no longer exists.' };
   if (!canActOnOwner(item.ownerUserId, user)) return { error: NOT_YOURS_ERROR };
 
   const raw = String(formData.get('categoryId') ?? '').trim();
@@ -55,5 +55,5 @@ export async function setBillCategoryAction(
   revalidatePath('/budgets');
   revalidatePath('/bills');
   revalidatePath(`/bills/${parsed.data}`);
-  return { message: categoryId === null ? 'Budget link removed.' : 'Budget category linked.' };
+  return { message: categoryId === null ? 'Budget category unlinked.' : 'Budget category linked.' };
 }

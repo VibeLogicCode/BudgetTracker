@@ -101,7 +101,7 @@ function Household() {
             Open <To place="import" /> and drop in the files from your bank. Skip this if the bank is connected.
           </li>
           <li>
-            Open <To place="review" /> and clear what is there.
+            Open <To place="review" /> and work through what is there.
           </li>
           <li>
             Look at <To place="home" />. The big number is what is left to spend.
@@ -111,7 +111,7 @@ function Household() {
 
       <Part title="How Review works">
         <p className={TEXT}>
-          Most purchases are filed for you. Review holds the rest: stores the app has not seen before, its guesses, and stores
+          Most purchases are filed for you. Review holds the rest: stores the app has not seen before, its suggestions, and stores
           you want to be asked about.
         </p>
         <ul className={`flex list-disc flex-col gap-2 pl-5 ${TEXT}`}>

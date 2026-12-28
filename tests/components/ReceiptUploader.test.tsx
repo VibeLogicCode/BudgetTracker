@@ -296,7 +296,7 @@ describe('ReceiptUploader', () => {
 
     expect(screen.getByText('Nothing to read.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again with bill.pdf' }) !== null).toBe(shown);
-    expect(screen.getByRole('button', { name: 'Remove bill.pdf' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Delete bill.pdf' })).toBeTruthy();
   });
 
   it('names Try again after its file', async () => {
@@ -343,7 +343,7 @@ describe('ReceiptUploader', () => {
     expect(pollCalls(fetchMock)).toHaveLength(1);
     expect(signals[0].aborted).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove bill.pdf' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bill.pdf' }));
 
     expect(signals[0].aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
@@ -358,7 +358,7 @@ describe('ReceiptUploader', () => {
     const { container } = render(<ReceiptUploader onStagedChange={vi.fn()} onSuggestions={onSuggestions} />);
     await pickAndPoll(container, fetchMock);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove bill.pdf' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bill.pdf' }));
     release({ ok: true, json: async () => ({ status: 'done', suggestions: { vendor: 'MAPLE GROCER' } }) } as Response);
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
 

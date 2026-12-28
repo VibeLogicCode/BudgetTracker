@@ -517,11 +517,11 @@ describe('Remembered rules: the preset pack', () => {
     show({ pack: { state: INSTALLED, install: null, removal: { ruleCount: 188, transactionsRevert: 24 }, update: null } });
     unfold(/^Preset rules/);
     expect(row().textContent).toContain('188 of 190 rules, version 1');
-    choose('common Canadian stores', 'Remove all…');
-    expect(dialog().textContent).toContain('Remove 188 preset rules?');
+    choose('common Canadian stores', 'Delete all…');
+    expect(dialog().textContent).toContain('Delete 188 preset rules?');
     expect(dialog().textContent).toContain('24 transactions go back to the bank’s wording. A rule you changed is yours and stays.');
     expect(removeCanadianPackAction).not.toHaveBeenCalled();
-    press('Remove all');
+    press('Delete all');
     await screen.findByText('Done.');
     expect(removeCanadianPackAction).toHaveBeenCalledTimes(1);
   });

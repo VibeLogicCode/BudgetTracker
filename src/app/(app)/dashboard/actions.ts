@@ -168,7 +168,7 @@ export async function sendDigestNowAction(
       return {
         error:
           'Nothing was sent. Check Settings → Notifications: the summary needs at least one channel ' +
-          'switched on, and the household option also needs a family channel set up.',
+          'switched on, and the everyone option also needs a family channel set up.',
       };
     }
     // Already queued this minute. Drain anyway -- the earlier press may still be sitting there.

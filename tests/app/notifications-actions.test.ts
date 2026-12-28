@@ -355,7 +355,7 @@ describe('Round 3 fix: clearing an existing chat ID gets an honest removal messa
     // submit — is still checked because nothing untinicked it.
     const result = await actions.saveTelegramTargetAction({}, form({ destination: '', botToken: '', enabled: 'on' }));
     expect(result.error).toBeUndefined();
-    expect(result.message).toBe('Chat ID removed. Telegram is disabled until you add one (press Detect).');
+    expect(result.message).toBe('Chat ID deleted. Telegram is disabled until you add one (press Detect).');
 
     const stored = getTarget(currentUser.value.id, 'telegram');
     expect(stored?.destination).toBe('');

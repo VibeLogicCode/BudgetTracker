@@ -98,7 +98,7 @@ function filedBy(row: TransactionRow, waiting: boolean, partCount: number, store
   if (waiting) return 'Waiting in Review';
   if (row.isTransfer || row.categoryId === null) return null;
   if (row.source === 'manual') return 'Filed by hand';
-  if (row.source !== 'rule') return 'Filed by the app’s best guess';
+  if (row.source !== 'rule') return 'Filed on the app’s own suggestion';
   return householdRuleFor(row.normalizedMerchant, row.amountCents, ctx) === null
     ? 'Filed from the built-in store list'
     : `Filed by what was set for ${store?.name ?? 'this store'}`;

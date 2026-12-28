@@ -70,7 +70,7 @@ describe('§10.1: budget events', () => {
       limitCents: 50000,
     });
     expect(subject).toBe('Budget 82%: Groceries (August 2026)');
-    expect(body).toBe('Household Groceries budget for August 2026 is at 82% — $410.00 of $500.00, $90.00 left.');
+    expect(body).toBe('Everyone’s Groceries budget for August 2026 is at 82% — $410.00 of $500.00, $90.00 left.');
   });
 
   /**
@@ -130,7 +130,7 @@ describe('§10.1: budget events', () => {
       spentCents: 20000,
       limitCents: 10000,
     });
-    expect(body).toBe('Household Gas budget for August 2026 is at 200% — $200.00 of $100.00.');
+    expect(body).toBe('Everyone’s Gas budget for August 2026 is at 200% — $200.00 of $100.00.');
     expect(body).not.toContain('left');
   });
 
@@ -157,7 +157,7 @@ describe('§10.1: budget events', () => {
       limitCents: 50000,
     });
     expect(subject).toBe('Over budget: Restaurants (August 2026)');
-    expect(body).toBe('Household Restaurants budget for August 2026 is over — $610.00 of $500.00, $110.00 over.');
+    expect(body).toBe('Everyone’s Restaurants budget for August 2026 is over — $610.00 of $500.00, $110.00 over.');
   });
 });
 
@@ -215,7 +215,7 @@ describe('§10.1: the operational events', () => {
     expect(subject).toBe('No transactions imported in 3 weeks');
     expect(body).toContain('Amex');
     expect(body).toContain('The last import was 2026-07-27 (21 days ago).');
-    expect(body).toContain('Bank exports are how this app learns what you spent.');
+    expect(body).toContain('Bank exports are how this app knows what you spent.');
   });
 
   it('stale_import batch: one account states its own weeks; several say overdue', () => {
@@ -312,16 +312,16 @@ describe('§10.2: the weekly digest', () => {
 
   it('renders every section of the spec example', () => {
     const { body } = renderEvent(full);
-    expect(body).toContain('Household spend: $1,284.55');
+    expect(body).toContain('Everyone spent: $1,284.55');
     expect(body).toContain('Your spend:');
     expect(body).toContain('$412.30');
-    expect(body).toContain('Top categories (household)');
+    expect(body).toContain('Top categories (everyone)');
     expect(body).toContain('Groceries');
     // 2026-09-09: whole dollars, and `Name: $figure` rather than a padEnd column -- Telegram
     // renders plain text in a proportional font, so an aligned column comes out ragged on a
     // phone. See render.ts's padded()/nameAndMoney note.
     expect(body).toContain('Groceries: $402');
-    expect(body).toContain('Top merchants (household)');
+    expect(body).toContain('Top merchants (everyone)');
     expect(body).toContain('LOBLAWS');
     expect(body).toContain('12 transactions still need review.');
     // 2026-09-08: the one-line "Over budget this month: A, B." named categories and gave no
@@ -360,8 +360,8 @@ describe('§10.2: the weekly digest', () => {
       reviewCount: 12,
       budgets: { over: [{ name: 'Restaurants', spentCents: 41000, limitCents: 30000 }], pace: [], close: [] },
     });
-    expect(subject).toBe('Household weekly summary — 2026-08-10 to 2026-08-16');
-    expect(body).toContain('Household spend: $1,234.56');
+    expect(subject).toBe('Everyone’s weekly summary — 2026-08-10 to 2026-08-16');
+    expect(body).toContain('Everyone spent: $1,234.56');
     expect(body).toContain('Who spent it');
     // 2026-09-09: `Name: $figure`, not a padEnd column. The column looked right in a test and in
     // email, and ragged on the phone the household actually reads it on -- Telegram sends plain
@@ -372,7 +372,7 @@ describe('§10.2: the weekly digest', () => {
     // There is no "you" in a group chat.
     expect(body).not.toContain('Your spend');
     // Everything after the header block is the shared tail, unchanged.
-    expect(body).toContain('Top categories (household)');
+    expect(body).toContain('Top categories (everyone)');
     expect(body).toContain('12 transactions still need review.');
     expect(body).toContain('Restaurants: $410 of $300, $110 over');
     expect(body).not.toContain('Over budget this month:');
@@ -449,10 +449,10 @@ describe('Task 16 (v1.7.0): the monthly digest', () => {
   /** v1.60.0 item 2: Net counts money in with no category yet, so Income names it and the lines add up. */
   it('names uncategorized money in beside Income, and a month holding only that is not empty', () => {
     const { body } = renderEvent({ ...full, uncategorizedInCents: 2500, netCents: 182500 });
-    expect(body).toContain('Income: $5,000.00 (plus $25.00 not categorized yet)');
+    expect(body).toContain('Income: $5,000.00 (plus $25.00 with no category)');
     expect(body).toContain('Spent: $3,200.00');
     expect(body).toContain('Net: $1,825.00');
-    expect(renderEvent({ ...full, uncategorizedInCents: 0 }).body).not.toContain('not categorized yet');
+    expect(renderEvent({ ...full, uncategorizedInCents: 0 }).body).not.toContain('with no category');
 
     const onlyThat = renderEvent({
       ...full,
@@ -464,7 +464,7 @@ describe('Task 16 (v1.7.0): the monthly digest', () => {
       budgetedSpentCents: 0,
       topMerchants: [],
     }).body;
-    expect(onlyThat).toContain('Income: $0.00 (plus $50.00 not categorized yet)');
+    expect(onlyThat).toContain('Income: $0.00 (plus $50.00 with no category)');
     expect(onlyThat).not.toContain('No transactions were recorded');
   });
 
@@ -765,7 +765,7 @@ describe('spec section 9: the six predictive messages', () => {
       projectedCents: 105900,
     });
     expect(subject).toBe('On pace to go over: Groceries (August 2026)');
-    expect(body).toContain('Household Groceries budget for August 2026 is $600.00.');
+    expect(body).toContain('Everyone’s Groceries budget for August 2026 is $600.00.');
     expect(body).toContain('You have spent $410.00 in 12 days.');
     expect(body).toContain('With what is still due and your usual spending, the month ends near $1,059.00, about $459.00 over.');
     expect(body).not.toContain('At that rate');
@@ -891,7 +891,7 @@ describe('spec section 9: the six predictive messages', () => {
     });
     expect(subject).toBe('New month: 5 suggested budgets changed');
     expect(body).toContain('$780.00 suggested, $600.00 set');
-    expect(body).toContain('$120.00 suggested, no limit set');
+    expect(body).toContain('$120.00 suggested, no budget set');
     expect(body).toContain('Open Budgets to apply any of these. Nothing has been changed.');
   });
 
@@ -963,7 +963,7 @@ describe('backlog item 17 / Part 4: pack_update_available names both versions, n
     });
     expect(subject).toBe('Canadian merchant pack: version 2 is available');
     expect(body).toBe(
-      'You installed v1; this build ships v2. Open Settings → Merchant rules to review what changed and apply it -- ' +
+      'You installed v1; this build ships v2. Open Settings → Remembered rules to review what changed and apply it -- ' +
         'nothing is applied automatically.',
     );
     expect(body).not.toMatch(/https?:\/\//);
@@ -1067,12 +1067,12 @@ describe('spec 2026-09-28 §2.1: the freshness line', () => {
 
   it('is the first line of a weekly digest, followed by a blank line', () => {
     const { body } = renderEvent({ ...weekly, lastImportIso: '2026-08-16' });
-    expect(body.startsWith('Last import 2026-08-16.\n\nHousehold spend: $128.00')).toBe(true);
+    expect(body.startsWith('Last import 2026-08-16.\n\nEveryone spent: $128.00')).toBe(true);
   });
 
   it('is omitted, with no blank line left behind, when nothing has been imported', () => {
     const { body } = renderEvent({ ...weekly, lastImportIso: null });
-    expect(body.startsWith('Household spend: $128.00')).toBe(true);
+    expect(body.startsWith('Everyone spent: $128.00')).toBe(true);
     expect(body).not.toContain('Last import');
   });
 
@@ -1102,7 +1102,7 @@ describe('spec 2026-09-28 §2.1: the freshness line', () => {
       reviewCount: 0,
       budgets: { over: [], pace: [], close: [] },
     });
-    expect(body.startsWith('Last import 2026-08-16.\n\nHousehold spend: $128.00')).toBe(true);
+    expect(body.startsWith('Last import 2026-08-16.\n\nEveryone spent: $128.00')).toBe(true);
   });
 
   it('opens the monthly digest, and leaves the empty month alone when there is no date', () => {

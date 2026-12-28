@@ -86,7 +86,7 @@ export async function turnOffLocalAiAction(_prev: LocalAiActionState, _formData:
 export async function forgetAiSuggestionsAction(_prev: LocalAiActionState, formData: FormData): Promise<LocalAiActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const admin = await requireAdmin();
-  if (formData.get('confirm') !== '1') return { error: 'Tick the box to confirm before forgetting every AI suggestion.' };
+  if (formData.get('confirm') !== '1') return { error: 'Tick the box first, to forget every AI suggestion.' };
 
   const count = forgetAiSuggestions();
   const noun = `${count} AI ${count === 1 ? 'suggestion' : 'suggestions'}`;

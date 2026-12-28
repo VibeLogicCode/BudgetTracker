@@ -434,7 +434,7 @@ function percent(value: number): string {
 }
 
 function scopeWord(scope: 'household' | 'personal'): string {
-  return scope === 'household' ? 'Household' : 'Your';
+  return scope === 'household' ? 'Everyone’s' : 'Your';
 }
 
 /**
@@ -525,7 +525,7 @@ function predictedLines(rows: readonly PredictedLine[]): string[] {
 function refreshLines(rows: readonly RefreshLine[]): string[] {
   return padded(rows.map((row) => ({ name: row.name, cents: row.nowCents }))).map((line, index) => {
     const was = rows[index].wasCents;
-    return `${line} suggested, ${was === null ? 'no limit set' : `${money(was)} set`}`;
+    return `${line} suggested, ${was === null ? 'no budget set' : `${money(was)} set`}`;
   });
 }
 
@@ -711,10 +711,10 @@ function emptyDigestTail(input: WeeklyDigestInput): string {
 /** The tables and footer both variants share, appended after each one's own header block. */
 function digestTail(input: WeeklyDigestInput, parts: string[]): string {
   if (input.topCategories.length > 0) {
-    parts.push('', 'Top categories (household)', ...nameAndMoney(input.topCategories));
+    parts.push('', 'Top categories (everyone)', ...nameAndMoney(input.topCategories));
   }
   if (input.topMerchants.length > 0) {
-    parts.push('', 'Top merchants (household)', ...nameAndMoney(input.topMerchants));
+    parts.push('', 'Top merchants (everyone)', ...nameAndMoney(input.topMerchants));
   }
   // 2026-09-08: the budget block replaces the old one-line "Over budget this month: A, B, C."
   // That line named categories and gave no figures, which is exactly why a separate alert per
@@ -752,7 +752,7 @@ function renderDigest(input: Extract<WeeklyDigestInput, { variant: 'personal' }>
   // The household variant below is a SECOND body, not a reshaped first one, precisely so this
   // string cannot drift while nobody is looking (tests/lib/notify/render.test.ts pins it).
   return digestTail(input, [
-    `Household spend: ${money(input.householdSpentCents)}`,
+    `Everyone spent: ${money(input.householdSpentCents)}`,
     `Your spend:      ${money(input.personalSpentCents)}`,
   ]);
 }
@@ -778,7 +778,7 @@ function renderHouseholdDigest(input: Extract<WeeklyDigestInput, { variant: 'hou
     input.topMerchants.length === 0;
   if (empty) return emptyDigestTail(input);
 
-  const parts: string[] = [`Household spend: ${money(input.householdSpentCents)}`];
+  const parts: string[] = [`Everyone spent: ${money(input.householdSpentCents)}`];
   const who: DigestLine[] = [...input.members, { name: 'Unattributed', cents: input.unattributedCents }];
   parts.push('', 'Who spent it', ...nameAndMoney(who));
   return digestTail(input, parts);
@@ -808,7 +808,7 @@ function renderMonthlyDigest(input: Extract<RenderInput, { event: 'monthly_diges
   const parts: string[] = [
     // v1.60.0 item 2: the Dashboard's and Reports' wording, so Income + this - Spent = Net here too.
     input.uncategorizedInCents > 0
-      ? `Income: ${money(input.incomeCents)} (plus ${money(input.uncategorizedInCents)} not categorized yet)`
+      ? `Income: ${money(input.incomeCents)} (plus ${money(input.uncategorizedInCents)} with no category)`
       : `Income: ${money(input.incomeCents)}`,
     `Spent: ${money(input.spendCents)}`,
     `Net: ${money(input.netCents)}`,
@@ -984,7 +984,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
       // looking at. The personal subject is unchanged from v1.3.0.
       return input.variant === 'household'
         ? {
-            subject: `Household weekly summary — ${input.fromIso} to ${input.toIso}`,
+            subject: `Everyone’s weekly summary — ${input.fromIso} to ${input.toIso}`,
             body: withFreshness(input.lastImportIso, renderHouseholdDigest(input)),
           }
         : {
@@ -1052,7 +1052,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
               // Spec 2026-09-28 §2.2: several accounts may now carry several thresholds, so a
               // single "in N weeks" would be true of at most one of them.
               : `${input.accounts.length} accounts are overdue for an import`,
-          body: [...names, '', 'Bank exports are how this app learns what you spent.'].join('\n'),
+          body: [...names, '', 'Bank exports are how this app knows what you spent.'].join('\n'),
         };
       }
       // v1.13.0 ruling R14 (item AM / PROD-10): the account is named in its own line so five
@@ -1063,7 +1063,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
         body: [
           `${truncateText(input.accountName, NAME_MAX)} has not been imported in ${input.weeks} weeks.`,
           `The last import was ${input.lastImportIso} (${input.daysAgo} days ago).`,
-          'Bank exports are how this app learns what you spent.',
+          'Bank exports are how this app knows what you spent.',
         ].join('\n'),
       };
     case 'update_available': {
@@ -1167,14 +1167,14 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
     case 'predicted_vs_actual': {
       const label = monthLabel(input.month);
       const blocks: string[] = [];
-      if (input.household.length > 0) blocks.push(['Household', ...predictedLines(input.household)].join('\n'));
+      if (input.household.length > 0) blocks.push(['Everyone', ...predictedLines(input.household)].join('\n'));
       if (input.personal.length > 0) blocks.push(['Yours', ...predictedLines(input.personal)].join('\n'));
       // null means "this recipient gets no household figures at all" -- no sentence, rather than
       // a sentence asserting zero. See totalDeltaCents's own docblock above.
       const totalDeltaCents = input.totalDeltaCents;
       if (totalDeltaCents !== null) {
         blocks.push(
-          `Across every household category with a suggestion, ${label} came in ${money(Math.abs(totalDeltaCents))} ` +
+          `Across every category with a suggestion, ${label} came in ${money(Math.abs(totalDeltaCents))} ` +
             `${totalDeltaCents >= 0 ? 'over' : 'under'} what the last six months pointed at.`,
         );
       }
@@ -1189,7 +1189,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
       // T), rather than left declared and unused. The subject stays month-free (pinned by an
       // existing exact-match test), so the month appears as the body's opening line instead.
       const blocks: string[] = [`Suggested budgets for ${label}.`];
-      if (input.household.length > 0) blocks.push(['Household', ...refreshLines(input.household)].join('\n'));
+      if (input.household.length > 0) blocks.push(['Everyone', ...refreshLines(input.household)].join('\n'));
       if (input.personal.length > 0) blocks.push(['Yours', ...refreshLines(input.personal)].join('\n'));
       // MUST-9.33: the message never applies anything.
       blocks.push('Open Budgets to apply any of these. Nothing has been changed.');
@@ -1257,7 +1257,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
         subject: `${input.packLabel}: version ${input.bundledVersion} is available`,
         body:
           `You installed v${input.installedVersion}; this build ships v${input.bundledVersion}. ` +
-          'Open Settings → Merchant rules to review what changed and apply it -- nothing is applied automatically.',
+          'Open Settings → Remembered rules to review what changed and apply it -- nothing is applied automatically.',
       };
   }
 }

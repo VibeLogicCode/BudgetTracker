@@ -95,7 +95,7 @@ describe('§10.2: the window is [slot − 7, slot − 1]', () => {
     expect(evaluateWeeklyDigest({ userId, slotDate: '2026-08-17', now: NOW })).toBe(1);
     const subject = (t.sqlite.prepare('select subject from notification_outbox').get() as { subject: string }).subject;
     expect(subject).toBe('Weekly summary — 2026-08-10 to 2026-08-16');
-    expect(body()).toContain('Household spend: $30.00');
+    expect(body()).toContain('Everyone spent: $30.00');
   });
 
   it('reports the recipient’s own attributed spend separately', () => {
@@ -104,7 +104,7 @@ describe('§10.2: the window is [slot − 7, slot − 1]', () => {
     spend(groceries, 1000, '2026-08-12', userId);
     spend(groceries, 3000, '2026-08-13', null);
     evaluateWeeklyDigest({ userId, slotDate: '2026-08-17', now: NOW });
-    expect(body()).toContain('Household spend: $40.00');
+    expect(body()).toContain('Everyone spent: $40.00');
     expect(body()).toContain('$10.00');
   });
 
@@ -113,9 +113,9 @@ describe('§10.2: the window is [slot − 7, slot − 1]', () => {
     spend(categoryIdByName(t.db, 'Groceries'), 40211, '2026-08-12', null, 'LOBLAWS');
     spend(categoryIdByName(t.db, 'Gas'), 12100, '2026-08-13', null, 'PETRO-CANADA');
     evaluateWeeklyDigest({ userId, slotDate: '2026-08-17', now: NOW });
-    expect(body()).toContain('Top categories (household)');
+    expect(body()).toContain('Top categories (everyone)');
     expect(body()).toContain('Groceries');
-    expect(body()).toContain('Top merchants (household)');
+    expect(body()).toContain('Top merchants (everyone)');
     // topMerchants() reports normalizedMerchant, which normalizeMerchant() UPPERCASES —
     // production digests show 'LOBLAWS', matching the raw description here.
     expect(body()).toContain('LOBLAWS');
@@ -154,7 +154,7 @@ describe('v1.60.0 item 2: every spend total agrees on uncategorized money in', (
     expect(personSpendSplit(week, HOUSEHOLD_VIEWER).reduce((sum, line) => sum + line.spentCents, 0)).toBe(11_000);
 
     expect(evaluateWeeklyDigest({ userId, slotDate: '2026-08-17', now: NOW })).toBe(1);
-    expect(body()).toContain('Household spend: $110.00');
+    expect(body()).toContain('Everyone spent: $110.00');
   });
 });
 
@@ -195,7 +195,7 @@ describe('ruling R2: a self-visibility recipient never receives the true househo
     spend(groceries, 9000, '2026-08-13', null); // someone/unattributed else's $90 -- must never reach them
 
     expect(evaluateWeeklyDigest({ userId, slotDate: '2026-08-17', now: NOW })).toBe(1);
-    expect(body()).toContain('Household spend: $10.00');
+    expect(body()).toContain('Everyone spent: $10.00');
     expect(body()).toContain('Your spend:      $10.00');
     // The true combined household total ($10 + $90) must never appear anywhere in this recipient's digest.
     expect(body()).not.toContain('$100.00');

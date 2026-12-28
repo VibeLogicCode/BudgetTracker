@@ -81,7 +81,7 @@ function countWords(count: number | undefined): string | null {
 }
 
 function categoryName(id: number | null, names: Names): string {
-  return names.categories.find((category) => category.id === id)?.name ?? 'Uncategorized';
+  return names.categories.find((category) => category.id === id)?.name ?? 'No category';
 }
 
 const archivedWords = (rule: MerchantRuleRecord, names: Names) => `${categoryName(rule.categoryId, names)} is archived, so this files nothing`;
@@ -123,7 +123,7 @@ function outcomeOf(rule: MerchantRuleRecord, names: Names): string {
     case 'transfer':
       return 'a transfer, not spending';
     case 'not_transfer':
-      return 'spending, not a transfer';
+      return 'spending, not between our accounts';
     case 'recurring':
       return 'a bill';
     case 'not_recurring':

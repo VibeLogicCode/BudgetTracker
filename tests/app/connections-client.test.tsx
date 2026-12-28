@@ -10,7 +10,7 @@ import { AUTO_SYNC_INTERVALS } from '@/lib/simplefin/connection';
 const AUTO_SYNC_OPTIONS = Object.entries(AUTO_SYNC_INTERVALS).map(([value, cfg]) => ({ value, label: cfg.label }));
 
 vi.mock('@/app/(app)/settings/connections/actions', () => ({
-  forgetConnectionAction: vi.fn(async () => ({ message: 'Connection removed. Bridge Chequing reverts to CSV import.' })),
+  forgetConnectionAction: vi.fn(async () => ({ message: 'Connection deleted. Bridge Chequing reverts to CSV import.' })),
   setSimplefinAutoSyncAction: vi.fn(async () => ({ message: 'Automatic sync is on: once a day.' })),
 }));
 

@@ -164,7 +164,7 @@ describe('the list to check', () => {
     expect(first?.textContent).toContain('New store, 2 purchases, matched “BISTRO”');
     expect(first?.textContent).toContain('−$50.00');
     expect(second?.textContent).toContain('Seen before, Mar 9');
-    expect(third?.textContent).toContain('No guess');
+    expect(third?.textContent).toContain('No suggestion');
     expect(fourth?.textContent).toContain('Suggested by local AI');
     expect([chosen('Category for Corner Bistro'), chosen('Person for Corner Bistro'), chosen('Next time for Corner Bistro')]).toEqual([
       'Restaurants',

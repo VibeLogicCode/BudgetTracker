@@ -129,7 +129,7 @@ export async function resetMfaAction(_prev: UsersFormState, formData: FormData):
   // authentication bar must not leave already-open sessions running behind it —
   // a live session on a lost phone would otherwise outlive the MFA it was granted under.
   destroyAllSessionsForUser(parsed.data.userId);
-  appendAudit({ userId: admin.id, action: 'reset_mfa', entity: 'users', entityId: parsed.data.userId, detail: 'two-factor cleared' });
+  appendAudit({ userId: admin.id, action: 'reset_mfa', entity: 'users', entityId: parsed.data.userId, detail: 'two-step sign-in turned off' });
   revalidatePath('/settings/users');
   return { message: 'Two-step sign-in is off for them, and they are signed out everywhere.' };
 }

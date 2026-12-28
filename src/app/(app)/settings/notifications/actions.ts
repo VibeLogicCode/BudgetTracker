@@ -192,7 +192,7 @@ export async function removeSmtpAction(): Promise<NotificationsState> {
   await requireAdmin();
   removeSmtp();
   revalidatePath(PATH);
-  return { message: 'Outbound email removed. Email notifications will not send until it is set up again.' };
+  return { message: 'Outbound email deleted. Email notifications will not send until it is set up again.' };
 }
 
 export async function testSmtpAction(): Promise<NotificationsState> {
@@ -259,7 +259,7 @@ export async function saveTelegramTargetAction(_prev: NotificationsState, formDa
         // Round 3 fix: an existing, working chat ID just got wiped by this save — that is
         // real data loss the user should be told about plainly, never dressed up as the
         // first-time onboarding message.
-        ? 'Chat ID removed. Telegram is disabled until you add one (press Detect).'
+        ? 'Chat ID deleted. Telegram is disabled until you add one (press Detect).'
         : 'Token saved. Add your chat ID (press Detect) and save again to enable.',
   };
 }
@@ -290,7 +290,7 @@ export async function removeTargetAction(formData: FormData): Promise<Notificati
 
   removeTarget(user.id, channel);
   revalidatePath(PATH);
-  return { message: channel === 'telegram' ? 'Telegram removed.' : 'Email address removed.' };
+  return { message: channel === 'telegram' ? 'Telegram deleted.' : 'Email address deleted.' };
 }
 
 export async function testTargetAction(formData: FormData): Promise<NotificationsState> {
@@ -549,7 +549,7 @@ export async function removeHouseholdTargetAction(formData: FormData): Promise<N
 
   deleteHouseholdTarget(channel);
   revalidatePath(PATH);
-  return { message: channel === 'telegram' ? 'Family Telegram removed.' : 'Family email removed.' };
+  return { message: channel === 'telegram' ? 'Family Telegram deleted.' : 'Family email deleted.' };
 }
 
 export async function testHouseholdTargetAction(formData: FormData): Promise<NotificationsState> {

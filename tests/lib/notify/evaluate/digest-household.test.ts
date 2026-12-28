@@ -109,8 +109,8 @@ describe('the household digest names members', () => {
     evaluateWeeklyDigest({ userId: alex, slotDate: SLOT, now: NOW });
 
     const { subject, body } = householdRow();
-    expect(subject).toBe('Household weekly summary — 2026-08-10 to 2026-08-16');
-    expect(body).toContain('Household spend: $1,234.56');
+    expect(subject).toBe('Everyone’s weekly summary — 2026-08-10 to 2026-08-16');
+    expect(body).toContain('Everyone spent: $1,234.56');
     expect(body).toContain('Who spent it');
     expect(body).toContain('Alex: $700');
     expect(body).toContain('Robin: $435');
@@ -139,7 +139,7 @@ describe('the household digest names members', () => {
     expect(body).toContain('Robin: $0');
     // Sam is gone but their $25 is not, so leaving them out would quietly break the addition.
     expect(body).toContain('Sam: $25');
-    expect(body).toContain('Household spend: $75.00');
+    expect(body).toContain('Everyone spent: $75.00');
   });
 
   it('is one message however many members fire, and however differently they set their weekday', () => {
@@ -184,7 +184,7 @@ describe("a member's own settings cannot change the family digest", () => {
 
     evaluateWeeklyDigest({ userId: robin, slotDate: SLOT, now: NOW });
     const { body } = householdRow();
-    expect(body).toContain('Household spend: $1,000.00');
+    expect(body).toContain('Everyone spent: $1,000.00');
     expect(body).toContain('Alex: $700');
     expect(body).toContain('Robin: $300');
   });
@@ -390,7 +390,7 @@ describe('spec 2026-09-28 §2.1: the household digest opens with the household-w
 
     evaluateWeeklyDigest({ userId: alex, slotDate: SLOT, now: NOW });
 
-    expect(householdRow().body.startsWith('Last import 2026-08-16.\n\nHousehold spend: $700.00')).toBe(true);
+    expect(householdRow().body.startsWith('Last import 2026-08-16.\n\nEveryone spent: $700.00')).toBe(true);
   });
 
   /**
@@ -415,7 +415,7 @@ describe('spec 2026-09-28 §2.1: the household digest opens with the household-w
 
     evaluateWeeklyDigest({ userId: robin, slotDate: SLOT, now: NOW });
 
-    expect(householdRow().body.startsWith('Last import 2026-08-16.\n\nHousehold spend: $700.00')).toBe(true);
+    expect(householdRow().body.startsWith('Last import 2026-08-16.\n\nEveryone spent: $700.00')).toBe(true);
     // Robin's own copy is narrowed to Robin's own account, which is what makes the line above a
     // real test of the room's copy rather than of an evaluating member who happened to see it all.
     const own = rows().find((row) => row.user_id === robin && row.channel === 'email');

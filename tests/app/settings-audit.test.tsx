@@ -63,14 +63,14 @@ describe('AuditPage', () => {
     render(await AuditPage());
 
     expect(screen.getByText('Deleted "Old Fridge"')).toBeTruthy();
-    expect(screen.getByText('Deleted an item')).toBeTruthy();
+    expect(screen.getByText('Deleted a bill, loan or warranty')).toBeTruthy();
     expect(screen.getByText('Undid an import')).toBeTruthy();
     expect(screen.getAllByText('Admin').length).toBeGreaterThan(0);
 
     // Newest first: undo_import (Aug 21) renders before delete_item (Aug 20).
     const rows = screen.getAllByRole('row');
     const bodyText = rows.map((row) => row.textContent ?? '').join('\n');
-    expect(bodyText.indexOf('Undid an import')).toBeLessThan(bodyText.indexOf('Deleted an item'));
+    expect(bodyText.indexOf('Undid an import')).toBeLessThan(bodyText.indexOf('Deleted a bill, loan or warranty'));
   });
 
   it('labels the local AI actions (v1.64.0)', async () => {

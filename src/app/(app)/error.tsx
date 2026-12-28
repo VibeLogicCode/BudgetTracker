@@ -27,7 +27,7 @@ import { buttonClass } from '@/components/ui/Button';
  * v1.32.0 (UP-2). One of the two screens a household sees during a PLANNED restart is this one,
  * and until now it told them the wrong thing. Press Update now, Watchtower kills the container,
  * and the tab -- still open on the app -- lands here and reads "The app could not finish loading
- * this screen… this usually clears on its own", which is the copy for a crash, thirty seconds
+ * this screen… this usually sorts itself out", which is the copy for a crash, thirty seconds
  * after somebody deliberately asked for a restart. The other screen is the browser's own
  * ERR_CONNECTION_RESET page once the socket closes; that one belongs to Chrome and nothing here
  * changes it or claims to.
@@ -93,7 +93,7 @@ export default function AppError({
         <h1 className="text-lg font-semibold text-ink">Something went wrong on this page</h1>
         <p className="max-w-prose text-sm text-muted">
           The app could not finish loading this screen. Nothing you have saved is affected. This
-          usually clears on its own — try again, and if it keeps happening, check that the app has
+          usually sorts itself out — try again, and if it keeps happening, check that the app has
           somewhere to write and that the nightly backup is not still running.
         </p>
         {digest}

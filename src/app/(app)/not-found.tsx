@@ -17,7 +17,7 @@ export default function NotFound() {
         <h1 className="text-lg font-semibold text-ink">That page is gone</h1>
         <p className="max-w-prose text-sm text-muted">
           Whatever was here has been deleted, or the address is not one this app knows. If you
-          followed a bookmark, the item behind it no longer exists.
+          followed a bookmark, what it pointed to no longer exists.
         </p>
         <Link href="/dashboard" className={buttonClass('primary')}>
           Back to the Dashboard

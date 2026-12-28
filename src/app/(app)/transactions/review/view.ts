@@ -153,7 +153,7 @@ export function personOf(rows: readonly ReviewRow[]): number | null | 'mixed' {
 
 /** What these purchases are filed as, in one or two words. */
 export function filedAs(rows: readonly FiledRow[], nameOf: (categoryId: number) => string): string {
-  const words = new Set(rows.map((row) => row.became ?? (row.categoryId === null ? 'Uncategorized' : nameOf(row.categoryId))));
+  const words = new Set(rows.map((row) => row.became ?? (row.categoryId === null ? 'No category' : nameOf(row.categoryId))));
   return words.size === 1 ? ([...words][0] as string) : 'different categories';
 }
 

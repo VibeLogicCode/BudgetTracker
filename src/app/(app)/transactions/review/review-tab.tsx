@@ -26,7 +26,7 @@ import { useReview } from './use-review';
 export function ReviewTab({ data, people, categories }: { data: ReviewData; people: Named[]; categories: CategoryLike[] }) {
   const { root, focusSoon, forget } = useFocusSoon();
   const names = useMemo(() => new Map(categories.map((category) => [category.id, category.name])), [categories]);
-  const nameOf = useCallback((id: number) => names.get(id) ?? 'Uncategorized', [names]);
+  const nameOf = useCallback((id: number) => names.get(id) ?? 'No category', [names]);
   const categoryOptions = useMemo(() => categoryChoices(categories), [categories]);
   const personOptions = useMemo(() => personChoices(people), [people]);
 

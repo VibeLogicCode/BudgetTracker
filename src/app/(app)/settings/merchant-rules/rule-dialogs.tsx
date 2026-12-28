@@ -100,9 +100,9 @@ export function EditStore({ line, categories, onClose, onDone }: DialogProps & {
         </select>
       </Field>
       {choice !== 'ask' ? (
-        <Tick key="file" name="past" label="Also file past transactions" hint="Only those still waiting or guessed. What you filed yourself stays." />
+        <Tick key="file" name="past" label="Also file past transactions" hint="Only those still waiting or suggested. What you filed yourself stays." />
       ) : rows !== null && rows.sendsBack > 0 ? (
-        <Tick key="ask" name="past" label={`Also send ${rows.sendsBack} back to Review`} hint="They were filed or guessed for you, not by you." />
+        <Tick key="ask" name="past" label={`Also send ${rows.sendsBack} back to Review`} hint="They were filed or suggested for you, not by you." />
       ) : null}
     </FormDialog>
   );
@@ -202,14 +202,14 @@ export function RuleForm({
 
       {kind === 'rename' ? <p className={hintClass}>Past transactions show the new name too.</p> : null}
       {kind === 'always_ask' && rows !== null && rows.sendsBack > 0 ? (
-        <Tick key="ask" name="past" label={`Also send ${rows.sendsBack} back to Review`} hint="They were filed or guessed for you, not by you." />
+        <Tick key="ask" name="past" label={`Also send ${rows.sendsBack} back to Review`} hint="They were filed or suggested for you, not by you." />
       ) : null}
       {kind !== 'rename' && kind !== 'always_ask' ? (
         <Tick
           key="past"
           name="past"
           label="Also apply it to past transactions"
-          hint={kind === 'attribution' ? 'Every one it matches goes to this person.' : 'Only those still waiting or guessed. What you filed yourself stays.'}
+          hint={kind === 'attribution' ? 'Every one it matches goes to this person.' : 'Only those still waiting or suggested. What you filed yourself stays.'}
         />
       ) : null}
     </FormDialog>
@@ -288,7 +288,7 @@ export function RerunRules({ onClose, onDone }: DialogProps) {
     <FormDialog
       dialogId="rerun-rules"
       title="Apply all rules to past transactions"
-      description="Only those still waiting or guessed can change. What you filed yourself stays."
+      description="Only those still waiting or suggested can change. What you filed yourself stays."
       action={rerunAllAction}
       submitLabel="Apply"
       onClose={onClose}

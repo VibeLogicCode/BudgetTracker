@@ -138,7 +138,7 @@ describe('I-1: predicted_vs_actual', () => {
 
     const family = familyRow();
     expect(family.channel).toBe('telegram');
-    expect(family.body).toContain('Household');
+    expect(family.body).toContain('Everyone');
     expect(family.body).toContain('Groceries');
     expect(family.body).toContain('came in $226.80 over what the last six months pointed at');
     // The room gets the household's message, not one member's: a Household block, the true
@@ -158,7 +158,7 @@ describe('I-1: predicted_vs_actual', () => {
     expect(own.channel).toBe('email');
     expect(own.body).toContain('Yours');
     expect(own.body).toContain('Gas');
-    expect(own.body).not.toContain('Household');
+    expect(own.body).not.toContain('Everyone');
     expect(own.body).not.toContain('Groceries');
     expect(own.body).not.toContain('$226.80');
   });
@@ -176,7 +176,7 @@ describe('I-1: suggested_budget_refresh', () => {
 
     const family = familyRow();
     expect(family.channel).toBe('telegram');
-    expect(family.body).toContain('Household');
+    expect(family.body).toContain('Everyone');
     expect(family.body).toContain('Groceries');
     expect(family.body).not.toContain('Yours');
     // As above: the household list names this member's category too, because household scope
@@ -190,7 +190,7 @@ describe('I-1: suggested_budget_refresh', () => {
     expect(own.subject).toBe('New month: 2 suggested budgets changed');
     expect(own.body).toContain('Yours');
     expect(own.body).toContain('Gas');
-    expect(own.body).not.toContain('Household');
+    expect(own.body).not.toContain('Everyone');
     expect(own.body).not.toContain('Groceries');
   });
 });
@@ -244,7 +244,7 @@ describe('I-1: a self-scoped member with nothing of their own', () => {
 
     const family = familyRow();
     expect(family.channel).toBe('telegram');
-    expect(family.body).toContain('Household');
+    expect(family.body).toContain('Everyone');
     expect(family.body).toContain('Groceries');
     expect(family.body).toContain('came in $113.40 over what the last six months pointed at');
     expect(rows().filter((row) => row.userId === self)).toEqual([]);

@@ -298,7 +298,7 @@ export function ConnectionsClient({
                       affectedNames.length > 0
                         ? ` This will also unlink ${affectedNames.join(', ')} — ${affectedNames.length === 1 ? 'it reverts' : 'they revert'} to CSV import.`
                         : '';
-                    if (!window.confirm(`Remove the stored connection?${impact} You will need a fresh setup token to reconnect.`)) return;
+                    if (!window.confirm(`Delete the stored connection?${impact} You will need a fresh setup token to reconnect.`)) return;
                     const result = await forgetConnectionAction();
                     if (result.error) {
                       // A rejected action (cross-origin) must not look like a

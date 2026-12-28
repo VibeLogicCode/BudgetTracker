@@ -168,7 +168,7 @@ describe('Remembered rules: every other rule', () => {
       ],
       person: ['GYM ONE: For Riley', 'GYM TWO: Shared'],
       name: ["Names with “MCDONALDS” in them: Shown as McDonald's"],
-      transfer: ['Names with “MOVE TO” in them: A transfer, not spending', 'THANK YOU CAFE: Spending, not a transfer'],
+      transfer: ['Names with “MOVE TO” in them: A transfer, not spending', 'THANK YOU CAFE: Spending, not between our accounts'],
       bill: ['STREAMBOX: A bill', 'TOY SHOP: Not a bill'],
     });
   });

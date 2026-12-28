@@ -73,7 +73,7 @@ export function EmailTab(data: NotificationsPageData) {
             {email ? (
               <form action={remove}>
                 <input type="hidden" name="channel" value="email" />
-                <SubmitButton variant="danger">Remove</SubmitButton>
+                <SubmitButton variant="danger">Delete</SubmitButton>
               </form>
             ) : null}
           </div>
@@ -246,12 +246,12 @@ function SmtpFields({
           <form
             action={remove}
             onSubmit={(event) => {
-              if (!window.confirm('Remove the outbound email settings? No email is sent to anyone until it is set up again.')) {
+              if (!window.confirm('Delete the outbound email settings? No email is sent to anyone until it is set up again.')) {
                 event.preventDefault();
               }
             }}
           >
-            <SubmitButton variant="danger">Remove outbound email</SubmitButton>
+            <SubmitButton variant="danger">Delete outbound email</SubmitButton>
           </form>
         ) : null}
       </div>

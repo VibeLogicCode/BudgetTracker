@@ -119,7 +119,7 @@ describe('forgetConnectionAction', () => {
 
     const result = await forgetConnectionAction();
 
-    expect(result.message).toMatch(/Connection removed/i);
+    expect(result.message).toMatch(/Connection deleted/i);
     expect(result.message).not.toMatch(/CSV import/i);
   });
 });
@@ -192,10 +192,9 @@ describe('ConnectionsPage: the backoff line names the day when it is not today',
     for (let i = 0; i < failures; i += 1) recordAutoSyncFailure();
     vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
     const { default: ConnectionsPage } = await import('@/app/(app)/settings/connections/page');
-    // v1.64.0: the page is ConnectionsClient followed by the Local AI card, in one wrapper.
-    const page = (await ConnectionsPage()) as { props: { children: [{ props: { autoSyncWaiting: { nextTry: string } | null } }, unknown] } };
-    const element = page.props.children[0];
-    return element.props.autoSyncWaiting?.nextTry;
+    // The page is the settings frame around the one card.
+    const page = (await ConnectionsPage()) as { props: { children: { props: { autoSyncWaiting: { nextTry: string } | null } } } };
+    return page.props.children.props.autoSyncWaiting?.nextTry;
   }
 
   it('a time later today is the time alone', async () => {

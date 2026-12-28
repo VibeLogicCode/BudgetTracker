@@ -880,7 +880,7 @@ describe('MUST-14.4 / MUST-14.7 / MUST-14.14: the loan readers and the rule acti
       await saveLoanRuleAction({}, formData({ itemId: String(itemId), merchantContains: `RULE${i}` }));
     }
     expect((await saveLoanRuleAction({}, formData({ itemId: String(itemId), merchantContains: 'ONEMORE' }))).error).toBe(
-      'Five names is the limit.',
+      'No more than five names.',
     );
     const second = seedLoanItem();
     await saveLoanRuleAction({}, formData({ itemId: String(second), merchantContains: 'HONDA FIN' }));
@@ -1262,7 +1262,7 @@ describe('unlinkLedgerTransactionAction (item 6, v1.16.0 plan)', () => {
   it('refuses when the transaction is not actually linked to this item', async () => {
     const itemId = seedLoanItem();
     const result = await unlinkLedgerTransactionAction({}, formData({ itemId: String(itemId), txnId: '999999' }));
-    expect(result.error).toBe('That transaction is no longer linked to this item.');
+    expect(result.error).toBe('That transaction is no longer part of this.');
   });
 
   // Authorization: the SAME viewer guard every other action in this file uses (getWarrantyItem),

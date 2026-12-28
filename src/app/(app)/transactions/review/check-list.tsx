@@ -12,7 +12,7 @@ import type { Said } from './use-review';
 import { categoryOf, hasStore, isIncluded, personOf, type Draft } from './view';
 import { plural } from './words';
 
-const WHY = { new: 'New store', suggested: 'Seen before', none: 'No guess', asks: 'No guess' } as const;
+const WHY = { new: 'New store', suggested: 'Seen before', none: 'No suggestion', asks: 'No suggestion' } as const;
 
 /** Why the store is here, in a few words. */
 function reason(line: ReviewLine, today: string): string {

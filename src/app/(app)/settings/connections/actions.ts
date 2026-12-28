@@ -53,8 +53,8 @@ export async function forgetConnectionAction(): Promise<ConnectionsState> {
   return {
     message:
       affectedNames.length > 0
-        ? `Connection removed. ${affectedNames.join(', ')} ${affectedNames.length === 1 ? 'reverts' : 'revert'} to CSV import.`
-        : 'Connection removed. The stored access URL was deleted.',
+        ? `Connection deleted. ${affectedNames.join(', ')} ${affectedNames.length === 1 ? 'reverts' : 'revert'} to CSV import.`
+        : 'Connection deleted. The stored access URL was deleted.',
   };
 }
 

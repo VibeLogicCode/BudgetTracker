@@ -69,7 +69,7 @@ describe('LocalAiCard status line', () => {
     );
 
     expect(screen.getByRole('status').textContent).toBe(
-      'Off. The saved address or model is no longer accepted, so nothing is sent. Save a new one, or turn it off.',
+      'Off. The saved address or model is no longer allowed, so nothing is sent. Save a new one, or turn it off.',
     );
     expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Forget all AI suggestions' })).toBeTruthy();

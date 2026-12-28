@@ -249,7 +249,7 @@ export function MappingEditor({
       </Field>
       <Field
         label="Cardholder column (optional)"
-        hint="For a joint statement with a per-row cardholder name or account-suffix column, e.g. Amex's Card Member or Account #. Leave blank for a single-person account."
+        hint="For a shared statement with a per-row cardholder name or account-suffix column, e.g. Amex's Card Member or Account #. Leave blank for a single-person account."
       >
         {cardColumnOptions && cardColumnOptions.length > 0 ? (
           <select

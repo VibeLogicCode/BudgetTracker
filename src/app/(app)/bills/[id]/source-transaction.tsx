@@ -8,7 +8,7 @@ export type SourceTxn = { date: string; store: string } | 'gone' | null;
 
 export function SourceTransaction({ source, today }: { source: SourceTxn; today: string }) {
   if (source === null) return null;
-  if (source === 'gone') return <Fact label="Made from">A transaction that has since been removed</Fact>;
+  if (source === 'gone') return <Fact label="Made from">A transaction that has since been deleted</Fact>;
   return (
     <Fact label="Made from">
       <Link

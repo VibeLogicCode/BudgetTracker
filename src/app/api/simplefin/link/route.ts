@@ -38,7 +38,7 @@ function linkableAccount(accountId: number): { account: AccountRecord } | { refu
   if (!account.isActive) {
     return {
       refusal: Response.json(
-        { error: 'That account is deactivated, so the sync would skip it. Reactivate it in Settings → Accounts first.' },
+        { error: 'That account is hidden, so the sync would skip it. Show it in Settings → Accounts first.' },
         { status: 400 },
       ),
     };

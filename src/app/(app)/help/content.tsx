@@ -26,7 +26,7 @@ export const WORDS: readonly { word: string; means: string; everyone?: true }[] 
     means: 'Money coming in this month, less what is spent, bills still due and savings.',
   },
   { word: 'Next time', means: 'What the app does with a store from now on: file it for you, or ask you.' },
-  { word: 'Suggested', means: 'The app’s guess. It counts once you accept it.' },
+  { word: 'Suggested', means: 'What the app suggests. It counts once you accept it.' },
   {
     word: 'Transfer',
     means: 'Money moved between your own accounts, like paying a credit card. Not counted as spending.',

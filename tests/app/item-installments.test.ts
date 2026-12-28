@@ -222,7 +222,7 @@ describe('editInstallmentAction', () => {
     const edit = (over: Record<string, string>) =>
       editInstallmentAction({}, fd({ id, itemId: String(itemId), dueDate: '2026-10-05', amount: '-1250.00', ...over }));
 
-    expect((await edit({ itemId: '9999' })).error).toBe('That item no longer exists.');
+    expect((await edit({ itemId: '9999' })).error).toBe('That one no longer exists.');
     expect((await edit({ amount: 'lots' })).error).toBe('Amount is not a number.');
     expect((await edit({})).message).toBe('Due date changed.');
     expect(listInstallments(itemId, TODAY, 30)[0]).toMatchObject({ dueDate: '2026-10-05', amountCents: 125_000 });

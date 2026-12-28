@@ -20,7 +20,7 @@ export interface GoalActionState {
 const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
 
 // '' or 'shared' means a household goal; anything else must be a positive integer user id.
-const ownerField = z.string().trim().refine((v) => v === '' || v === 'shared' || /^\d+$/.test(v), { error: 'Invalid owner selection.' });
+const ownerField = z.string().trim().refine((v) => v === '' || v === 'shared' || /^\d+$/.test(v), { error: 'Choose whose goal it is.' });
 const idField = z.coerce.number().int().positive();
 
 /** Home shows the goals too. */

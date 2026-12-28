@@ -160,7 +160,7 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
   }
 
   revalidateTransactionPages();
-  return { message: parts.length === 0 ? 'Split removed.' : 'Split saved.', changeIds: changeId === null ? [] : [changeId] };
+  return { message: parts.length === 0 ? 'Split deleted.' : 'Split saved.', changeIds: changeId === null ? [] : [changeId] };
 }
 
 /** Deletes one transaction for good. Who may delete an imported one, and what it was tied to, the library decides. */

@@ -410,8 +410,8 @@ describe('the send path', () => {
       userId: admin,
       eventId: 'weekly_digest',
       dedupKey: householdWeeklyDigestKey('2026-08-17'),
-      subject: 'Household weekly summary',
-      body: 'Household spend: $10.00',
+      subject: 'Everyone’s weekly summary',
+      body: 'Everyone spent: $10.00',
       at: AT,
     });
 

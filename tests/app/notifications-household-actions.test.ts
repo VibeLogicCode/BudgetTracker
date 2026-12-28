@@ -12,7 +12,7 @@ import { resetNotifySenderForTests, setNotifySenderForTests, NotifyError } from 
 import { resetOutboxPumpForTests } from '@/lib/notify/outbox';
 
 /**
- * v1.28.0 Lane 2: the family (household) channel actions in
+ * v1.28.0 Lane 2: the family (everyone) channel actions in
  * src/app/(app)/settings/notifications/actions.ts. Mirrors notifications-actions.test.ts's own
  * setup (real database, real household.ts, a mocked session/headers pair) rather than mocking
  * @/lib/notify/household -- that module is now real (it landed mid-task from the concurrent

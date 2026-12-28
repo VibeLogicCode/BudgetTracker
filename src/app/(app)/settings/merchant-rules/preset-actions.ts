@@ -30,7 +30,7 @@ export async function removeCanadianPackAction(_prev: RuleActionState, _formData
   await requireAdmin();
   const result = removeCanadianPack();
   revalidateRules();
-  return { message: `Removed ${rulesWord(result.deleted)}.${renamedBack(result.transactionsReverted)}` };
+  return { message: `Deleted ${rulesWord(result.deleted)}.${renamedBack(result.transactionsReverted)}` };
 }
 
 /** Applies the update the person has just read. A rule the new pack dropped is kept unless they ticked its removal. */

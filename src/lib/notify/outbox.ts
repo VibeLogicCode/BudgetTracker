@@ -34,7 +34,7 @@ export const PENDING_MAX_AGE_HOURS = 24;
  */
 export const OUTBOX_RETENTION_DAYS = 400;
 
-export const CHANNEL_REMOVED_ERROR = 'Channel was removed before delivery.';
+export const CHANNEL_REMOVED_ERROR = 'Channel was deleted before delivery.';
 export const PENDING_EXPIRED_ERROR = 'Not delivered within 24 hours.';
 /** MUST-7.4: written on every row a broken channel group skips without attempting. */
 export const DEFERRED_ERROR = 'Deferred: an earlier send this pass failed for this channel.';
@@ -55,7 +55,7 @@ export const HOUSEHOLD_INELIGIBLE_ERROR = 'That event may not be sent to a famil
  * would end up with a family channel that stays quiet for a reason nobody can see, which is the
  * defect R23 is about. Same shape as assertMonth() in src/lib/budgets.ts.
  */
-export const HOUSEHOLD_PASS_NOT_ROUTABLE = 'A household pass has nothing to send for a personal-scope event.';
+export const HOUSEHOLD_PASS_NOT_ROUTABLE = 'A family pass has nothing to send for a personal-scope event.';
 
 /** MUST-7.6: 2, 4, 8, 16, 32, 64, 128, 256 minutes, capped at six hours. */
 export function backoffMs(attempts: number): number {

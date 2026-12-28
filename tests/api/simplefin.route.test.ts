@@ -251,12 +251,12 @@ describe('POST /api/simplefin/link: overlap preview and start date', () => {
     expect(listLinks()[0]!.syncFrom).toBe('2026-06-05');
   });
 
-  it('refuses to link a deactivated account, which the sync would skip', async () => {
+  it('refuses to link a hidden account, which the sync would skip', async () => {
     const { adminToken, accountId } = seeded();
     setAccountActive(accountId, false, '2026-06-01');
     const response = await link(accountId, adminToken, { syncFrom: '2026-05-29' });
     expect(response.status).toBe(400);
-    expect((await response.json()).error).toMatch(/deactivated/i);
+    expect((await response.json()).error).toMatch(/hidden/i);
     expect(listLinks()).toHaveLength(0);
   });
 });

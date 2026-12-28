@@ -244,7 +244,7 @@ describe('MUST-9.31: suggested_budget_refresh needs both thresholds cleared', ()
     expect(evaluateMonthBoundary({ userId, now: new Date('2026-08-01T09:00:00Z'), tz: TZ })).toBe(1);
     expect(keys()).toEqual(['suggest:2026-08']);
     const subject = (t.sqlite.prepare('select subject from notification_outbox limit 1').get() as { subject: string }).subject;
-    // Groceries and its parent Food, both with no limit set.
+    // Groceries and its parent Food, both with no budget set.
     expect(subject).toBe('New month: 2 suggested budgets changed');
   });
 
@@ -462,7 +462,7 @@ describe('Defect fix: an empty closed month gets an honest short digest, not fou
 
     expect(evaluateMonthBoundary({ userId, now: new Date('2026-08-01T09:00:00Z'), tz: TZ })).toBe(1);
     const { body } = t.sqlite.prepare('select body from notification_outbox limit 1').get() as { body: string };
-    expect(body).toContain('Income: $0.00 (plus $25.00 not categorized yet)');
+    expect(body).toContain('Income: $0.00 (plus $25.00 with no category)');
     expect(body).toContain('Spent: $110.00');
     expect(body).toContain('Net: -$85.00');
   });
@@ -543,14 +543,14 @@ describe("S-18 fix (v1.13.0 ruling R2): predicted_vs_actual's household comparis
     // The bug this pins: self used to also receive the household "Groceries"/"Food" comparison.
     expect(selfBody).not.toContain('Groceries');
     expect(selfBody).not.toContain('Food');
-    expect(selfBody).not.toContain('Household');
+    expect(selfBody).not.toContain('Everyone');
     // Review round 1 (item 3): the total sentence is GONE, not zeroed. It is a positive factual
     // claim about household state ("across every household category with a suggestion, July came
     // in $X over"), and the real delta in this fixture is $113.40 -- so rendering "$0.00 over",
     // as round 0 did, stated something false inside a message that correctly carries no
     // Household block at all. A vacuously-true zero (a household with no suggested top-level
     // category) and a false zero are different facts and must render differently.
-    expect(selfBody).not.toContain('Across every household category with a suggestion');
+    expect(selfBody).not.toContain('Across every category with a suggestion');
     expect(selfBody).not.toContain('what the last six months pointed at');
     // The feature: self's own Gas/Transport comparison is untouched -- same $113.40 shape as
     // Groceries/Food would have shown, just attributed to the recipient's own category instead.
@@ -564,7 +564,7 @@ describe("S-18 fix (v1.13.0 ruling R2): predicted_vs_actual's household comparis
     setPref(control, 'suggested_budget_refresh', 'email', false);
     expect(evaluateMonthBoundary({ userId: control, now: new Date('2026-08-01T09:00:00Z'), tz: TZ })).toBe(1);
     const controlBody = (t.sqlite.prepare('select body from notification_outbox limit 1').get() as { body: string }).body;
-    expect(controlBody).toContain('Household');
+    expect(controlBody).toContain('Everyone');
     expect(controlBody).toContain('Groceries');
     expect(controlBody).toContain('$113.40');
     // ...total sentence included: it is dropped for a self-scoped recipient and for nobody else.
@@ -602,7 +602,7 @@ describe("S-18 fix (v1.13.0 ruling R2): suggested_budget_refresh's household lis
     const selfBody = (t.sqlite.prepare('select body from notification_outbox limit 1').get() as { body: string }).body;
     expect(selfBody).not.toContain('Groceries');
     expect(selfBody).not.toContain('Food');
-    expect(selfBody).not.toContain('Household');
+    expect(selfBody).not.toContain('Everyone');
     expect(selfBody).toContain('Yours');
     expect(selfBody).toContain('Gas');
 
@@ -612,7 +612,7 @@ describe("S-18 fix (v1.13.0 ruling R2): suggested_budget_refresh's household lis
     setPref(control, 'predicted_vs_actual', 'email', false);
     expect(evaluateMonthBoundary({ userId: control, now: new Date('2026-08-01T09:00:00Z'), tz: TZ })).toBe(1);
     const controlBody = (t.sqlite.prepare('select body from notification_outbox limit 1').get() as { body: string }).body;
-    expect(controlBody).toContain('Household');
+    expect(controlBody).toContain('Everyone');
     expect(controlBody).toContain('Groceries');
 
     // Review round 1 (minor 5): admin + visibility 'self', written straight into the row because

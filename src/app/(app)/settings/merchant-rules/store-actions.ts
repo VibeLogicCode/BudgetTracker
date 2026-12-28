@@ -54,7 +54,7 @@ export async function setStoreNextTimeAction(_prev: StoreActionState, formData: 
   const now =
     nextTime === 'ask'
       ? `${name} asks from now on.`
-      : `${name} files as ${listCategories().find((category) => category.id === nextTime)?.name ?? 'Uncategorized'} from now on.`;
+      : `${name} files as ${listCategories().find((category) => category.id === nextTime)?.name ?? 'No category'} from now on.`;
   const changeIds = [set.changeId, applied?.changeId ?? null].filter((id) => id !== null);
   return {
     message: applied === null ? now : `${now} ${applied.words}`,

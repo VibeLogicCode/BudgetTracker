@@ -8,7 +8,7 @@ import { SettingsFrame } from '../parts';
 export const dynamic = 'force-dynamic';
 
 const ACTION_LABEL: Record<string, string> = {
-  delete_item: 'Deleted an item',
+  delete_item: 'Deleted a bill, loan or warranty',
   delete_receipt: 'Deleted a receipt',
   undo_import: 'Undid an import',
   set_local_ai: 'Changed local AI',

@@ -285,7 +285,7 @@ describe('audit rows for admin changes', () => {
     await setActiveAction({}, formData({ userId: String(bob.id), active: '1' }));
     expect(rows().reverse()).toEqual([
       ['reset_password', 'users', bob.id, 'password reset', ADMIN.id],
-      ['reset_mfa', 'users', bob.id, 'two-factor cleared', ADMIN.id],
+      ['reset_mfa', 'users', bob.id, 'two-step sign-in turned off', ADMIN.id],
       ['set_user_active', 'users', bob.id, 'deactivated', ADMIN.id],
       ['set_user_active', 'users', bob.id, 'reactivated', ADMIN.id],
     ]);

@@ -42,7 +42,7 @@ export function PresetPackRow({ pack, onDone }: { pack: PresetPack; onDone: (mes
             </button>
           )}
           {removal === null ? null : (
-            <ActionMenu label="More" subject="common Canadian stores" items={[{ label: 'Remove all…', danger: true, onSelect: () => setOpen('remove') }]} />
+            <ActionMenu label="More" subject="common Canadian stores" items={[{ label: 'Delete all…', danger: true, onSelect: () => setOpen('remove') }]} />
           )}
         </Row>
       </Rows>
@@ -60,9 +60,9 @@ export function PresetPackRow({ pack, onDone }: { pack: PresetPack; onDone: (mes
       {open === 'remove' && removal !== null ? (
         <FormDialog
           dialogId="remove-pack"
-          title={`Remove ${removal.ruleCount} preset ${removal.ruleCount === 1 ? 'rule' : 'rules'}?`}
+          title={`Delete ${removal.ruleCount} preset ${removal.ruleCount === 1 ? 'rule' : 'rules'}?`}
           action={removeCanadianPackAction}
-          submitLabel="Remove all"
+          submitLabel="Delete all"
           danger
           onClose={close}
           onDone={onDone}

@@ -68,7 +68,7 @@ describe('SplitDialog', () => {
 
   it('starts with two blank parts, says what is left, and saves once they add up', () => {
     const { sent } = open([]);
-    expect(screen.queryByRole('button', { name: 'Remove split' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete split' })).toBeNull();
     expect(save().disabled).toBe(true);
     fireEvent.change(field('Category for part 1'), { target: { value: '1' } });
     fireEvent.change(screen.getByLabelText('Amount for part 1'), { target: { value: '100' } });
@@ -85,11 +85,11 @@ describe('SplitDialog', () => {
 
   it('adds and removes parts, never below two, and can take the whole split away', () => {
     const { sent } = open(STORED.slice(0, 2));
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Remove part 1' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Delete part 1' }).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Add a part' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Remove part 3' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete part 3' }));
     expect(screen.queryByLabelText('Amount for part 3')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Remove split' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete split' }));
     expect(sent().parts).toEqual([]);
   });
 

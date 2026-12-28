@@ -217,7 +217,7 @@ export function getHouseholdTelegramToken(): string {
     .from(notificationTargets)
     .where(householdWhere('telegram'))
     .get();
-  if (!row || row.payload === null) throw new Error('no Telegram token is stored for the household');
+  if (!row || row.payload === null) throw new Error('no Telegram token is stored for the family');
   return decryptSecret(row.payload, TELEGRAM_HKDF_INFO);
 }
 

@@ -34,7 +34,7 @@ const initial: LocalAiActionState = {};
 function statusSentence(props: Pick<LocalAiCardProps, 'status' | 'lastOkLabel' | 'nextTryLabel'>): string {
   const { status, lastOkLabel, nextTryLabel } = props;
   if (status.state === 'off' && status.enabled === true) {
-    return 'Off. The saved address or model is no longer accepted, so nothing is sent. Save a new one, or turn it off.';
+    return 'Off. The saved address or model is no longer allowed, so nothing is sent. Save a new one, or turn it off.';
   }
   if (status.state === 'off') return 'Off. Nothing is sent anywhere.';
   if (status.state === 'waiting') {
