@@ -55,12 +55,8 @@ export function listDismissedKeys(): Set<string> {
 }
 
 /**
- * Clears one finding off the card, or puts it back. The value stored is the date it was cleared,
- * which is what the prune reads -- no other caller has any use for it.
- *
- * Reversible on purpose, and there is no button for the reverse direction (see NeedsALookCard):
- * nothing is destroyed either way. The charge stays in the ledger, the merchant search still finds
- * it, and the finding would have aged out within weeks regardless.
+ * Clears one finding off Home's To do, or puts it back (Undo). The value stored is the date it was
+ * cleared, which the prune reads. The charge itself is never touched.
  */
 export function dismissInsight(input: { key: string; on: string; dismissed?: boolean }): void {
   if (!isDismissalKey(input.key)) return;

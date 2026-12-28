@@ -1,109 +1,72 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { sql } from 'drizzle-orm';
-import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
-import { onboardingSteps } from '@/lib/onboarding';
-import { normalizeMerchant } from '@/lib/categorize/normalize';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { clearBudget, upsertBudget } from '@/lib/budgets';
 import { nowIso } from '@/lib/clock';
+import { onboardingSteps } from '@/lib/onboarding';
+import { insertTestAccount } from '../helpers/db';
+import { moneyFixture, type MoneyFixture } from '../helpers/money-fixture';
 
-let current: TestDb | null = null;
+/** What is left of setting up, in the order it can be done. Now is noon on 2026-12-10. */
+const NOW = new Date('2026-12-10T17:00:00.000Z');
+
+let s: MoneyFixture;
+let dataDir: string;
+let realDataDir: string | undefined;
+beforeEach(() => {
+  realDataDir = process.env.DATA_DIR;
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onboarding-'));
+  process.env.DATA_DIR = dataDir;
+  s = moneyFixture();
+  s.db.run(sql`delete from accounts`);
+});
 afterEach(() => {
-  current?.cleanup();
-  current = null;
+  s.cleanup();
+  if (realDataDir === undefined) delete process.env.DATA_DIR;
+  else process.env.DATA_DIR = realDataDir;
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-/**
- * A user row exists in every one of these fixtures because imports.imported_by is NOT NULL,
- * not because onboardingSteps() looks at users: a household always has its first admin before
- * it can reach any of these screens, so "empty database" here means no accounts and no imports.
- */
-function setup() {
-  current = createSeededTestDb();
-  const admin = insertTestUser(current.db, { name: 'Ada', username: 'ada' });
-  const db = current.db;
-
-  const addAccount = () => insertTestAccount(db, { name: 'Everyday Chequing' });
-
-  const addImport = (accountId: number) => {
-    db.run(sql`insert into imports (account_id, profile_id, filename, imported_by, created_at)
-               values (${accountId}, ${null}, ${'statement.csv'}, ${admin}, ${nowIso()})`);
-  };
-
-  /** categoryId null + source 'none' is exactly what REVIEW_WHERE selects, so this row queues. */
-  const addUnreviewedTxn = (accountId: number) => addTxn(accountId, null, 'none');
-  /** A confirmed row: categorized and manually sourced, so REVIEW_WHERE skips it. */
-  const addReviewedTxn = (accountId: number) => addTxn(accountId, categoryIdByName(db, 'Coffee'), 'manual');
-
-  const addTxn = (accountId: number, categoryId: number | null, source: string) => {
-    const description = 'CORNER BAKERY';
-    db.run(sql`
-      insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents,
-                                category_id, categorization_source, is_transfer, created_by, created_at, updated_at)
-      values (${accountId}, ${'2026-03-02'}, ${description}, ${normalizeMerchant(description)}, ${-1200},
-              ${categoryId}, ${source}, 0, ${admin}, ${nowIso()}, ${nowIso()})`);
-  };
-
-  return { addAccount, addImport, addUnreviewedTxn, addReviewedTxn };
-}
-
-const keysOf = () => onboardingSteps().map((step) => step.key);
+const steps = (admin = true) => onboardingSteps({ admin, now: NOW }).map((step) => step.key);
+const imported = (account: number) =>
+  s.db.run(sql`insert into imports (account_id, profile_id, filename, imported_by, created_at) values (${account}, null, 'statement.csv', ${s.alex}, ${nowIso(NOW)})`);
+const budget = { scope: 'household' as const, userId: null, month: '2026-12' };
 
 describe('onboardingSteps', () => {
-  it('returns both steps in dependency order for an empty database', () => {
-    setup();
-    expect(keysOf()).toEqual(['account', 'import']);
+  it('asks for an account, then a statement, then a budget and a backup together', () => {
+    expect(steps()).toEqual(['account']);
+    const account = insertTestAccount(s.db, { name: 'Chequing' });
+    expect(steps()).toEqual(['import']);
+    imported(account);
+    expect(steps()).toEqual(['budget', 'backup']);
+    upsertBudget({ ...budget, categoryId: s.cat('Groceries'), amountCents: 90000 });
+    expect(steps()).toEqual(['backup']);
+    fs.mkdirSync(path.join(dataDir, 'backups'));
+    fs.writeFileSync(path.join(dataDir, 'backups', 'budget-2026-12-10.tar.gz'), 'x');
+    expect(steps()).toEqual([]);
   });
 
-  it('carries the copy each step needs to render its own call to action', () => {
-    setup();
-    const [account] = onboardingSteps();
-    expect(account).toMatchObject({ key: 'account', href: '/settings/accounts', cta: 'Add an account' });
-    expect(account.title.length).toBeGreaterThan(0);
-    expect(account.body.length).toBeGreaterThan(0);
-    for (const step of onboardingSteps()) {
-      expect(step.href.startsWith('/')).toBe(true);
-    }
+  it('counts purchases typed in by hand as started', () => {
+    const account = insertTestAccount(s.db, { name: 'Cash' });
+    s.row({ date: '2026-12-08', cents: -2300, account, origin: 'manual' });
+    expect(steps()).toEqual(['budget', 'backup']);
   });
 
-  it('drops the account step once one account exists', () => {
-    const { addAccount } = setup();
-    addAccount();
-    expect(keysOf()).toEqual(['import']);
+  it('does not ask a member for what only an admin can do', () => {
+    expect(steps(false)).toEqual([]);
+    imported(insertTestAccount(s.db, { name: 'Chequing' }));
+    expect(steps(false)).toEqual(['budget']);
   });
 
-  it('returns no steps once an account and an import both exist', () => {
-    const { addAccount, addImport } = setup();
-    const account = addAccount();
-    addImport(account);
-    expect(onboardingSteps()).toEqual([]);
-  });
-
-  /**
-   * The regression guard for the defect this module was rewritten to fix.
-   *
-   * A third step keyed on an empty review queue made setup un-finish itself: the queue refills
-   * on every import, so the card came back -- still headed "Getting started" -- in month
-   * fourteen, above the banner that already reports the same count. Ruling A9 justified having
-   * no dismiss control on the promise that the card disappears for good, so a step that can
-   * un-complete breaks the reason the card has no dismiss button, not merely its wording.
-   *
-   * Both remaining signals latch. A dirty queue must therefore change nothing here.
-   */
-  it('stays finished when the review queue refills after setup, so the card cannot return', () => {
-    const { addAccount, addImport, addUnreviewedTxn } = setup();
-    const account = addAccount();
-    addImport(account);
-    expect(onboardingSteps()).toEqual([]);
-
-    addUnreviewedTxn(account);
-    expect(onboardingSteps()).toEqual([]);
-  });
-
-  it('keeps the import step while an account exists but nothing has been imported', () => {
-    const { addAccount, addReviewedTxn } = setup();
-    const account = addAccount();
-    // Transactions can exist without an import row (added by hand, or synced), and an empty
-    // review queue must not be mistaken for a finished import either way.
-    addReviewedTxn(account);
-    expect(keysOf()).toEqual(['import']);
+  it('stays finished when Review fills up again or the last budget is taken away', () => {
+    const account = insertTestAccount(s.db, { name: 'Chequing' });
+    imported(account);
+    const groceries = { ...budget, categoryId: s.cat('Groceries') };
+    upsertBudget({ ...groceries, amountCents: 90000 });
+    clearBudget(groceries);
+    s.row({ date: '2026-12-09', cents: -1200, account, category: null });
+    expect(steps(false)).toEqual([]);
   });
 });

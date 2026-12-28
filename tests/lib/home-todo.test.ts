@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { upsertBudget } from '@/lib/budgets';
 import { nowIso } from '@/lib/clock';
 import { homeTodo, type TodoLine } from '@/lib/home-todo';
 import { dismissInsight } from '@/lib/insight-dismissals';
@@ -40,10 +41,15 @@ function imported(accountId: number, on: string): void {
     insert into imports (account_id, profile_id, filename, imported_by, rows_added, rows_duplicate, rows_error, created_at)
     values (${accountId}, null, 'statement.csv', ${s.alex}, 1, 0, 0, ${`${on}T12:00:00.000Z`})`);
 }
-/** A household with nothing waiting: a fresh import and a purchase. */
+function budgetSet(): void {
+  upsertBudget({ scope: 'household', userId: null, categoryId: s.cat('Groceries'), month: '2026-12', amountCents: 90000 });
+}
+/** A household with nothing waiting: a fresh import, a purchase, a budget and a backup. */
 function settledHousehold(): void {
   imported(s.chequing, '2026-12-08');
   s.row({ date: '2026-12-08', cents: -2300 });
+  budgetSet();
+  backupMadeOn('2026-12-10T07:00:00.000Z');
 }
 function backupMadeOn(at: string): void {
   const dir = path.join(dataDir, 'backups');
@@ -146,6 +152,7 @@ describe('the to-do list on Home', () => {
 
   it('tells an admin, and only an admin, when backups fail or are a week old', () => {
     settledHousehold();
+    fs.rmSync(path.join(dataDir, 'backups'), { recursive: true });
     backupMadeOn('2026-12-04T07:00:00.000Z');
     expect(todo()).toEqual([]);
     const later = new Date('2026-12-13T17:00:00.000Z');
@@ -158,19 +165,27 @@ describe('the to-do list on Home', () => {
     expect(todo({ viewer: { id: s.sam, role: 'member', visibility: 'household' } })).toEqual([]);
   });
 
-  it('starts a new household off with an account, then a statement', () => {
+  it('starts a new household off with an account, then a statement, then a budget and backups', () => {
     s.db.run(sql`delete from accounts`);
-    expect(todo()).toMatchObject([{ id: 'setup:account', kind: 'setup', action: { href: PLACES.accounts.href } }]);
-    insertTestAccount(s.db, { name: 'Chequing' });
+    expect(todo()).toEqual([
+      { id: 'setup:account', kind: 'setup', text: 'Add your first account', sub: 'Every statement goes into one', action: { label: 'Add account', href: PLACES.accounts.href } },
+    ]);
+    const account = insertTestAccount(s.db, { name: 'Chequing' });
     expect(todo()).toMatchObject([{ id: 'setup:import', kind: 'setup', action: { href: PLACES.import.href } }]);
-    const account = insertTestAccount(s.db, { name: 'Cash' });
-    // A household that types its purchases in is not told to import for ever.
-    s.row({ date: '2026-12-08', cents: -2300, account, origin: 'manual' });
+    s.row({ date: '2026-12-08', cents: -2300, account });
+    expect(todo().map((line) => [line.text, line.action])).toEqual([
+      ['Set a budget', { label: 'Set budget', href: PLACES.budget.href }],
+      ['Turn on backups', { label: 'Open', href: PLACES.backups.href }],
+    ]);
+    budgetSet();
+    expect(todo().map((line) => line.text)).toEqual(['Turn on backups']);
+    backupMadeOn('2026-12-10T07:00:00.000Z');
     expect(todo()).toEqual([]);
   });
 
   it('is in order, never more than five lines, and every address is a place', () => {
     imported(s.chequing, '2026-10-08');
+    budgetSet();
     s.monthly('STREAMBOX', '2026-12-04', [1899, 1899, 1899, 2199]);
     const water = s.item({ name: 'Water bill', kind: 'bill' });
     const id = s.installment(water, '2026-12-12', 6400);

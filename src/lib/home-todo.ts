@@ -1,6 +1,6 @@
 import { and, eq, gt, lt } from 'drizzle-orm';
 import { getDb } from '@/db/client';
-import { transactions, warrantyItems, warrantyItemTypes } from '@/db/schema';
+import { warrantyItems, warrantyItemTypes } from '@/db/schema';
 import { isSelfScoped, type Viewer } from '@/lib/auth/viewer';
 import { backupHealth } from '@/lib/backup';
 import { billsFor, type BillsRead } from '@/lib/bills-list';
@@ -62,7 +62,7 @@ export function homeTodo(input: {
     ...findingLines(bills, viewer, today),
     ...loanLines(today, tz),
     ...(admin ? backupLine(now, tz, today) : []),
-    ...setupLine(admin),
+    ...setupLines(admin, now),
   ].slice(0, MOST_LINES);
 }
 
@@ -194,31 +194,6 @@ function backupLine(now: Date, tz: string, today: string): TodoLine[] {
   return [{ id: 'backup', kind: 'backup', text: `No backup for ${days} days`, sub: `The last one is from ${last}`, action }];
 }
 
-/** One step at a time: an account first, because every statement goes into one. */
-function setupLine(admin: boolean): TodoLine[] {
-  const [step] = onboardingSteps();
-  if (step?.key === 'account') {
-    if (!admin) return [];
-    return [
-      {
-        id: 'setup:account',
-        kind: 'setup',
-        text: 'Add your first account',
-        sub: 'Every statement goes into one',
-        action: { label: 'Add account', href: PLACES.accounts.href },
-      },
-    ];
-  }
-  if (step?.key !== 'import') return [];
-  // Purchases typed in by hand are a way to use the app, not a step left undone.
-  if (getDb().select({ id: transactions.id }).from(transactions).limit(1).get() !== undefined) return [];
-  return [
-    {
-      id: 'setup:import',
-      kind: 'setup',
-      text: 'Add your first statement',
-      sub: 'Download it from your bank and drop it in',
-      action: { label: 'Import', href: PLACES.import.href },
-    },
-  ];
+function setupLines(admin: boolean, now: Date): TodoLine[] {
+  return onboardingSteps({ admin, now }).map(({ key, text, sub, action }) => ({ id: `setup:${key}`, kind: 'setup', text, sub, action }));
 }

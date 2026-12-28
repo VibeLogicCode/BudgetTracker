@@ -5,11 +5,9 @@ import { revalidatePath } from 'next/cache';
 import { z } from '@/lib/zod';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
-import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
+import { isSelfScoped, NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { todayIso } from '@/lib/dates';
 import { dismissInsight, dismissalIsInScope, isDismissalKey } from '@/lib/insight-dismissals';
-import { markImportRulesReviewed } from '@/lib/import/commit';
-import { unlinkItemTransaction } from '@/lib/loans';
 import { readEnv } from '@/lib/env';
 import { isEventEnabled } from '@/lib/notify/config';
 import { CHANNELS } from '@/lib/notify/events';
@@ -18,132 +16,43 @@ import { flushMonthSummaries } from '@/lib/notify/evaluate/monthly';
 import { householdRoutedChannels } from '@/lib/notify/household';
 import { kickOutbox } from '@/lib/notify/outbox';
 import { checkManualDigest } from '@/lib/notify/ratelimit';
-
-/**
- * v1.26.0 Lane 3b. Dismisses one row of the dashboard's "rules did this, nobody has looked"
- * card (src/components/RuleReviewCard.tsx) -- the standing notice for an import whose rule
- * assignments nobody has checked, per unreviewedRuleImports (src/lib/import/commit.ts).
- *
- * Its own file rather than an addition to an existing actions.ts for the same reason
- * ComingUpCard's BillActionState lives in src/app/(app)/bills/actions.ts: the card that calls
- * this is the dashboard's own, so the action belongs to the page that renders it.
- *
- * tests/ops/use-server-exports.test.ts requires every export here to be an async function, so
- * the state interface below is a type (erased at compile time, exempt).
- */
-export interface DismissRuleImportState {
-  error?: string;
-}
-
-const importIdField = z.coerce.number().int().positive();
-
-/**
- * No confirm dialog on purpose -- markImportRulesReviewed is reversible in the library
- * (`reviewed: false` clears the marker) and destroys nothing, the same reasoning the doc
- * comment on that function gives for why it needs a way back at all. There is no UI for the
- * reverse direction here (see RuleReviewCard's own doc comment for why), but the data itself
- * is never lost by a dismiss.
- *
- * Same guard order every action in this codebase uses: origin first, then auth, then
- * validation, before any write.
- */
-export async function dismissRuleImportAction(
-  _prev: DismissRuleImportState,
-  formData: FormData,
-): Promise<DismissRuleImportState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
-  const user = await requireUser();
-  // unreviewedRuleImports() is deliberately not viewer-scoped (an import is a household-level
-  // event, not a per-person one -- see its own doc comment), so dismissing one is likewise not
-  // something a self-scoped viewer should be able to do; the card itself is never rendered for
-  // one (dashboard/page.tsx), but this route is reachable directly.
-  if (isSelfScoped(user)) return { error: 'Not available on this account.' };
-
-  const parsed = importIdField.safeParse(formData.get('importId'));
-  if (!parsed.success) return { error: 'Invalid request.' };
-
-  markImportRulesReviewed({ importId: parsed.data });
-  revalidatePath('/dashboard');
-  return {};
-}
-
-// Far above any real backlog of unchecked imports; it only stops a crafted post from turning one
-// press into tens of thousands of writes.
-const MAX_DISMISS_ALL = 1000;
-const importIdsField = z.array(importIdField).min(1).max(MAX_DISMISS_ALL);
-
-/**
- * The card's "Dismiss all": the single dismiss above, applied to every import the card listed.
- * Same guards in the same order, same refusal for a self-scoped viewer, same revalidation and the
- * same state shape -- the only difference is that it reads every `importId` the form posts.
- *
- * It acts on the posted ids, never on "whatever is unreviewed right now". An import that arrives
- * after the page was rendered was never on the card, so it must not be dismissed unseen. One bad
- * id rejects the whole request before anything is written.
- */
-export async function dismissAllRuleImportsAction(
-  _prev: DismissRuleImportState,
-  formData: FormData,
-): Promise<DismissRuleImportState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
-  const user = await requireUser();
-  // Same refusal as dismissRuleImportAction, for the same reason.
-  if (isSelfScoped(user)) return { error: 'Not available on this account.' };
-
-  const parsed = importIdsField.safeParse(formData.getAll('importId'));
-  if (!parsed.success) return { error: 'Invalid request.' };
-
-  for (const importId of new Set(parsed.data)) markImportRulesReviewed({ importId });
-  revalidatePath('/dashboard');
-  return {};
-}
+import { PLACES } from '@/lib/places';
 
 export interface DismissInsightState {
   error?: string;
+  message?: string;
 }
 
 const insightKeyField = z.string().min(1).max(64);
 
-/**
- * Reported 2026-09-20: a "Take a look" finding could be opened but never cleared, so one that had
- * been checked and judged fine stayed on the card for good. See
- * src/lib/insight-dismissals.ts for why this is per finding rather than per merchant, and why it
- * needs no migration.
- *
- * Same guard order every action in this codebase uses: origin, then auth, then validation, then
- * the write -- with one addition. The card is viewer-scoped, so a self-scoped member never SEES a
- * charge that is not theirs here, but this route is reachable directly and "the UI would not have
- * offered it" has never been an access check. dismissalIsInScope re-reads the charges the key
- * names and refuses if any of them falls outside what this viewer may act on.
- */
-export async function dismissInsightAction(
-  _prev: DismissInsightState,
-  formData: FormData,
-): Promise<DismissInsightState> {
+async function setCleared(formData: FormData, dismissed: boolean): Promise<DismissInsightState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
   const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const parsed = insightKeyField.safeParse(formData.get('key'));
   if (!parsed.success || !isDismissalKey(parsed.data)) return { error: 'Invalid request.' };
-  if (!dismissalIsInScope(parsed.data, user)) return { error: 'Not available on this account.' };
+  // The charges the key names have to exist and be this person's to act on.
+  if (!dismissalIsInScope(parsed.data, user)) return { error: NOT_YOURS_ERROR };
 
-  dismissInsight({ key: parsed.data, on: todayIso() });
-  revalidatePath('/dashboard');
-  revalidatePath('/insights'); // Spec 2026-10-05 §2.1: the full list lives there.
-  return {};
+  dismissInsight({ key: parsed.data, on: todayIso(new Date(), readEnv().tz), dismissed });
+  revalidatePath(PLACES.home.href);
+  return { message: dismissed ? 'Cleared.' : 'Back on the list.' };
+}
+
+/** Clears one finding from Home's To do, for the whole household. */
+export async function dismissInsightAction(_prev: DismissInsightState, formData: FormData): Promise<DismissInsightState> {
+  return setCleared(formData, true);
+}
+
+/** Undo of the above. */
+export async function restoreInsightAction(_prev: DismissInsightState, formData: FormData): Promise<DismissInsightState> {
+  return setCleared(formData, false);
 }
 
 /**
- * 2026-09-08, docs/superpowers/specs/2026-09-08-manual-digest-send-design.md. "Send me a summary
- * now" from the dashboard header. The weekly digest already existed; what did not was any way to
- * ask for it between schedules.
- *
- * The SAME report, deliberately -- evaluateWeeklyDigest with a manual token, not a second
- * "spending right now" template. Two reports that mostly agree is a maintenance trap and, worse,
- * a household reading two different numbers for the same week.
+ * The weekly summary, sent now, from the notification settings. It is the scheduled report with a
+ * token of its own, so there is one set of figures for a week and not two that nearly agree.
  */
 export interface SendDigestState {
   error?: string;
@@ -269,45 +178,5 @@ export async function sendDigestNowAction(
 
   kickOutbox(now);
 
-  // Still not revalidating /dashboard: nothing this page renders changes.
   return { sent: parsed.data };
-}
-
-/**
- * R27b. Undo a link a matching rule made, from the dashboard card that surfaces them.
- *
- * UNLINK RATHER THAN DISMISS, and the difference is the whole point. The neighbouring card offers
- * "Dismiss" for a rule-categorized import, because that is a thing to acknowledge. A wrong LOAN
- * link has already moved a balance, so acknowledging it would leave the household reading a number
- * the app knows is wrong. `unlinkItemTransaction` is the existing reversal and puts the balance
- * back; this action is only the button in front of it.
- */
-export type UnlinkRulePaymentState = { error?: string; message?: string };
-
-export async function unlinkRulePaymentAction(
-  _prev: UnlinkRulePaymentState,
-  formData: FormData,
-): Promise<UnlinkRulePaymentState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-  // D4: the session was resolved and dropped on the floor here, so this action -- the same write
-  // as the gated unlinkLedgerTransactionAction on the item page -- checked nothing at all.
-  const user = await requireUser();
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const parsed = z
-    .object({ txnId: z.coerce.number().int().positive(), itemId: z.coerce.number().int().positive() })
-    .safeParse({ txnId: formData.get('txnId'), itemId: formData.get('itemId') });
-  if (!parsed.success) return { error: 'Invalid request.' };
-
-  let undone: boolean;
-  try {
-    undone = unlinkItemTransaction(parsed.data.itemId, parsed.data.txnId, user);
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : 'Could not unlink that payment.' };
-  }
-  if (!undone) return { error: 'That link is already gone.' };
-
-  revalidatePath('/dashboard');
-  revalidatePath('/warranties');
-  return { message: 'Unlinked, and the balance has gone back.' };
 }

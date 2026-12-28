@@ -72,9 +72,6 @@ function stripComments(source: string): string {
  *     question is asserted in tests/lib/transaction-links.test.ts, not here.
  */
 const ALLOWED_HAND_BUILT: Record<string, string> = {
-  'src/app/(app)/dashboard/page.tsx':
-    "the review-queue callout and its inline repeat, both the fixed '/transactions?review=1' -- a mode " +
-    'switch to the review queue, not a link behind a figure, so there is no range or person to carry',
   'src/app/(app)/import/import-client.tsx':
     "two: the '/transactions?review=1' mode switch, and the fixed audit contract " +
     "'/transactions?import=<id>&source=rule&group=category' -- source and group are parameters " +
@@ -93,9 +90,6 @@ const ALLOWED_HAND_BUILT: Record<string, string> = {
   'src/lib/old-addresses.ts':
     'where a moved page went; a redirect target is not a figure link, and the query string of the ' +
     'old address is carried over by the redirect itself',
-  'src/components/RuleReviewCard.tsx':
-    'the same fixed audit contract as import-client.tsx (import id + source=rule + group=category), ' +
-    'shown on the card that offers the rule-review pass',
 };
 
 const HAND_BUILT = /['"`]\/transactions\?/g;
