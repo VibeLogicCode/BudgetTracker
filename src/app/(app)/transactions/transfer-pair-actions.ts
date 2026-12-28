@@ -4,7 +4,7 @@ import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { isSameOrigin, CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
-import { captureBulkBefore, recordBulkUndo } from '@/lib/bulk-undo';
+import { captureBefore, recordChange } from '@/lib/changes';
 import { todayIso } from '@/lib/dates';
 import { confirmTransferPair, dismissTransferPair } from '@/lib/transfer-pairs';
 import { z } from '@/lib/zod';
@@ -24,14 +24,18 @@ function revalidateMoney(): void {
   for (const path of ['/transactions', '/dashboard', '/budgets', '/reports']) revalidatePath(path);
 }
 
-export async function confirmTransferPairAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+/** `changeId` is what Undo takes back; null when nothing moved. */
+export async function confirmTransferPairAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState & { changeId?: number | null }> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
   const parsed = pairIds.safeParse({ outId: formData.get('outId'), inId: formData.get('inId') });
   if (!parsed.success) return { error: 'Invalid request.' };
 
   const at = new Date();
-  const before = captureBulkBefore({ ids: [parsed.data.outId, parsed.data.inId] });
+  const before = captureBefore({ rowIds: [parsed.data.outId, parsed.data.inId] });
   const result = confirmTransferPair({ ...parsed.data, viewer: user, at });
   if (!result.ok) return { error: result.error };
   // Counts only the rows this changed: one side of a pair may already have been a transfer.
@@ -39,9 +43,9 @@ export async function confirmTransferPairAction(_prev: ActionState, formData: Fo
     result.marked === 2
       ? 'Marked 2 transactions as a transfer pair.'
       : 'Marked 1 transaction as a transfer; the other side already was one.';
-  recordBulkUndo({ userId: user.id, kind: 'transfer_pair', label, before, at });
+  const changeId = recordChange({ userId: user.id, kind: 'transfer_pair', label, before, at });
   revalidateMoney();
-  return { message: label };
+  return { message: label, changeId };
 }
 
 export async function dismissTransferPairAction(_prev: ActionState, formData: FormData): Promise<ActionState> {

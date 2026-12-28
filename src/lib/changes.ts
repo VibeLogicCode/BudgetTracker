@@ -675,22 +675,31 @@ function undoAll(list: readonly ChangeRecord[], viewer: Viewer, now: Date): Undo
   }
 }
 
+/** These changes and every later one that stands on them, whoever made it. */
+function withStandingLater(list: readonly ChangeRecord[]): ChangeRecord[] {
+  const taken = list.flatMap((change) => {
+    const record = change.undoneAt === null ? parseRecord(change) : null;
+    return record === null ? [] : [{ id: change.id, record }];
+  });
+  if (taken.length === 0) return [...list];
+  const known = new Set(list.map((change) => change.id));
+  const out = [...list];
+  for (const later of standingAfter(Math.min(...taken.map((one) => one.id)))) {
+    if (known.has(later.change.id)) continue;
+    if (!taken.some((earlier) => earlier.id < later.change.id && standsOn(later, earlier.record))) continue;
+    out.push(later.change);
+    const record = parseRecord(later.change);
+    if (record !== null) taken.push({ id: later.change.id, record });
+  }
+  return out;
+}
+
 /** One change by id, for a caller that needs what undoChange's result leaves out. */
 export function undoOne(input: { viewer: Viewer; changeId: number; now: Date; withLater?: boolean }): UndoOutcome {
   const change = getDb().select().from(changes).where(eq(changes.id, input.changeId)).get();
   if (change === undefined) return { ok: false, error: UNDO_NOTHING_ERROR };
   if (change.userId !== input.viewer.id) return { ok: false, error: NOT_YOURS_ERROR };
-  const list = [change];
-  const record = parseRecord(change);
-  if (input.withLater === true && change.undoneAt === null && record !== null) {
-    const taken = [record];
-    for (const later of standingAfter(change.id)) {
-      if (!taken.some((earlier) => standsOn(later, earlier))) continue;
-      list.push(later.change);
-      const next = parseRecord(later.change);
-      if (next !== null) taken.push(next);
-    }
-  }
+  const list = input.withLater === true ? withStandingLater([change]) : [change];
   return undoAll(list, input.viewer, input.now);
 }
 
@@ -704,12 +713,15 @@ export function undoChange(input: { viewer: Viewer; changeId: number; now: Date;
   return result.ok ? { ok: true, rows: result.rows } : result;
 }
 
-/** Takes back all of these changes of the viewer's, or none: what one press did in more than one change. */
-export function undoChanges(input: { viewer: Viewer; changeIds: readonly number[]; now: Date }): UndoResult {
+/**
+ * Takes back all of these changes of the viewer's, or none: what one press did in more than one
+ * change. `withLater` as in undoChange.
+ */
+export function undoChanges(input: { viewer: Viewer; changeIds: readonly number[]; now: Date; withLater?: boolean }): UndoResult {
   const ids = [...new Set(input.changeIds)];
   const list = chunked(ids, (chunk) => getDb().select().from(changes).where(inArray(changes.id, chunk)).all());
   if (list.length === 0 || list.length < ids.length) return { ok: false, error: UNDO_NOTHING_ERROR };
-  const result = undoAll(list, input.viewer, input.now);
+  const result = undoAll(input.withLater === true ? withStandingLater(list) : list, input.viewer, input.now);
   return result.ok ? { ok: true, rows: result.rows } : result;
 }
 

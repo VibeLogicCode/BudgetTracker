@@ -351,6 +351,29 @@ describe('undoing payments and splits', () => {
     expect(undoChanges({ viewer: alex, changeIds: ids, now: SOON })).toEqual({ ok: true, rows: 2 });
     expect(rows()).toEqual(before);
   });
+
+  it('undoes several with everything that was done to them since, and leaves other changes alone', () => {
+    const { alex, sam, add, state, category } = start();
+    const [a, b, c] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS'), add('NORTH KIOSK')];
+    edit(alex, [c], { note: 'tent' });
+    const before = state();
+    const [restaurants, shopping] = [category('Restaurants'), category('Shopping')];
+    const filed = fileReview({
+      viewer: alex,
+      items: [
+        { rowIds: [a], categoryId: restaurants, nextTime: 'file' },
+        { rowIds: [b], categoryId: shopping, nextTime: 'file' },
+      ],
+      at: AT,
+    });
+    if (!filed.ok) throw new Error('fixture');
+    edit(alex, [a], { personId: sam.id });
+    const after = state();
+    expect(undoChanges({ viewer: alex, changeIds: filed.changeIds, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(state()).toEqual(after);
+    expect(undoChanges({ viewer: alex, changeIds: filed.changeIds, now: SOON, withLater: true })).toEqual({ ok: true, rows: 2 });
+    expect(state()).toEqual(before);
+  });
 });
 
 describe('the record of changes', () => {
