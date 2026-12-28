@@ -59,11 +59,3 @@ export function CardBody({
 }) {
   return <div className={`${padded ? 'px-4 pb-4 sm:px-5 sm:pb-5' : ''} ${className}`}>{children}</div>;
 }
-
-export function CardFooter({ children, className = '' }: { children: React.ReactNode; className?: string }) {
-  return (
-    <div className={`border-t border-line bg-surface-2/60 px-4 py-3 text-sm text-muted sm:px-5 ${className}`}>
-      {children}
-    </div>
-  );
-}

@@ -7,7 +7,7 @@ import { budgetProgress, upsertBudget } from '@/lib/budgets';
 import { setRecurringMarks } from '@/lib/categorize/rules';
 import { nowIso } from '@/lib/clock';
 import { saveLoanRule } from '@/lib/loans';
-import { checkInOf, monthCheckIn, recurringCountLine, type MonthCheckIn } from '@/lib/month-checkin';
+import { checkInOf, monthCheckIn, type MonthCheckIn } from '@/lib/month-checkin';
 import { expectedRecurringCharges } from '@/lib/recurring';
 
 /**
@@ -258,7 +258,7 @@ describe('v1.62.0: the month check-in through the database', () => {
     // Already in the spent figure; its 2nd-of-the-month rows in earlier months are not projected again.
     expect(checkIn.total).toEqual({ spentCents: 240000, dueCents: 0, everydayCents: 0, projectedCents: 240000 });
     expect(checkIn.dueCount).toBe(0);
-    expect(recurringCountLine({ checkIn, today: '2026-03-01', ownerUserId: null, viewer: household(alex) })?.counted).toBe(1);
+    expect(checkIn?.recurringCount).toBe(1);
   });
 
   it('the usual case: the same mortgage not posted yet on the 1st is due once, and its history stays out', () => {
@@ -346,77 +346,5 @@ describe('v1.62.0: the month check-in through the database', () => {
         spentTotalCents: 0,
       }),
     ).toBeNull();
-  });
-});
-
-describe('v1.62.0 (plan item E4): Counting N recurring charges · M more look recurring', () => {
-  it('counts the charges the check-in counts as due, and the Looks merchants for the same scope', () => {
-    const { alex, row, mark, itemType, item, read } = setup();
-    for (const date of ['2025-12-15', '2026-01-15', '2026-02-15']) {
-      row({ date, cents: -1699, category: 'Subscriptions', merchant: 'STREAMBOX' });
-    }
-    mark('STREAMBOX');
-    item({
-      name: 'Alex streaming',
-      typeId: itemType('Streaming plan', 'subscription'),
-      owner: alex,
-      purchaseDate: '2026-01-20',
-      billingCycle: 'monthly',
-      billingAmountCents: 1500,
-    });
-    // An unmarked monthly rhythm whose amount varies: Looks recurring.
-    for (const [date, cents] of [['2025-12-10', -9000], ['2026-01-10', -2200], ['2026-02-10', -4500]] as const) {
-      row({ date, cents, category: 'Fitness', merchant: 'RIVERSIDE GYM' });
-    }
-    const checkIn = read();
-    expect(checkIn.dueCount).toBe(2);
-    expect(recurringCountLine({ checkIn, today: TODAY, ownerUserId: null, viewer: household(alex) })).toEqual({
-      counted: 2,
-      looks: 1,
-      href: '/insights#sharper',
-    });
-  });
-
-  it('is hidden when there is nothing to count and nothing looks recurring, or no check-in', () => {
-    const { alex, row, read } = setup();
-    row({ date: '2026-01-10', cents: -1000, category: 'Groceries' });
-    expect(recurringCountLine({ checkIn: read(), today: TODAY, ownerUserId: null, viewer: household(alex) })).toBeNull();
-    expect(recurringCountLine({ checkIn: null, today: TODAY, ownerUserId: null, viewer: household(alex) })).toBeNull();
-  });
-
-  it('a self viewer counts only their own', () => {
-    const { alex, sam, row, read } = setup();
-    for (const [date, cents] of [['2025-12-10', -9000], ['2026-01-10', -2200], ['2026-02-10', -4500]] as const) {
-      row({ date, cents, category: 'Fitness', merchant: 'RIVERSIDE GYM', person: alex });
-    }
-    const viewer = selfOnly(sam);
-    expect(recurringCountLine({ checkIn: read({ viewer }), today: TODAY, ownerUserId: sam, viewer })).toBeNull();
-    expect(
-      recurringCountLine({ checkIn: read({ scope: 'personal', userId: alex }), today: TODAY, ownerUserId: alex, viewer: household(alex) }),
-    ).toEqual({ counted: 0, looks: 1, href: `/insights?person=${alex}#sharper` });
-  });
-
-  it('counts a marked charge that already came this month as well as the ones still due', () => {
-    const { alex, row, mark, read } = setup();
-    for (const date of ['2025-12-02', '2026-01-02', '2026-02-02', '2026-03-02']) {
-      row({ date, cents: -1699, category: 'Subscriptions', merchant: 'STREAMBOX' });
-    }
-    for (const date of ['2025-12-15', '2026-01-15', '2026-02-15']) {
-      row({ date, cents: -6200, category: 'Utilities', merchant: 'CEDAR PHONE CO' });
-    }
-    mark('STREAMBOX');
-    mark('CEDAR PHONE CO');
-    const checkIn = read();
-    expect(checkIn.dueCount).toBe(1);
-    expect(recurringCountLine({ checkIn, today: TODAY, ownerUserId: null, viewer: household(alex) })?.counted).toBe(2);
-  });
-
-  it("a self viewer's link carries no person: their own scope wins on Insights", () => {
-    const { sam, row, read } = setup();
-    for (const date of ['2025-12-10', '2026-01-10', '2026-02-10']) {
-      row({ date, cents: -4500, category: 'Fitness', merchant: 'RIVERSIDE GYM', person: sam });
-    }
-    const viewer = selfOnly(sam);
-    expect(recurringCountLine({ checkIn: read({ viewer }), today: TODAY, ownerUserId: sam, viewer })?.href).toBe('/insights#sharper');
   });
 });

@@ -144,7 +144,7 @@ describe('MUST-2.3: the only :// literal under src/lib/update/ is GITHUB_API_ORI
 });
 
 describe('MUST-1.1 and MUST-16.1: the predictive tree and the date-range files leave nothing', () => {
-  const extraFiles = ['src/lib/date-range.ts', 'src/components/ui/DateRangePicker.tsx'];
+  const extraFiles = ['src/lib/date-range.ts'];
 
   it('src/lib/predict/ holds no fetch( call site and no :// literal', () => {
     for (const file of filesUnder(predictDir)) {

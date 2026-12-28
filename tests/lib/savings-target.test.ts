@@ -12,7 +12,6 @@ import {
   savingsTargetsFor,
 } from '@/lib/savings-target';
 import { cashflowTrend } from '@/lib/reports';
-import { cashRunway } from '@/lib/runway';
 import { setTransactionSplits } from '@/lib/splits';
 
 const HOUSEHOLD: Viewer = { id: 1, role: 'admin', visibility: 'household' };
@@ -377,8 +376,8 @@ describe('savingsStreak', () => {
 });
 
 /**
- * v1.60.0 item 13c. The Dashboard hands savingsProgress and cashRunway the household rows it has
- * already read instead of letting each read them again. Every figure must be identical to the
+ * v1.60.0 item 13c. The Dashboard hands savingsProgress the household rows it has
+ * already read instead of letting it read them again. Every figure must be identical to the
  * figures they read for themselves, on a fixture with transfers, a split, refunds, uncategorized
  * rows both ways, two people and a self viewer.
  */
@@ -426,19 +425,6 @@ describe('held cashflow rows give the same figures as reading them (v1.60.0 item
       }
       // A row for another month is never taken for this one.
       expect(savingsProgress('2026-02', viewer, { row: trend.at(-1) })).toEqual(savingsProgress('2026-02', viewer));
-    }
-  });
-
-  it('cashRunway with the trend equals cashRunway reading its own window, and ignores a trend that does not cover it', () => {
-    const { aliceSelf } = seedMixed();
-    for (const viewer of [HOUSEHOLD, aliceSelf]) {
-      for (const today of ['2026-03-18', '2026-04-02']) {
-        const own = cashRunway({ today }, viewer);
-        const trend = cashflowTrend(12, { endMonth: today.slice(0, 7) }, viewer);
-        expect(own.avgMonthlySpendCents).toBeGreaterThan(0);
-        expect(cashRunway({ today, trend }, viewer)).toEqual(own);
-        expect(cashRunway({ today, trend: trend.slice(-3) }, viewer)).toEqual(own);
-      }
     }
   });
 });

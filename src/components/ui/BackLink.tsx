@@ -14,21 +14,3 @@ export function BackLink({ href, children }: { href: string; children: ReactNode
     </Link>
   );
 }
-
-/** The same look for a back step that is an action, not a navigation. */
-export function BackButton({
-  onClick,
-  disabled,
-  children,
-}: {
-  onClick: () => void;
-  disabled?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button type="button" data-back onClick={onClick} disabled={disabled} className={`${LOOK} disabled:opacity-60`}>
-      <BackIcon aria-hidden="true" className="size-4 shrink-0" />
-      {children}
-    </button>
-  );
-}

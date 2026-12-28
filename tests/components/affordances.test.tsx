@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/react';
 import { DisclosureSummary, DisclosureButton } from '@/components/ui/Disclosure';
-import { BackLink, BackButton } from '@/components/ui/BackLink';
+import { BackLink } from '@/components/ui/BackLink';
 import { CardActionRow } from '@/components/ui/CardActionRow';
 
 afterEach(cleanup);
@@ -74,7 +74,7 @@ describe('DisclosureButton', () => {
   });
 });
 
-describe('BackLink and BackButton', () => {
+describe('BackLink', () => {
   it('link: data-back, accent, hidden icon, name is the bare label', () => {
     render(<BackLink href="/groups">Back to groups</BackLink>);
     const a = screen.getByRole('link', { name: 'Back to groups' });
@@ -85,21 +85,6 @@ describe('BackLink and BackButton', () => {
     expect(svgOf(a).getAttribute('aria-hidden')).toBe('true');
   });
 
-  it('button: data-back, click and disabled work', () => {
-    const onClick = vi.fn();
-    const { rerender } = render(<BackButton onClick={onClick}>Back to the list</BackButton>);
-    const b = screen.getByRole('button', { name: 'Back to the list' }) as HTMLButtonElement;
-    expect(b.hasAttribute('data-back')).toBe(true);
-    expect(b.className).toContain('text-accent-text');
-    fireEvent.click(b);
-    expect(onClick).toHaveBeenCalledTimes(1);
-    rerender(
-      <BackButton onClick={onClick} disabled>
-        Back to the list
-      </BackButton>,
-    );
-    expect(b.disabled).toBe(true);
-  });
 });
 
 describe('CardActionRow', () => {

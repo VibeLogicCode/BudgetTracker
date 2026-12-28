@@ -1,15 +1,14 @@
 import { eq, inArray } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { transactions, transactionSplits, warrantyItems } from '@/db/schema';
-import { isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
+import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { billsDueThisMonth } from '@/lib/bills';
 import { flattenBudgetRows, isEverythingElse, type BudgetRow, type BudgetScope } from '@/lib/budgets';
 import { listCategories } from '@/lib/categories';
 import { daysBetweenIso, monthEnd, monthOf, monthStart } from '@/lib/dates';
-import { insightsHref } from '@/lib/insights-links';
 import { checkInHistoryMonths, restOfMonthSpend } from '@/lib/predict/history';
 import { checkInMonthEnd, everydayCents, type HistoryStretch } from '@/lib/predict/pace';
-import { dueElsewhereMatcher, recurringCharges, recurringThisMonth } from '@/lib/recurring';
+import { dueElsewhereMatcher, recurringThisMonth } from '@/lib/recurring';
 import { EFFECTIVE_CATEGORY } from '@/lib/splits';
 
 /**
@@ -73,39 +72,6 @@ export interface MonthCheckIn {
 export function checkInOf(checkIn: MonthCheckIn | null, row: BudgetRow): CheckIn | null {
   if (checkIn === null) return null;
   return (isEverythingElse(row) ? checkIn.everythingElse : checkIn.byCategory).get(row.categoryId) ?? null;
-}
-
-/** v1.62.0 (plan item E4): the quiet line under the check-in. */
-export interface RecurringCountLine {
-  /** The bills and marked recurring charges the check-in counts this month, charged or still due. */
-  counted: number;
-  /** Merchants with a detected rhythm nobody has marked either way (recurringCharges' Looks tier). */
-  looks: number;
-  /** Where "M more look recurring" links: the Insights card, for the same person as the count. */
-  href: string;
-}
-
-/**
- * "Counting N recurring charges · M more look recurring", for the scope the check-in was read
- * for: `ownerUserId` is the person (null for the household), resolved through recurringCharges'
- * own `ownerScope(viewer) ?? ownerUserId`, so a self viewer only ever counts their own. Null --
- * no line -- when there is no check-in, or when both counts are zero.
- */
-export function recurringCountLine(input: {
-  checkIn: MonthCheckIn | null;
-  today: string;
-  ownerUserId: number | null;
-  viewer: Viewer;
-}): RecurringCountLine | null {
-  if (input.checkIn === null || input.checkIn.total === null) return null;
-  const looks = recurringCharges({ today: input.today, ownerUserId: input.ownerUserId, viewer: input.viewer, accountId: null }).looks
-    .length;
-  const counted = input.checkIn.recurringCount;
-  if (counted === 0 && looks === 0) return null;
-  // The person pill rides along, so the Insights card lists the same merchants the count read. A
-  // self viewer's own scope wins on Insights whatever the link says, so their link carries none.
-  const person = isSelfScoped(input.viewer) ? null : input.ownerUserId;
-  return { counted, looks, href: `${insightsHref({ person, account: null })}#sharper` };
 }
 
 interface DueItem {
