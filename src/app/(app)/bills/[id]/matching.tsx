@@ -4,9 +4,9 @@ import type { ReactNode } from 'react';
 import { Field, inputClass, selectClass } from '@/components/ui/form';
 import type { LoanRule } from '@/lib/loans';
 import { matchingBlurbForKind, type ItemKind } from '@/lib/warranty/constants';
-import { DialogButton } from '../dialog-button';
+import { DialogButton } from '@/components/ui/DialogButton';
 import { deleteLoanRuleAction, saveLoanRuleAction } from '../item-actions';
-import { ActionButton, FormDialog } from '../said';
+import { ActionButton, FormDialog } from '@/components/ui/Said';
 import { Part } from './section';
 
 export type AccountOption = { id: number; name: string };

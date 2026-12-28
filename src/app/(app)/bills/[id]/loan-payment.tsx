@@ -7,7 +7,7 @@ import { centsToInput } from '@/lib/money';
 import type { LoanDirection } from '@/lib/warranty/constants';
 import { recordLoanPaymentAction } from '../item-actions';
 import type { PayFrom } from '../mark-paid';
-import { FormDialog } from '../said';
+import { FormDialog } from '@/components/ui/Said';
 
 /**
  * A payment the bank never sent: cash, or one from before the first import. It is an ordinary

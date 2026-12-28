@@ -1,6 +1,6 @@
 'use client';
 
-import { useSay } from '../bills/said';
+import { useSay } from '@/components/ui/Said';
 import { TransactionPanel } from '../transactions/transaction-panel';
 import type { OpenPurchase } from './purchases';
 

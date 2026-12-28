@@ -2,7 +2,7 @@ import { render } from '@testing-library/react';
 import type { SessionUser } from '@/lib/auth/session';
 import { saveBudgetRow, type BudgetScope } from '@/lib/budgets';
 import { addMonths } from '@/lib/dates';
-import { SaidHere } from '@/app/(app)/bills/said';
+import { SaidHere } from '@/components/ui/Said';
 import BudgetPage from '@/app/(app)/budgets/page';
 import { household } from './ledger';
 

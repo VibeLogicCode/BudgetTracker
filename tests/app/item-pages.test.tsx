@@ -9,7 +9,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import { addInstallment, listInstallments, markInstallmentPaid } from '@/lib/warranty/installments';
 import { getWarrantyItem, listWarrantyReceipts } from '@/lib/warranty/items';
 import { createItemType } from '@/lib/warranty/types';
-import { SaidHere } from '@/app/(app)/bills/said';
+import { SaidHere } from '@/components/ui/Said';
 import ItemPage from '@/app/(app)/bills/[id]/page';
 
 /** Hands the uploader's own props to the test, so a finished read can be delivered directly. */

@@ -6,7 +6,7 @@ import { Block, BlockRow } from '@/components/ui/Block';
 import { buttonClass } from '@/components/ui/Button';
 import { ExpandIcon } from '@/components/ui/icons';
 import { parseAmountToCents } from '@/lib/money';
-import { useSay } from '../bills/said';
+import { useSay } from '@/components/ui/Said';
 import { setLimitAction, setRolloverAction, type BudgetActionState } from './actions';
 import { BUDGET_CELL, BudgetText, ColumnNames, EDIT_GRID, LAST_CELL, Left, lineNote, Rows, SavingFor, SpentCells } from './category-rows';
 import type { BudgetOf, Group, Line } from './lines';

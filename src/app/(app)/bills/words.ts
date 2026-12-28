@@ -1,12 +1,7 @@
 import { dayLabel, monthLabel } from '@/lib/dates';
-import { formatCents, formatRateBps } from '@/lib/money';
+import { formatRateBps } from '@/lib/money';
 import type { InterestBasis } from '@/lib/loans/interest';
 import type { ItemKind, LoanDirection } from '@/lib/warranty/constants';
-
-/** A big figure, where the cents only get in the way: "$299,120", or "−$20" for less than nothing. */
-export function wholeDollars(cents: number): string {
-  return formatCents(Math.round(cents / 100) * 100).replace(/\.00$/, '').replace('-', '−');
-}
 
 /** "4.65%", and "5%" for a round one. */
 export const rateWords = (bps: number) => `${Number(formatRateBps(bps))}%`;

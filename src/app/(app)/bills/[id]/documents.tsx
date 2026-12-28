@@ -4,9 +4,9 @@ import { useCallback, useState } from 'react';
 import { ReceiptUploader, type StagedFile } from '@/components/warranty/ReceiptUploader';
 import type { WarrantyReceiptRow } from '@/lib/warranty/items';
 import { attachReceiptsAction, deleteReceiptAction, reRunOcrAction } from '../item-actions';
-import { DialogButton } from '../dialog-button';
+import { DialogButton } from '@/components/ui/DialogButton';
 import { ReceiptPicture } from '../receipt-picture';
-import { ActionButton, FormDialog } from '../said';
+import { ActionButton, FormDialog } from '@/components/ui/Said';
 import { stagedField } from '../staged';
 
 export function AddDocumentDialog({ itemId, onClose }: { itemId: number; onClose: () => void }) {

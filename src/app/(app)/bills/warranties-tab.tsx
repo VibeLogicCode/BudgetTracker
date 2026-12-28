@@ -1,3 +1,4 @@
+import { wholeDollars } from '@/lib/money';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { WarrantiesIcon } from '@/components/icons';
@@ -12,7 +13,7 @@ import { listWarrantyReceipts } from '@/lib/warranty/items';
 import type { WarrantyListItem } from '@/lib/warranty/search';
 import { allItems } from './items';
 import { ReceiptButton } from './receipt-button';
-import { endsWords, wholeDollars } from './words';
+import { endsWords } from './words';
 
 /** A list this long is searched, not read. */
 const SEARCH_FROM = 9;

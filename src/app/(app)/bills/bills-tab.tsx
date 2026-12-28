@@ -10,14 +10,14 @@ import { canActOnOwner } from '@/lib/auth/viewer';
 import type { BillRow, BillsOverview } from '@/lib/bills-list';
 import { dayLabel, monthLabel } from '@/lib/dates';
 import { itemHref, itemPlace } from '@/lib/item-links';
-import { formatCents, sumCents } from '@/lib/money';
+import { formatCents, sumCents, wholeDollars } from '@/lib/money';
 import type { WarrantyListItem } from '@/lib/warranty/search';
 import { BillQuestions } from './bill-questions';
 import { allItems } from './items';
 import { MarkPaidButton, type PayFrom } from './mark-paid';
 import { BillMarkButton } from './mark-buttons';
 import { payFrom } from './pay-from';
-import { endsWords, ordinal, wholeDollars } from './words';
+import { endsWords, ordinal } from './words';
 
 /** Wide enough for "$12,345.67", so every amount on the page ends on one line. */
 const AMOUNT = 'tabnum text-right font-semibold text-ink';

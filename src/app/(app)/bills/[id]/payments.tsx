@@ -6,12 +6,11 @@ import { buttonClass } from '@/components/ui/Button';
 import { dayLabel } from '@/lib/dates';
 import type { ItemLedgerRow } from '@/lib/loans';
 import type { LoanPaymentLine } from '@/lib/loans/payment-split';
-import { formatCents } from '@/lib/money';
+import { formatCents, wholeDollars } from '@/lib/money';
 import { transactionsHref } from '@/lib/transaction-links';
 import { isLoanRepayment, type LoanDirection } from '@/lib/warranty/constants';
 import { unlinkLedgerTransactionAction } from '../item-actions';
-import { ActionButton } from '../said';
-import { wholeDollars } from '../words';
+import { ActionButton } from '@/components/ui/Said';
 
 const FIRST_SHOWN = 6;
 

@@ -87,7 +87,7 @@ function TelegramFields({
           hint={
             telegram?.destination
               ? undefined
-              : 'Fill this in after saving the token above — use Detect chat ID, or type it in yourself.'
+              : 'Fill this in after saving the token above. Use Detect chat ID, or type it in yourself.'
           }
         >
           <input

@@ -48,6 +48,7 @@ export function FamilyTab(data: NotificationsPageData) {
   const telegram = data.household.targets?.telegram ?? null;
   const email = data.household.targets?.email ?? null;
   const isSet = (channel: Channel) => data.household.targets?.[channel] != null;
+  const anySet = CHANNELS.some(isSet);
 
   return (
     <>

@@ -49,7 +49,7 @@ export const BACKUP_SENTENCE =
   'Passwords and bot tokens are stored encrypted, and every backup holds a copy of them. Keep your backups somewhere private.'; // MUST-5.8
 /** Shown wherever a message can be moved to the family channel, and to a member it was moved from. */
 export const HOUSEHOLD_INSTEAD_OF_SENTENCE =
-  "Turn one of these on and that event goes to the family channel instead of to each person's own notifications — not both.";
+  'Turn one of these on and that event goes to the family channel instead of to each person.';
 
 const DETECT_UNREACHABLE = 'Could not reach the server. Check your connection and try again.';
 /** §11.4: the kind shown beside a chat that was found. */

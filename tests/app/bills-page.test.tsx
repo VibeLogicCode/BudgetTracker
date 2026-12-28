@@ -8,7 +8,7 @@ import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { listRecurringMarkRules, recurringMarkFor, setRecurringMarks } from '@/lib/categorize/rules';
 import { createManualTransaction } from '@/lib/transactions';
 import { addInstallment, listInstallments } from '@/lib/warranty/installments';
-import { SaidHere } from '@/app/(app)/bills/said';
+import { SaidHere } from '@/components/ui/Said';
 import { setBillMarkAction, undoBillMarkAction } from '@/app/(app)/bills/mark-actions';
 import BillsPage from '@/app/(app)/bills/page';
 

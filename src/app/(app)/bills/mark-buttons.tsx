@@ -2,7 +2,7 @@
 
 import type { ButtonVariant } from '@/components/ui/Button';
 import { setBillMarkAction, undoBillMarkAction, type MarkState } from './mark-actions';
-import { ActionButton } from './said';
+import { ActionButton } from '@/components/ui/Said';
 
 /** Keep it as a bill, or stop counting it as one. */
 export function BillMarkButton({

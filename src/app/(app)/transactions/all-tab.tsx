@@ -7,7 +7,7 @@ import { buttonClass } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import type { CategoryLike } from '@/lib/category-order';
 import { PLACES } from '@/lib/places';
-import { useSay, type UndoStep } from '../bills/said';
+import { useSay, type UndoStep } from '@/components/ui/Said';
 import { addressOf, withoutAny, type Query } from './address';
 import type { AllData, AllRow, Chip } from './all-data';
 import { AllRows } from './all-rows';

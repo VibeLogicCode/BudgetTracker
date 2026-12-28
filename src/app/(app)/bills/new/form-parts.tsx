@@ -8,7 +8,7 @@ import { DisclosureSummary } from '@/components/ui/Disclosure';
 import { Field, inputClass, selectClass, textareaClass } from '@/components/ui/form';
 import type { StagedFile, SuggestionSource } from '@/components/warranty/ReceiptUploader';
 import { createWarrantyAction } from '../item-actions';
-import { useKeptForm } from '../said';
+import { useKeptForm } from '@/components/ui/Said';
 import { stagedField } from '../staged';
 
 export type Person = { id: number; name: string };

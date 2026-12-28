@@ -9,7 +9,7 @@ import { installmentsAllowedForKind, matchingAllowedForKind } from '@/lib/warran
 import type { InstallmentRow } from '@/lib/warranty/installments';
 import type { WarrantyItemRow, WarrantyReceiptRow } from '@/lib/warranty/items';
 import { setBillCategoryAction } from '../actions';
-import { DialogButton } from '../dialog-button';
+import { DialogButton } from '@/components/ui/DialogButton';
 import type { PayFrom } from '../mark-paid';
 import { factWords } from '../words';
 import { Documents } from './documents';

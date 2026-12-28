@@ -1,3 +1,4 @@
+import { wholeDollars } from '@/lib/money';
 import Link from 'next/link';
 import { LoanIcon } from '@/components/icons';
 import { Bar } from '@/components/ui/Bar';
@@ -8,7 +9,7 @@ import { itemHref, ownTypeName } from '@/lib/item-links';
 import { listLoanSummaries, type LoanSummary } from '@/lib/loans';
 import type { WarrantyListItem } from '@/lib/warranty/search';
 import { allItems } from './items';
-import { payoffWords, wholeDollars } from './words';
+import { payoffWords } from './words';
 
 /** What is still owed, largest first; then what is owed to us, then what is paid off or not known. */
 function rank(item: WarrantyListItem, loan: LoanSummary | undefined): number {

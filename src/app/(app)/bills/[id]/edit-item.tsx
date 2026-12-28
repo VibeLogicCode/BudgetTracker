@@ -16,7 +16,7 @@ import {
 } from '@/lib/warranty/constants';
 import type { WarrantyItemRow } from '@/lib/warranty/items';
 import { updateWarrantyAction } from '../item-actions';
-import { FormDialog } from '../said';
+import { FormDialog } from '@/components/ui/Said';
 import { TermField } from '../term-field';
 import { factWords } from '../words';
 

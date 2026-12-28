@@ -2,7 +2,6 @@
 
 import { Fragment, useId } from 'react';
 import Link from 'next/link';
-import { TableWrap } from '@/components/ui/Table';
 import { Field, inputClass, selectClass } from '@/components/ui/form';
 import { NOTIFICATION_GROUPS, type Channel, type NotificationEventDef } from '@/lib/notify/events';
 import { PLACES } from '@/lib/places';
@@ -13,7 +12,7 @@ import { SavingForm } from './saving-form';
 import { tabHref, type NotificationTab } from './tabs';
 
 const PRIVACY_SENTENCE =
-  'Messages contain amounts, category names and merchant names, and are delivered by Telegram or by your email provider.'; // MUST-11.4
+  'Messages contain amounts, category names and store names, and are delivered by Telegram or by your email provider.'; // MUST-11.4
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 function nameList(names: readonly string[]): string {
@@ -47,7 +46,21 @@ export function MissingChannels({
   );
 }
 
-/** One line per event, one box per channel. Built from the registry: no event is named here. */
+/** A phone has one line for a description, so what comes after its first sentence waits for more room. */
+function Blurb({ text }: { text: string }) {
+  const end = text.indexOf('. ') + 1;
+  return (
+    <span className="block font-normal text-muted max-sm:text-xs">
+      {end === 0 ? text : text.slice(0, end)}
+      {end === 0 ? null : <span className="max-sm:hidden">{text.slice(end)}</span>}
+    </span>
+  );
+}
+
+/**
+ * One line per event, one box per channel. Built from the registry: no event is named here.
+ * On a phone a row is its title and description, with the named boxes side by side under them.
+ */
 export function EventTable({
   events,
   boxName,
@@ -65,8 +78,8 @@ export function EventTable({
   whyNot: string;
 }) {
   return (
-    <TableWrap responsive bare>
-      <thead>
+    <table className="data-table max-sm:block">
+      <thead className="max-sm:hidden">
         <tr>
           <th scope="col" className="text-left">Event</th>
           {CHANNELS.map((channel) => (
@@ -74,26 +87,26 @@ export function EventTable({
           ))}
         </tr>
       </thead>
-      <tbody>
+      <tbody className="max-sm:block">
         {NOTIFICATION_GROUPS.map((group) => {
           const inGroup = events.filter((event) => event.group === group.id);
           if (inGroup.length === 0) return null;
           return (
             <Fragment key={group.id}>
-              <tr>
-                <th scope="rowgroup" colSpan={3} className="bg-surface-2 text-left">
+              <tr className="max-sm:block">
+                <th scope="rowgroup" colSpan={3} className="bg-surface-2 px-4 py-2 text-left max-sm:block max-sm:px-3">
                   <span className="font-semibold text-ink">{group.title}</span>
                 </th>
               </tr>
               {inGroup.map((event) => (
-                <tr key={event.id}>
-                  <td className="cell-stack-headline text-left" data-label="Event">
+                <tr key={event.id} className="max-sm:grid max-sm:grid-cols-[auto_1fr] max-sm:border-b max-sm:border-line max-sm:px-3 max-sm:pt-2.5">
+                  <td className="text-left max-sm:col-span-2 max-sm:border-0 max-sm:p-0">
                     <span className="font-semibold text-ink">{event.label}</span>
-                    <span className="block font-normal text-muted">{event.blurb}</span>
+                    <Blurb text={event.blurb} />
                   </td>
                   {CHANNELS.map((channel) => (
-                    <td key={channel} className="text-center" data-label={CHANNEL_LABEL[channel]}>
-                      <label className="inline-flex min-h-11 min-w-11 items-center justify-center">
+                    <td key={channel} className="text-center max-sm:border-0 max-sm:p-0 max-sm:text-left">
+                      <label className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 max-sm:pr-6">
                         <input
                           type="checkbox"
                           name={boxName(event.id, channel)}
@@ -102,6 +115,7 @@ export function EventTable({
                           aria-label={boxLabel(event, channel)}
                           aria-describedby={enabled(channel) ? undefined : whyNot}
                         />
+                        <span aria-hidden className="text-sm text-muted sm:hidden">{CHANNEL_LABEL[channel]}</span>
                       </label>
                     </td>
                   ))}
@@ -111,7 +125,7 @@ export function EventTable({
           );
         })}
       </tbody>
-    </TableWrap>
+    </table>
   );
 }
 
@@ -175,6 +189,9 @@ export function EventsTab(data: NotificationsPageData) {
   const whyNot = useId();
   const { settings } = data;
   const isOn = (channel: Channel) => data.targets[channel]?.enabled ?? false;
+  const toFamily = data.role === 'member' ? <SentToFamily household={data.household} /> : null;
+  // Until something can be sent there is nothing to choose: the page itself says so and offers both ways.
+  if (!CHANNELS.some(isOn)) return toFamily;
 
   return (
     <>
@@ -248,7 +265,7 @@ export function EventsTab(data: NotificationsPageData) {
           </div>
         </Section>
       </SavingForm>
-      {data.role === 'member' ? <SentToFamily household={data.household} /> : null}
+      {toFamily}
     </>
   );
 }

@@ -6,7 +6,7 @@ import { BASIS_LABELS } from '@/lib/loans/basis-labels';
 import type { RateInForce } from '@/lib/loans/ledger';
 import { formatCents } from '@/lib/money';
 import { retractLoanAnchorAction } from '../item-actions';
-import { ActionButton } from '../said';
+import { ActionButton } from '@/components/ui/Said';
 import { rateWords } from '../words';
 import { Part } from './section';
 

@@ -6,9 +6,9 @@ import { BackLink } from '@/components/ui/BackLink';
 import { itemPlace, itemWord } from '@/lib/item-links';
 import { PLACES } from '@/lib/places';
 import type { WarrantyItemRow } from '@/lib/warranty/items';
-import { DialogButton } from '../dialog-button';
+import { DialogButton } from '@/components/ui/DialogButton';
 import { deleteWarrantyAction } from '../item-actions';
-import { FormDialog } from '../said';
+import { FormDialog } from '@/components/ui/Said';
 import { AddDocumentDialog } from './documents';
 import { EditItemDialog, type Person } from './edit-item';
 

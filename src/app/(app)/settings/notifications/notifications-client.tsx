@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+import { buttonClass } from '@/components/ui/Button';
 import { Notice } from '@/components/ui/Notice';
 import { Tabs } from '@/components/ui/Tabs';
 import { PLACES } from '@/lib/places';
@@ -35,7 +37,20 @@ export function NotificationsClient(data: NotificationsPageData) {
 
   return (
     <div className="flex flex-col gap-6">
-      {dormant ? <Notice tone="info">{NOTHING_YET}</Notice> : null}
+      {dormant ? (
+        <Notice tone="info">
+          {NOTHING_YET}
+          {data.tab === 'events' ? (
+            <span className="mt-1.5 flex flex-wrap gap-2">
+              {(['email', 'telegram'] as const).map((channel) => (
+                <Link key={channel} href={tabHref(channel)} className={buttonClass('secondary')}>
+                  Set up {CHANNEL_LABEL[channel] === 'Email' ? 'email' : CHANNEL_LABEL[channel]}
+                </Link>
+              ))}
+            </span>
+          ) : null}
+        </Notice>
+      ) : null}
       {failing.map((entry) => (
         <Notice key={entry.channel} tone="error" title={entry.channel}>
           {entry.error}

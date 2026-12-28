@@ -65,11 +65,11 @@ export function TelegramGuide() {
           Press <strong className="font-semibold text-ink">Start</strong>, then send the message <code>/newbot</code>.
         </li>
         <li>
-          BotFather asks for a name. Type anything you like — for example <code>Home Budget</code>. This is just the name that shows up
+          BotFather asks for a name. Type anything you like, for example <code>Home Budget</code>. This is just the name that shows up
           on the messages.
         </li>
         <li>
-          BotFather then asks for a username. It has to be unused and it has to end in the word <code>bot</code> — for example{' '}
+          BotFather then asks for a username. It has to be unused and it has to end in the word <code>bot</code>, for example{' '}
           <code>morgan_home_budget_bot</code>. If it says the name is taken, try another one.
         </li>
         <li>
@@ -77,7 +77,7 @@ export function TelegramGuide() {
           <code>123456789:AAHk3f-EXAMPLE-tokenxxxxxxxxxxxxxxxxxx</code>
         </li>
         <li>
-          Copy that whole line — every character, including the numbers before the colon — and paste it into{' '}
+          Copy that whole line, with the numbers before the colon, and paste it into{' '}
           <strong className="font-semibold text-ink">Bot token</strong> on this page. Then press{' '}
           <strong className="font-semibold text-ink">Save</strong>.
         </li>
@@ -99,7 +99,7 @@ export function TelegramGuide() {
         </li>
         <li>
           Pick yourself from the list. If you set the bot up for a family group chat instead, add the bot to that group, send one message
-          there, and <strong className="font-semibold text-ink">press Detect chat ID</strong> again — the group will appear in the list
+          there, and <strong className="font-semibold text-ink">press Detect chat ID</strong> again. The group will appear in the list
           too.
         </li>
         <li>
@@ -126,7 +126,7 @@ function BrevoGuide() {
   return (
     <>
       <p className="text-sm text-muted">
-        Brevo sends the email for you. The free plan is enough for a household — around{' '}
+        Brevo sends the email for you. The free plan is enough for a household: around{' '}
         <strong className="font-semibold text-ink">300 emails a day</strong>.
       </p>
       <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted">
@@ -140,7 +140,7 @@ function BrevoGuide() {
         </li>
         <li>
           Open the <strong className="font-semibold text-ink">SMTP</strong> tab. You will see a server name, a port, and a{' '}
-          <strong className="font-semibold text-ink">login</strong> — write the login down, it is usually the email address you signed up
+          <strong className="font-semibold text-ink">login</strong>. Write the login down: it is usually the email address you signed up
           with.
         </li>
         <li>
@@ -148,7 +148,7 @@ function BrevoGuide() {
           <code>Budget Tracker</code>), and press create.
         </li>
         <li>
-          Brevo shows you the key <strong className="font-semibold text-ink">once</strong>. Copy it now — you cannot see it again later,
+          Brevo shows you the key <strong className="font-semibold text-ink">once</strong>. Copy it now. You cannot see it again later,
           though you can always generate another one.
         </li>
         <li>
@@ -160,8 +160,8 @@ function BrevoGuide() {
           Put the <strong className="font-semibold text-ink">login</strong> from step 3 into{' '}
           <strong className="font-semibold text-ink">Username</strong>, and the{' '}
           <strong className="font-semibold text-ink">SMTP key</strong> from step 5 into{' '}
-          <strong className="font-semibold text-ink">Password</strong>. The SMTP key is not the same thing as your Brevo account password
-          — the account password will not work here.
+          <strong className="font-semibold text-ink">Password</strong>. The SMTP key is not the same thing as your Brevo account password:
+          the account password will not work here.
         </li>
         <li>
           <strong className="font-semibold text-ink">From address</strong> must be an address Brevo has verified as a sender. Your signup
@@ -197,7 +197,7 @@ function Smtp2goGuide() {
         </li>
         <li>
           Write down the <strong className="font-semibold text-ink">username</strong> and{' '}
-          <strong className="font-semibold text-ink">password</strong> it shows you. These are only for sending email — they are not your
+          <strong className="font-semibold text-ink">password</strong> it shows you. These are only for sending email. They are not your
           SMTP2GO account login.
         </li>
         <li>
@@ -228,7 +228,7 @@ function GmailGuide() {
     <>
       <p className="text-sm text-muted">
         Gmail can send these messages from your own address. It is the fiddliest of the three to set up, and Google limits how much it
-        will send — in practice <strong className="font-semibold text-ink">about 100 to 150 messages a day</strong>, which is plenty here.
+        will send: in practice <strong className="font-semibold text-ink">about 100 to 150 messages a day</strong>, which is plenty here.
       </p>
       <p className="text-sm text-muted">
         <strong className="font-semibold text-ink">Your normal Google password will not work.</strong> Google requires a separate
@@ -242,7 +242,7 @@ function GmailGuide() {
           Open <strong className="font-semibold text-ink">Security</strong> in the menu on the left.
         </li>
         <li>
-          Find <strong className="font-semibold text-ink">2-Step Verification</strong>. If it is off, turn it on and finish the setup —
+          Find <strong className="font-semibold text-ink">2-Step Verification</strong>. If it is off, turn it on and finish the setup.
           Google will not offer App passwords until it is on.
         </li>
         <li>
@@ -293,35 +293,35 @@ function CustomGuide() {
       </p>
       <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted">
         <li>
-          <strong className="font-semibold text-ink">Server</strong> — the address of the machine that sends the mail, for example{' '}
+          <strong className="font-semibold text-ink">Server</strong>: the address of the machine that sends the mail, for example{' '}
           <code>smtp.myprovider.com</code>. Not a web address, and no <code>https://</code> in front of it.
         </li>
         <li>
-          <strong className="font-semibold text-ink">Port</strong> — a number. <code>587</code> is the usual one. <code>465</code> is the
+          <strong className="font-semibold text-ink">Port</strong>: a number. <code>587</code> is the usual one. <code>465</code> is the
           other common one, and goes with the <strong className="font-semibold text-ink">TLS</strong> option below.
         </li>
         <li>
-          <strong className="font-semibold text-ink">Encryption</strong> — how the connection is protected.
+          <strong className="font-semibold text-ink">Encryption</strong>: how the connection is protected.
           <ul className="mt-1.5 list-disc space-y-1 pl-5">
             <li>
-              <strong className="font-semibold text-ink">STARTTLS</strong> — the normal choice, almost always with port 587.
+              <strong className="font-semibold text-ink">STARTTLS</strong>: the normal choice, almost always with port 587.
             </li>
             <li>
-              <strong className="font-semibold text-ink">TLS</strong> — used with port 465.
+              <strong className="font-semibold text-ink">TLS</strong>: used with port 465.
             </li>
             <li>
-              <strong className="font-semibold text-ink">None</strong> — no protection at all. Your username, password and messages travel
+              <strong className="font-semibold text-ink">None</strong>: no protection at all. Your username, password and messages travel
               readable across the network. Only pick this for a mail server on your own home network, never for anything on the internet.
             </li>
           </ul>
         </li>
         <li>
-          <strong className="font-semibold text-ink">Username</strong> and <strong className="font-semibold text-ink">Password</strong> —
+          <strong className="font-semibold text-ink">Username</strong> and <strong className="font-semibold text-ink">Password</strong>:
           the sign-in details for sending. Many providers want a separate password for this, not your normal account password; their SMTP
           settings page will say so if they do.
         </li>
         <li>
-          <strong className="font-semibold text-ink">From address</strong> — the address the email appears to come from. Most providers
+          <strong className="font-semibold text-ink">From address</strong>: the address the email appears to come from. Most providers
           insist this matches the account you signed in as, and will refuse to send otherwise.
         </li>
       </ul>

@@ -1,11 +1,8 @@
+import { wholeDollars } from '@/lib/money';
 import type { LeftToSpend } from '@/lib/left-to-spend';
-import { wholeDollars } from '../bills/words';
 
 /** "$1,240" or "−$1,240": Home reads in whole dollars. */
-export function dollars(cents: number): string {
-  const rounded = Math.round(Math.abs(cents) / 100) * 100;
-  return `${cents < 0 && rounded > 0 ? '−' : ''}${wholeDollars(rounded)}`;
-}
+export const dollars = wholeDollars;
 
 export interface AnswerParts {
   incomeCents: number;

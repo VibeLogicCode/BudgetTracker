@@ -89,6 +89,12 @@ export function formatCents(cents: number, opts: { showSign?: boolean; currency?
   return `${symbol}${body}`;
 }
 
+/** A big figure, where the cents only get in the way: "$299,120", or "−$20" for less than nothing. */
+export function wholeDollars(cents: number): string {
+  const rounded = Math.round(Math.abs(cents) / 100) * 100;
+  return `${cents < 0 && rounded > 0 ? '−' : ''}${formatCents(rounded).replace(/\.00$/, '')}`;
+}
+
 /**
  * Cents as the text a money input holds: 31244 becomes "312.44", no symbol and no separators, so
  * parseAmountToCents reads it straight back. Undefined becomes an empty field. Used where a form

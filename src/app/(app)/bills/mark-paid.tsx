@@ -3,9 +3,9 @@
 import { useState } from 'react';
 import { Field, inputClass, selectClass } from '@/components/ui/form';
 import { formatCents } from '@/lib/money';
-import { DialogButton } from './dialog-button';
+import { DialogButton } from '@/components/ui/DialogButton';
 import { markBillPaidAction, undoBillPaidAction, type PayState } from './pay-actions';
-import { FormDialog } from './said';
+import { FormDialog } from '@/components/ui/Said';
 
 /** What the dialog needs from the page: the accounts a payment can come from, and the one used last. */
 export interface PayFrom {

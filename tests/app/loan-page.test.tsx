@@ -6,7 +6,7 @@ import { addItem } from '../helpers/items';
 import type { SessionUser } from '@/lib/auth/session';
 import { itemLedger, listLoanAnchors, listLoanRules, setLoanAnchor } from '@/lib/loans';
 import { getWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
-import { SaidHere } from '@/app/(app)/bills/said';
+import { SaidHere } from '@/components/ui/Said';
 import ItemPage from '@/app/(app)/bills/[id]/page';
 
 let user: SessionUser;

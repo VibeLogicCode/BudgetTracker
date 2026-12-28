@@ -8,7 +8,7 @@ import { selectClass } from '@/components/ui/form';
 import { MonthNav } from '@/components/ui/MonthNav';
 import { monthLabel } from '@/lib/dates';
 import { PLACES } from '@/lib/places';
-import { ActionButton } from '../bills/said';
+import { ActionButton } from '@/components/ui/Said';
 import { applyAllSuggestionsAction, undoSuggestionsAction } from './actions';
 import { BudgetHead } from './budget-head';
 import { CategoryRows } from './category-rows';

@@ -5,7 +5,7 @@ import { QuickAddTransaction, type QuickAddProps } from '@/components/QuickAddTr
 import { ActionMenu } from '@/components/ui/ActionMenu';
 import { RowDialog } from '@/components/ui/RowDialog';
 import { PLACES } from '@/lib/places';
-import { useSay } from '../bills/said';
+import { useSay } from '@/components/ui/Said';
 import { deleteTransactionAction } from './actions';
 
 /** The address the phone's home-screen shortcut opens (src/app/manifest.ts). */

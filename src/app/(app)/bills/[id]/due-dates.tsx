@@ -13,10 +13,10 @@ import { dayLabel } from '@/lib/dates';
 import { centsToInput, formatCents, parseAmountToCents } from '@/lib/money';
 import { transactionsHref } from '@/lib/transaction-links';
 import type { InstallmentRow } from '@/lib/warranty/installments';
-import { DialogButton } from '../dialog-button';
+import { DialogButton } from '@/components/ui/DialogButton';
 import { addInstallmentAction, editInstallmentAction, removeInstallmentAction, setInstallmentPaidAction } from '../item-actions';
 import { MarkPaidButton, type PayFrom } from '../mark-paid';
-import { FormDialog } from '../said';
+import { FormDialog } from '@/components/ui/Said';
 import { stagedField } from '../staged';
 
 /** What is due and when, for a bill with its own dates. */

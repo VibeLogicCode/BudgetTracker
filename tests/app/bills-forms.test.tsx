@@ -8,7 +8,7 @@ import { listLoanAnchors } from '@/lib/loans';
 import { setTransactionSplits } from '@/lib/splits';
 import { listInstallments } from '@/lib/warranty/installments';
 import { getWarrantyItem } from '@/lib/warranty/items';
-import { SaidHere } from '@/app/(app)/bills/said';
+import { SaidHere } from '@/components/ui/Said';
 import AddPage from '@/app/(app)/bills/new/page';
 
 /** Hands the uploader's own props to the test, so a finished read can be delivered directly. */
