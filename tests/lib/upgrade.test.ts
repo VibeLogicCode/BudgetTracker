@@ -181,6 +181,11 @@ describe('runUpgradeSteps', () => {
       expect(inForce(['2026-01', '2026-02', '2026-03'], ['2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-12'])).toEqual(['2026-01', '2026-02', '2026-03', '2026-04', '2026-12']);
     });
 
+    it('lets last month’s carry on when this month has none yet, and no older one', () => {
+      expect(inForce(['2025-12', '2026-01', '2026-02'], ['2026-02', '2026-03', '2026-12'])).toEqual(['2026-02', '2026-03', '2026-12']);
+      expect(inForce(['2025-12', '2026-01'], ['2025-12', '2026-01', '2026-02', '2026-03'])).toEqual(['2025-12', '2026-01']);
+    });
+
     it('one set ahead carries on from its month, and this month’s stops before it', () => {
       expect(inForce(['2026-03', '2026-05'], ['2026-03', '2026-04', '2026-05', '2026-06'])).toEqual(['2026-03', '2026-05', '2026-06']);
     });

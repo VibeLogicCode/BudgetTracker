@@ -115,7 +115,8 @@ export function clearSavingsTarget(month: string, at: Date = new Date()): void {
 /**
  * For the upgrade, once (src/lib/upgrade.ts). A target used to count for its own month only, so each
  * one stored then ends at the first later month with no row of its own. The newest carries on when
- * it is for `month` or later: that is the one the household is living by.
+ * it is for the month before `month` or later: a household that sets one every month may update
+ * before it has set this month's.
  */
 export function endSingleMonthTargets(month: string, at: Date): void {
   assertMonth(month);
@@ -129,7 +130,7 @@ export function endSingleMonthTargets(month: string, at: Date): void {
   const newest = targets[targets.length - 1];
   for (const target of targets) {
     const next = addMonths(target.month, 1);
-    if (taken.has(next) || (target === newest && target.month >= month)) continue;
+    if (taken.has(next) || (target === newest && target.month >= addMonths(month, -1))) continue;
     writeRow({ month: next, mode: 'amount', value: 0 }, at);
   }
 }
