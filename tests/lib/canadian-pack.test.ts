@@ -461,39 +461,13 @@ describe('notifyCanadianPackUpdateAvailable: wired into the existing notificatio
 });
 
 /**
- * v1.25.0 (backlog item 18). WHAT WAS ACTUALLY WRONG, in the order it was found -- because the
- * brief that produced this block described a slightly different mechanism and the code turned out
- * to be worse than that:
+ * Saving a preset rule under another text, match or kind writes a new row and removes the one the
+ * pack installed. merchant_rules.pack_origin_key is what ties the two together: without it the next
+ * update sees no row under the pack's own key, takes the rule for a new one and adds the original
+ * back beside the household's version, where the longer text of the two decides.
  *
- *   1. saveRuleAction does not rename a rule in place. It is an UPSERT on
- *      (pattern, match_type, rule_kind) -- ruleKeyOf, mirroring merchant_rules_pattern_uq -- with
- *      no row id anywhere in its write. So changing a preset rule's pattern writes a SECOND row
- *      under the new key and leaves the pack's original exactly where it was, still stamped. The
- *      form says so in as many words ("Changing the pattern, match or kind creates a separate rule
- *      rather than renaming this one in place -- save it under its new pattern, then delete this
- *      row from the table if it should not also remain"). Right after such a "rename", the update
- *      diff reported `unchanged: 1` -- the pack was perfectly content, and the household had two
- *      competing rules.
- *   2. Following that instruction is what broke. Once the pack's own row is deleted, its provenance
- *      goes with it: nothing tied the replacement to the entry it came from. The next update found
- *      no row under the pack's pattern, classified it as an ADDITION indistinguishable from a
- *      genuinely new merchant, and wrote it back stamped at the new version -- so the household
- *      ended up holding BOTH their replacement and the original they had deliberately removed,
- *      quietly competing through matchRule's longest-pattern-wins. Nothing in the confirm dialog
- *      hinted at it: `skippedEdited` was empty, `removed` was empty, and "1 added: TIM HORTONS"
- *      read exactly like a new merchant.
- *
- * The fix is merchant_rules.pack_origin_key (drizzle/0018_pack_origin_key.sql): a rule records the
- * pack KEY it descends from, the pack writes it on every row it stamps, and a form save that
- * re-keys such a rule passes it to the row it creates. The first test below is the regression --
- * it performs exactly the sequence above and asserts what the code does NOW, having first been
- * written to assert what it used to do.
- *
- * NOT CONTRADICTED: the match-type block at the top of this file still holds. That one is about the
- * PACK changing its own match type between versions, where added-plus-removed is the right and
- * pinned answer. This block is about the HOUSEHOLD changing a key. The origin stores a whole key
- * precisely so the two cannot be confused -- 'IGA|exact|category' and 'IGA|word|category' stay two
- * different rules, so a pack-side promotion is never mistaken for a household edit.
+ * The origin is a whole key, not a text, so 'IGA|exact|category' and 'IGA|word|category' stay two
+ * rules: the pack changing its own match type (top of this file) is never read as a household edit.
  */
 describe('an update re-adds a pack rule the household replaced under a different pattern', () => {
   const PRESET_V1 = pack([
@@ -528,7 +502,7 @@ describe('an update re-adds a pack rule the household replaced under a different
     return new Map(rows.map((row) => [row.pattern, row.origin]));
   }
 
-  /** The real form path: save the rule under a new key, then delete the row left behind. */
+  /** The real form path: saving under a new key removes the row it was opened on. */
   async function replaceThroughTheForm(from: string, to: string, over: Record<string, string> = {}): Promise<void> {
     const original = listRules().find((rule) => rule.pattern === from)!;
     const saved = await saveRuleAction(
@@ -544,8 +518,7 @@ describe('an update re-adds a pack rule the household replaced under a different
       }),
     );
     expect(saved.error).toBeUndefined();
-    const deleted = await deleteRuleAction({}, form({ ruleId: String(original.id) }));
-    expect(deleted.error).toBeUndefined();
+    expect(listRules().find((rule) => rule.id === original.id)).toBeUndefined();
   }
 
   it('REGRESSION: the replaced rule is reported as not-added-back, never as an addition', async () => {
@@ -597,12 +570,12 @@ describe('an update re-adds a pack rule the household replaced under a different
     const coffee = categoryIdByName(current.db, 'Coffee');
     installCanadianPack(new Date('2026-01-01T00:00:00.000Z'), PRESET_V1, 1);
 
-    // A brand-new rule of their own: the dialog sends no fromRuleId at all for "New merchant rule".
+    // A brand-new rule of their own: the dialog sends no fromRuleId at all for a new one.
     await saveRuleAction({}, form({ pattern: 'CORNER STORE', matchType: 'contains', ruleKind: 'category', categoryId: String(coffee), renameTo: '' }));
     // And re-keying THAT rule must not conjure an origin either -- it has none to inherit.
     const own = listRules().find((rule) => rule.pattern === 'CORNER STORE')!;
     await saveRuleAction({}, form({ pattern: 'CORNER SHOP', matchType: 'contains', ruleKind: 'category', categoryId: String(coffee), renameTo: '', fromRuleId: String(own.id) }));
-    expect(origins().get('CORNER STORE')).toBeNull();
+    expect(origins().has('CORNER STORE')).toBe(false);
     expect(origins().get('CORNER SHOP')).toBeNull();
 
     // Deleting a preset rule outright -- no replacement, they simply do not want it -- is NOT a
@@ -615,18 +588,17 @@ describe('an update re-adds a pack rule the household replaced under a different
     expect(diff.added.map((e) => e.pattern).sort()).toEqual(['TIM HORTONS', 'ZZZ NEW']);
   });
 
-  it('a replacement saved over a pattern the household already had a rule for inherits nothing', async () => {
+  it('a preset rule cannot be saved over a rule the household already has', async () => {
     current = createSeededTestDb();
     asAdmin();
     const coffee = categoryIdByName(current.db, 'Coffee');
     installCanadianPack(new Date('2026-01-01T00:00:00.000Z'), PRESET_V1, 1);
 
-    // Their own rule first, then they edit the preset rule and type that same pattern. The upsert
-    // updates THEIR row in place; nothing new is created, so there is no descendant to record and
-    // their rule must not be handed the pack's history.
+    // Refused, so their rule keeps its answer and is never handed the pack's history.
     await saveRuleAction({}, form({ pattern: 'CORNER STORE', matchType: 'exact', ruleKind: 'category', categoryId: String(coffee), renameTo: '' }));
     const preset = listRules().find((rule) => rule.pattern === 'TIM HORTONS')!;
-    await saveRuleAction({}, form({ pattern: 'CORNER STORE', matchType: 'exact', ruleKind: 'category', categoryId: String(coffee), renameTo: '', fromRuleId: String(preset.id) }));
+    const saved = await saveRuleAction({}, form({ pattern: 'CORNER STORE', matchType: 'exact', ruleKind: 'category', categoryId: String(coffee), renameTo: '', fromRuleId: String(preset.id) }));
+    expect(saved.error).toMatch(/already have a rule/);
 
     expect(origins().get('CORNER STORE')).toBeNull();
     await deleteRuleAction({}, form({ ruleId: String(preset.id) }));

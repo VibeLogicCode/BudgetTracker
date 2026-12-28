@@ -77,8 +77,12 @@ export function Rows({ label, children }: { label?: string; children: ReactNode 
 
 const LINE = 'flex min-h-14 items-center gap-3.5 px-0.5 py-2.5';
 
-export function Row({ children, wrap = false }: { children: ReactNode; wrap?: boolean }) {
-  return <li className={`${LINE} ${wrap ? 'flex-wrap' : ''}`}>{children}</li>;
+export function Row({ children, wrap = false, id }: { children: ReactNode; wrap?: boolean; id?: string }) {
+  return (
+    <li id={id} className={`${LINE} ${wrap ? 'flex-wrap' : ''}`}>
+      {children}
+    </li>
+  );
 }
 
 /** The words of a line: what it is, and one small line about it. */

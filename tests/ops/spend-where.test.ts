@@ -50,6 +50,7 @@ const ALLOWED_BARE_TRANSFER_FILTERS: Record<string, string> = {
   'src/lib/loans.ts': 'a loan/warranty read keyed on transfer status, not a spend or income aggregate',
   'src/lib/categorize/next-time.ts': 'counts how often a store was filed under each category, never an amount',
   'src/lib/upgrade.ts': 'reads which categories a person filed a store under, never an amount',
+  'src/app/(app)/settings/merchant-rules/lines.ts': 'counts how many purchases a store has, never an amount',
   'src/lib/transactions.ts': 'listTransactions\' transferView filter and duplicate-merchant lookup are row filters/lookups, not money aggregates',
 };
 

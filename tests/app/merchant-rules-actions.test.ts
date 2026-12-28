@@ -8,8 +8,6 @@ let currentUser = { id: 1, name: 'Admin', username: 'admin', role: 'admin' as co
 
 vi.mock('@/lib/auth/session', () => ({
   requireAdmin: vi.fn(async () => currentUser),
-  // v1.56.1: the Rules page's Send back item posts to the Always ask dialog's own action, which
-  // asks for any signed-in, household-wide viewer.
   requireUser: vi.fn(async () => currentUser),
 }));
 
@@ -23,17 +21,14 @@ vi.mock('next/cache', () => ({
 
 import { requireAdmin } from '@/lib/auth/session';
 import {
-  applyRuleNowAction,
-  bulkDeleteRulesAction,
-  bulkSetDisabledAction,
+  countRuleRowsAction,
   deleteRuleAction,
-  deleteRuleAndClearAction,
   previewRerunAllAction,
-  previewRuleClearAction,
   rerunAllAction,
   saveRuleAction,
   setRuleDisabledAction,
 } from '@/app/(app)/settings/merchant-rules/actions';
+import { setStoreNextTimeAction, undoStoreAction } from '@/app/(app)/settings/merchant-rules/store-actions';
 import {
   CATEGORY_RULE_NEEDS_CATEGORY_ERROR,
   listRules,
@@ -43,8 +38,6 @@ import {
 } from '@/lib/categorize/rules';
 import { rerunEngine, upsertRenameRule } from '@/lib/categorize/engine';
 import { archiveCategory, listCategories } from '@/lib/categories';
-import MerchantRulesPage from '@/app/(app)/settings/merchant-rules/page';
-import { previewAlwaysAskAction, sendBackToReviewAction } from '@/app/(app)/transactions/actions';
 
 let current: TestDb | null = null;
 afterEach(() => {
@@ -106,7 +99,7 @@ describe('saveRuleAction', () => {
       {},
       formData({ pattern: 'MCDONALDS', matchType: 'exact', ruleKind: 'rename', categoryId: '', renameTo: '   ' }),
     );
-    expect(result.error).toMatch(/display name/);
+    expect(result.error).toBe('Type the name to show.');
   });
 
   /**
@@ -183,397 +176,349 @@ describe('deleteRuleAction', () => {
     const upserted = upsertRenameRule({ pattern: 'MCDONALDS', matchType: 'exact', renameTo: "McDonald's", userId, actorRole: 'admin' });
     if (!upserted.ok) throw new Error('unexpected refusal');
     const result = await deleteRuleAction({}, formData({ ruleId: String(upserted.ruleId) }));
-    expect(result.message).toMatch(/1 transaction went back to the bank text/);
+    expect(result.message).toMatch(/1 transaction went back to the bank’s wording/);
   });
 });
 
-describe('bulkDeleteRulesAction', () => {
-  it('deletes every valid id and reports the total, ignoring an already-gone one', async () => {
+const read = (id: number) =>
+  current!.sqlite.prepare('select category_id, categorization_source, is_transfer, display_description from transactions where id = ?').get(id) as {
+    category_id: number | null;
+    categorization_source: string;
+    is_transfer: number;
+    display_description: string | null;
+  };
+
+function categoryRule(pattern: string, categoryId: number, userId: number, matchType: 'exact' | 'contains' | 'word' = 'exact'): number {
+  const written = upsertRuleFromCorrection({ pattern, matchType, ruleKind: 'category', categoryId, createdBy: userId, actorRole: 'admin' });
+  if (!written.ok) throw new Error('unexpected refusal');
+  return written.ruleId;
+}
+
+describe('an edit replaces the rule it was opened on', () => {
+  it('a new text leaves one rule, not two', async () => {
     const { db, userId } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
-    const a = upsertRuleFromCorrection({ pattern: 'AAA', matchType: 'contains', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    const b = upsertRuleFromCorrection({ pattern: 'BBB', matchType: 'contains', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    if (!a.ok || !b.ok) throw new Error('unexpected refusal');
-    const result = await bulkDeleteRulesAction({}, formData({ ids: `${a.ruleId},${b.ruleId},999999` }));
-    expect(result.message).toMatch(/Deleted 2 rules/);
-    expect(listRules()).toHaveLength(0);
+    const id = categoryRule('CORNER', coffee, userId, 'contains');
+    const result = await saveRuleAction(
+      {},
+      formData({ pattern: 'corner bistro', matchType: 'word', ruleKind: 'category', categoryId: String(coffee), renameTo: '', fromRuleId: String(id) }),
+    );
+    expect(result.message).toBe('Rule saved.');
+    expect(listRules()).toMatchObject([{ pattern: 'CORNER BISTRO', matchType: 'word', categoryId: coffee }]);
   });
 
-  it('states the real transaction consequence of deleting rename rules, not just the rule count', async () => {
+  it('a new amount range replaces the old one', async () => {
+    const { db, userId } = setup();
+    const insurance = categoryIdByName(db, 'Groceries');
+    const fields = { pattern: 'INSUREMART', matchType: 'exact', ruleKind: 'category', categoryId: String(insurance), renameTo: '' };
+    await saveRuleAction({}, formData({ ...fields, amountMin: '125.00', amountMax: '155' }));
+    const [first] = listRules();
+    await saveRuleAction({}, formData({ ...fields, amountMin: '125', amountMax: '', fromRuleId: String(first.id) }));
+    expect(listRules()).toMatchObject([{ amountMinCents: 12500, amountMaxCents: null, createdBy: userId }]);
+  });
+
+  it('a name rule puts back what it no longer covers', async () => {
     const { add, userId } = setup();
-    add('MCDONALDS');
-    add('WENDYS');
-    const rename1 = upsertRenameRule({ pattern: 'MCDONALDS', matchType: 'exact', renameTo: "McDonald's", userId, actorRole: 'admin' });
-    const rename2 = upsertRenameRule({ pattern: 'WENDYS', matchType: 'exact', renameTo: "Wendy's", userId, actorRole: 'admin' });
-    if (!rename1.ok || !rename2.ok) throw new Error('unexpected refusal');
-    const result = await bulkDeleteRulesAction({}, formData({ ids: `${rename1.ruleId},${rename2.ruleId}` }));
-    expect(result.message).toMatch(/Deleted 2 rules/);
-    expect(result.message).toMatch(/2 transactions went back to the bank text/);
+    const both = [add('BOOKSHOP ONE'), add('BOOKSHOP TWO')];
+    const written = upsertRenameRule({ pattern: 'BOOKSHOP', matchType: 'contains', renameTo: 'Bookshop', userId, actorRole: 'admin' });
+    if (!written.ok) throw new Error('unexpected refusal');
+    await saveRuleAction(
+      {},
+      formData({ pattern: 'BOOKSHOP ONE', matchType: 'exact', ruleKind: 'rename', categoryId: '', renameTo: 'Bookshop', fromRuleId: String(written.ruleId) }),
+    );
+    expect(both.map((id) => read(id).display_description)).toEqual(['Bookshop', null]);
+    expect(listRules()).toHaveLength(1);
   });
 
-  it('errors on an empty selection', async () => {
-    setup();
-    const result = await bulkDeleteRulesAction({}, formData({ ids: '' }));
-    expect(result.error).toBeTruthy();
-  });
-});
-
-describe('setRuleDisabledAction / bulkSetDisabledAction (item 11)', () => {
-  it('disabling a rename rule reports how many rows reverted', async () => {
-    const { add, userId } = setup();
-    add('MCDONALDS');
-    const upserted = upsertRenameRule({ pattern: 'MCDONALDS', matchType: 'exact', renameTo: "McDonald's", userId, actorRole: 'admin' });
-    if (!upserted.ok) throw new Error('unexpected refusal');
-    const result = await setRuleDisabledAction({}, formData({ ruleId: String(upserted.ruleId), disabled: '1' }));
-    expect(result.message).toMatch(/Rule disabled\..*1 transaction went back to the bank text/);
-    expect(listRules('rename')[0].disabledAt).not.toBeNull();
+  it('keeps who wrote it, and stays off when it was off', async () => {
+    const { db } = setup();
+    const coffee = categoryIdByName(db, 'Coffee');
+    const sam = insertTestUser(db, { name: 'Sam', username: 'sam' });
+    const id = categoryRule('CORNER', coffee, sam, 'contains');
+    setRuleDisabledFlag(id, true);
+    await saveRuleAction({}, formData({ pattern: 'CORNER BISTRO', matchType: 'contains', ruleKind: 'category', categoryId: String(coffee), renameTo: '', fromRuleId: String(id) }));
+    const [rule] = listRules();
+    expect(rule).toMatchObject({ pattern: 'CORNER BISTRO', createdBy: sam });
+    expect(rule.disabledAt).not.toBeNull();
   });
 
-  it('re-enabling restores the rows', async () => {
-    const { add, userId } = setup();
-    add('MCDONALDS');
-    const upserted = upsertRenameRule({ pattern: 'MCDONALDS', matchType: 'exact', renameTo: "McDonald's", userId, actorRole: 'admin' });
-    if (!upserted.ok) throw new Error('unexpected refusal');
-    await setRuleDisabledAction({}, formData({ ruleId: String(upserted.ruleId), disabled: '1' }));
-    const result = await setRuleDisabledAction({}, formData({ ruleId: String(upserted.ruleId), disabled: '0' }));
-    expect(result.message).toMatch(/Rule enabled\..*1 transaction restored/);
-  });
-
-  it('bulk-disables several rules at once', async () => {
+  it('never writes over another rule, from an edit or a new one', async () => {
     const { db, userId } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
-    const a = upsertRuleFromCorrection({ pattern: 'AAA', matchType: 'contains', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    const b = upsertRuleFromCorrection({ pattern: 'BBB', matchType: 'contains', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    if (!a.ok || !b.ok) throw new Error('unexpected refusal');
-    const result = await bulkSetDisabledAction({}, formData({ ids: `${a.ruleId},${b.ruleId}`, disabled: '1' }));
-    expect(result.message).toMatch(/Disabled 2 rules/);
-    expect(listRules().every((r) => r.disabledAt !== null)).toBe(true);
+    const groceries = categoryIdByName(db, 'Groceries');
+    categoryRule('BAKERY', coffee, userId, 'contains');
+    const other = categoryRule('BISTRO', coffee, userId, 'contains');
+    const fields = { pattern: 'BAKERY', matchType: 'contains', ruleKind: 'category', categoryId: String(groceries), renameTo: '' };
+    for (const sent of [fields, { ...fields, fromRuleId: String(other) }]) {
+      expect((await saveRuleAction({}, formData(sent))).error).toBe('You already have a rule for that text. Edit that one instead.');
+    }
+    expect(listRules().map((rule) => [rule.pattern, rule.categoryId])).toEqual(
+      expect.arrayContaining([
+        ['BAKERY', coffee],
+        ['BISTRO', coffee],
+      ]),
+    );
   });
 });
 
-describe('applyRuleNowAction (item 11: per-rule Apply now)', () => {
-  it('applies the rule and reports what actually changed', async () => {
+describe('saving a rule with "also apply it to past transactions"', () => {
+  it('files what is still open and leaves what a person filed', async () => {
+    const { db, add } = setup();
+    const coffee = categoryIdByName(db, 'Coffee');
+    const groceries = categoryIdByName(db, 'Groceries');
+    const open = add('CORNER BISTRO 12');
+    const mine = add('CORNER BISTRO 34');
+    db.run(sql`update transactions set category_id = ${groceries}, categorization_source = 'manual' where id = ${mine}`);
+    const fields = { pattern: 'CORNER BISTRO', matchType: 'contains', ruleKind: 'category', categoryId: String(coffee), renameTo: '' };
+    const result = await saveRuleAction({}, formData({ ...fields, past: '1' }));
+    expect(result.message).toBe('Rule saved. 1 transaction changed.');
+    expect(read(open).category_id).toBe(coffee);
+    expect(read(mine).category_id).toBe(groceries);
+  });
+
+  it('without the tick nothing past changes', async () => {
+    const { db, add } = setup();
+    const open = add('CORNER BISTRO 12');
+    await saveRuleAction({}, formData({ pattern: 'CORNER BISTRO', matchType: 'contains', ruleKind: 'category', categoryId: String(categoryIdByName(db, 'Coffee')), renameTo: '' }));
+    expect(read(open).category_id).toBeNull();
+  });
+
+  it('a rule that asks sends back what a rule or a guess filed, and nothing else', async () => {
+    const { db, sqlite, add } = setup();
+    const groceries = categoryIdByName(db, 'Groceries');
+    const [byRule, byGuess, byHand, split] = [add('E-TRANSFER ***KD4'), add('E-TRANSFER ***PW2'), add('E-TRANSFER ***PW2'), add('E-TRANSFER ***KD4')];
+    const file = sqlite.prepare('update transactions set categorization_source = ?, category_id = ? where id = ?');
+    file.run('rule', groceries, byRule);
+    file.run('bayes', groceries, byGuess);
+    file.run('manual', groceries, byHand);
+    file.run('rule', groceries, split);
+    const part = sqlite.prepare('insert into transaction_splits (txn_id, category_id, amount_cents, created_at) values (?, ?, ?, ?)');
+    part.run(split, groceries, -600, nowIso());
+    part.run(split, groceries, -400, nowIso());
+
+    const fields = { pattern: 'E-TRANSFER', matchType: 'contains', ruleKind: 'always_ask', categoryId: '', renameTo: '' };
+    expect((await saveRuleAction({}, formData(fields))).message).toBe('Rule saved.');
+    const [rule] = listRules('always_ask');
+    expect(await countRuleRowsAction(rule.id)).toEqual({ undoes: 0, sendsBack: 2 });
+    const result = await saveRuleAction({}, formData({ ...fields, fromRuleId: String(rule.id), past: '1' }));
+    expect(result.message).toBe('Rule saved. 2 transactions sent back to Review.');
+    expect([byRule, byGuess, byHand, split].map((id) => read(id).category_id)).toEqual([null, null, groceries, groceries]);
+    expect(await countRuleRowsAction(rule.id)).toEqual({ undoes: 0, sendsBack: 0 });
+  });
+});
+
+describe('setRuleDisabledAction', () => {
+  it('off and on again, and a name goes and comes back with it', async () => {
+    const { add, userId } = setup();
+    const id = add('MCDONALDS');
+    const written = upsertRenameRule({ pattern: 'MCDONALDS', matchType: 'exact', renameTo: "McDonald's", userId, actorRole: 'admin' });
+    if (!written.ok) throw new Error('unexpected refusal');
+    const flip = (disabled: string) => setRuleDisabledAction({}, formData({ ruleId: String(written.ruleId), disabled }));
+
+    expect((await flip('1')).message).toBe('Turned off. 1 transaction went back to the bank’s wording.');
+    expect(read(id).display_description).toBeNull();
+    expect((await flip('0')).message).toBe('Turned on. 1 transaction renamed.');
+    expect(read(id).display_description).toBe("McDonald's");
+  });
+
+  it('what a category rule filed stays filed while it is off', async () => {
     const { db, add, userId } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
     const id = add('TIM HORTONS');
-    const upserted = upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    if (!upserted.ok) throw new Error('unexpected refusal');
-
-    const result = await applyRuleNowAction({}, formData({ ruleId: String(upserted.ruleId) }));
-    expect(result.message).toMatch(/Applied: 1 of 1 eligible transaction changed/);
-    const row = current!.sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null };
-    expect(row.category_id).toBe(coffee);
+    const ruleId = categoryRule('TIM HORTONS', coffee, userId);
+    rerunEngine();
+    expect((await setRuleDisabledAction({}, formData({ ruleId: String(ruleId), disabled: '1' }))).message).toBe('Turned off.');
+    expect(read(id).category_id).toBe(coffee);
   });
 
-  it('reports nothing to do when no transaction matches', async () => {
-    const { db, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const upserted = upsertRuleFromCorrection({ pattern: 'NOBODY SHOPS HERE', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    if (!upserted.ok) throw new Error('unexpected refusal');
-    const result = await applyRuleNowAction({}, formData({ ruleId: String(upserted.ruleId) }));
-    expect(result.message).toMatch(/Nothing to apply/);
+  it('says so when the rule is gone', async () => {
+    setup();
+    expect((await setRuleDisabledAction({}, formData({ ruleId: '999999', disabled: '1' }))).error).toMatch(/no longer exists/);
   });
 });
 
-describe('previewRerunAllAction / rerunAllAction (item 11: global Re-run rules)', () => {
-  it('previews, then really changes, the same eligible rows', async () => {
+describe('applying every rule to past transactions', () => {
+  it('says how many would change, then changes those', async () => {
     const { db, add, userId } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
-    add('TIM HORTONS');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
+    const [jan, mar] = [add('TIM HORTONS', '2026-01-15'), add('TIM HORTONS', '2026-03-31')];
+    categoryRule('TIM HORTONS', coffee, userId);
+    expect(await previewRerunAllAction()).toEqual({ wouldChange: 2 });
+    expect(await previewRerunAllAction('2026-03-01', null)).toEqual({ wouldChange: 1 });
 
-    const preview = await previewRerunAllAction();
-    expect(preview).toEqual({ eligible: 1, wouldChange: 1 });
-
-    const result = await rerunAllAction({}, new FormData());
-    expect(result.message).toMatch(/Re-ran the rules: 1 of 1 eligible transaction changed/);
+    expect((await rerunAllAction({}, formData({ from: '2026-03-01', to: '2026-03-31' }))).message).toBe('1 transaction changed.');
+    expect([jan, mar].map((id) => read(id).category_id)).toEqual([null, coffee]);
+    await rerunAllAction({}, new FormData());
+    expect((await rerunAllAction({}, new FormData())).message).toBe('Nothing needed changing.');
   });
 
-  it('reports nothing to re-run when the queue is empty', async () => {
-    setup();
-    const result = await rerunAllAction({}, new FormData());
-    expect(result.message).toMatch(/Nothing to re-run/);
-  });
-
-  it('never touches a manually-categorized row', async () => {
+  it('never touches what a person filed', async () => {
     const { db, add, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
     const groceries = categoryIdByName(db, 'Groceries');
     const id = add('TIM HORTONS');
     db.run(sql`update transactions set category_id = ${groceries}, categorization_source = 'manual' where id = ${id}`);
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-
-    const preview = await previewRerunAllAction();
-    expect(preview).toEqual({ eligible: 0, wouldChange: 0 });
+    categoryRule('TIM HORTONS', categoryIdByName(db, 'Coffee'), userId);
+    expect(await previewRerunAllAction()).toEqual({ wouldChange: 0 });
     await rerunAllAction({}, new FormData());
-    const row = current!.sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null };
-    expect(row.category_id).toBe(groceries);
+    expect(read(id).category_id).toBe(groceries);
+  });
+
+  it('refuses days the wrong way round, in the count and in the change', async () => {
+    setup();
+    expect((await previewRerunAllAction('2026-03-31', '2026-01-01')).error).toMatch(/Swap them/);
+    expect((await rerunAllAction({}, formData({ from: '2026-03-31', to: '2026-01-01' }))).error).toMatch(/Swap them/);
+    expect((await rerunAllAction({}, formData({ from: 'last tuesday', to: '' }))).error).toMatch(/date like/);
   });
 });
 
-/**
- * v1.24.0 (the ask: deleting a rule should also un-apply it from transactions, for all date
- * ranges or one the user chooses). The order these two do their work in is the part worth pinning: attribution is
- * DERIVED (no rule id is stored on a transaction), so the rule has to still exist while the rows
- * are being resolved. Deleting first would clear nothing at all and still report success.
- */
-describe('previewRuleClearAction (v1.24.0: the count the dialog states)', () => {
-  it('reports the rows a clear would touch, and the rule kind, for the whole history', async () => {
+/** Which rows are a rule's own is worked out from the rule, so it has to be there while they are cleared. */
+describe('deleting a rule and undoing what it did', () => {
+  it('counts the rows, clears them, then deletes the rule', async () => {
+    const { db, add, userId } = setup();
+    const ids = [add('TIM HORTONS', '2026-01-15'), add('TIM HORTONS', '2026-03-31')];
+    const ruleId = categoryRule('TIM HORTONS', categoryIdByName(db, 'Coffee'), userId);
+    rerunEngine();
+    expect(await countRuleRowsAction(ruleId)).toEqual({ undoes: 2, sendsBack: 0 });
+
+    const result = await deleteRuleAction({}, formData({ ruleId: String(ruleId), undo: '1' }));
+    expect(result.message).toBe('Rule deleted. 2 transactions went back to Review.');
+    for (const id of ids) expect(read(id)).toMatchObject({ category_id: null, categorization_source: 'none' });
+    expect(listRules()).toEqual([]);
+  });
+
+  it('without the tick the rows keep their category', async () => {
     const { db, add, userId } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
-    add('TIM HORTONS', '2026-01-15');
-    add('TIM HORTONS', '2026-03-31');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
+    const id = add('TIM HORTONS');
+    const ruleId = categoryRule('TIM HORTONS', coffee, userId);
     rerunEngine();
-    const ruleId = listRules('category')[0].id;
-
-    expect(await previewRuleClearAction(ruleId, null, null)).toEqual({ affected: 2, kind: 'category' });
-    expect(await previewRuleClearAction(ruleId, '2026-02-01', null)).toEqual({ affected: 1, kind: 'category' });
-    expect(await previewRuleClearAction(ruleId, '2026-01-15', '2026-01-15')).toEqual({ affected: 1, kind: 'category' });
+    expect((await deleteRuleAction({}, formData({ ruleId: String(ruleId) }))).message).toBe('Rule deleted.');
+    expect(read(id).category_id).toBe(coffee);
   });
 
-  it('reports the backwards range instead of a zero that looks like "nothing to do"', async () => {
-    const { db, userId } = setup();
+  it('clears what a rule filed before its category was archived', async () => {
+    const { db, add, userId } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    const result = await previewRuleClearAction(listRules('category')[0].id, '2026-03-31', '2026-01-01');
-    expect(result.error).toMatch(/ends before it starts/);
-    expect(result.affected).toBe(0);
-  });
-
-  it('says so when the rule is already gone', async () => {
-    setup();
-    expect(await previewRuleClearAction(999999, null, null)).toMatchObject({ affected: 0, kind: null });
-  });
-
-  it('refuses a non-admin caller', async () => {
-    setup();
-    vi.mocked(requireAdmin).mockRejectedValueOnce(new Error('not admin'));
-    await expect(previewRuleClearAction(1, null, null)).rejects.toThrow(/not admin/);
-  });
-});
-
-describe('deleteRuleAndClearAction (v1.24.0)', () => {
-  it('clears the rows FIRST and then deletes the rule, reporting the real transaction count', async () => {
-    const { db, sqlite, add, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const a = add('TIM HORTONS', '2026-01-15');
-    const b = add('TIM HORTONS', '2026-03-31');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
+    const id = add('TIM HORTONS');
+    const ruleId = categoryRule('TIM HORTONS', coffee, userId);
     rerunEngine();
-    const ruleId = listRules('category')[0].id;
-    const read = (id: number) =>
-      sqlite.prepare('select category_id, categorization_source from transactions where id = ?').get(id) as {
-        category_id: number | null;
-        categorization_source: string;
-      };
-    expect(read(a).category_id).toBe(coffee);
-
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(ruleId), from: '', to: '' }));
-    expect(result.message).toMatch(/cleared from 2 transactions/);
-    expect(result.message).toMatch(/back in Needs review/);
-    expect(read(a)).toMatchObject({ category_id: null, categorization_source: 'none' });
-    expect(read(b)).toMatchObject({ category_id: null, categorization_source: 'none' });
-    expect(listRules().find((r) => r.id === ruleId)).toBeUndefined();
-  });
-
-  it('clears the one row a rule filed after its category was archived, then deletes the rule', async () => {
-    const { db, sqlite, add, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const a = add('TIM HORTONS', '2026-01-15');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    rerunEngine();
-    const ruleId = listRules('category')[0].id;
     archiveCategory(coffee, true);
-
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(ruleId), from: '', to: '' }));
-    expect(result.message).toMatch(/cleared from 1 transaction/);
-    const row = sqlite.prepare('select category_id from transactions where id = ?').get(a) as { category_id: number | null };
-    expect(row.category_id).toBeNull();
-    expect(listRules().find((r) => r.id === ruleId)).toBeUndefined();
+    expect((await deleteRuleAction({}, formData({ ruleId: String(ruleId), undo: '1' }))).message).toMatch(/1 transaction went back to Review/);
+    expect(read(id).category_id).toBeNull();
   });
 
-  it('honours a date range and says which range it acted on', async () => {
+  it('a transfer rule gives its rows back as spending', async () => {
+    const { add, userId } = setup();
+    const id = add('MOVE TO OTHER BANK');
+    const written = upsertRuleFromCorrection({ pattern: 'MOVE TO', matchType: 'contains', ruleKind: 'transfer', categoryId: null, createdBy: userId, actorRole: 'admin' });
+    if (!written.ok) throw new Error('unexpected refusal');
+    rerunEngine();
+    expect(read(id).is_transfer).toBe(1);
+    expect((await deleteRuleAction({}, formData({ ruleId: String(written.ruleId), undo: '1' }))).message).toBe('Rule deleted. 1 transaction no longer counts as a transfer.');
+    expect(read(id).is_transfer).toBe(0);
+  });
+
+  it('refuses to undo a rule that stops a transfer, which would hide money from every report', async () => {
+    const { add, userId } = setup();
+    const id = add('PAYMENT - THANK YOU');
+    rerunEngine();
+    const written = upsertRuleFromCorrection({ pattern: 'PAYMENT - THANK YOU', matchType: 'exact', ruleKind: 'not_transfer', categoryId: null, createdBy: userId, actorRole: 'admin' });
+    if (!written.ok) throw new Error('unexpected refusal');
+    expect(await countRuleRowsAction(written.ruleId)).toEqual({ undoes: 0, sendsBack: 0 });
+    expect((await deleteRuleAction({}, formData({ ruleId: String(written.ruleId), undo: '1' }))).error).toMatch(/can only be deleted/);
+    expect(listRules()).toHaveLength(1);
+    expect(read(id).is_transfer).toBe(1);
+  });
+
+  it('refuses to undo a person rule, because nothing says who it was before', async () => {
+    const { userId } = setup();
+    const written = upsertRuleFromCorrection({ pattern: 'PHONEMART', matchType: 'exact', ruleKind: 'attribution', categoryId: null, attributedUserId: userId, createdBy: userId, actorRole: 'admin' });
+    if (!written.ok) throw new Error('unexpected refusal');
+    expect((await deleteRuleAction({}, formData({ ruleId: String(written.ruleId), undo: '1' }))).error).toMatch(/can only be deleted/);
+    expect(listRules()).toHaveLength(1);
+  });
+
+  it('counts nothing for a rule that is gone, and for a rule that asks but is off', async () => {
     const { db, sqlite, add, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const jan = add('TIM HORTONS', '2026-01-15');
-    const mar = add('TIM HORTONS', '2026-03-31');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
+    expect(await countRuleRowsAction(999999)).toEqual({ undoes: 0, sendsBack: 0 });
+    sqlite.prepare('update transactions set categorization_source = ?, category_id = ? where id = ?').run('rule', categoryIdByName(db, 'Groceries'), add('E-TRANSFER ***KD4'));
+    const ask = setAlwaysAskRule({ pattern: 'E-TRANSFER', matchType: 'contains', userId, actorRole: 'admin' });
+    if (!ask.ok) throw new Error('unexpected refusal');
+    setRuleDisabledFlag(ask.ruleId, true);
+    expect((await countRuleRowsAction(ask.ruleId)).sendsBack).toBe(0);
+  });
+});
+
+describe('a store’s Next time, set from its row', () => {
+  const set = (fields: Record<string, string>) => setStoreNextTimeAction({}, formData(fields));
+
+  it('files from now on, and Undo asks again', async () => {
+    const { db } = setup();
+    const groceries = categoryIdByName(db, 'Groceries');
+    const asked = await set({ merchant: 'CORNER BISTRO', nextTime: 'ask' });
+    expect(asked.message).toBe('CORNER BISTRO asks from now on.');
+    const filed = await set({ merchant: 'CORNER BISTRO', nextTime: String(groceries) });
+    expect(filed.message).toBe('CORNER BISTRO files as Groceries from now on.');
+    expect(listRules()).toMatchObject([{ pattern: 'CORNER BISTRO', ruleKind: 'category', categoryId: groceries }]);
+
+    expect(await undoStoreAction({}, formData({ undo: filed.undo! }))).toEqual({ message: 'Undone.' });
+    expect(listRules()).toMatchObject([{ pattern: 'CORNER BISTRO', ruleKind: 'always_ask' }]);
+    expect((await undoStoreAction({}, formData({ undo: filed.undo! }))).error).toBeTruthy();
+  });
+
+  it('with the tick it files what is still open, and one Undo takes both back', async () => {
+    const { db, add } = setup();
+    const groceries = categoryIdByName(db, 'Groceries');
+    const id = add('CORNER BISTRO');
+    const result = await set({ merchant: 'CORNER BISTRO', nextTime: String(groceries), past: '1' });
+    expect(result.message).toBe('CORNER BISTRO files as Groceries from now on. 1 transaction filed.');
+    expect(read(id).category_id).toBe(groceries);
+    expect(await undoStoreAction({}, formData({ undo: result.undo! }))).toEqual({ message: 'Undone.' });
+    expect(read(id)).toMatchObject({ category_id: null, categorization_source: 'none' });
+    expect(listRules()).toEqual([]);
+  });
+
+  it('with the tick, a store that asks sends back what was filed for the person', async () => {
+    const { db, add, userId } = setup();
+    const groceries = categoryIdByName(db, 'Groceries');
+    const id = add('CORNER BISTRO');
+    categoryRule('CORNER BISTRO', groceries, userId);
     rerunEngine();
-    const ruleId = listRules('category')[0].id;
-
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(ruleId), from: '2026-03-01', to: '2026-03-31' }));
-    expect(result.message).toMatch(/cleared from 1 transaction between 2026-03-01 and 2026-03-31/);
-    const read = (id: number) => sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null };
-    expect(read(mar).category_id).toBeNull();
-    expect(read(jan).category_id).toBe(coffee);
+    const result = await set({ merchant: 'CORNER BISTRO', nextTime: 'ask', past: '1' });
+    expect(result.message).toBe('CORNER BISTRO asks from now on. 1 transaction sent back to Review.');
+    expect(read(id).category_id).toBeNull();
+    expect(await undoStoreAction({}, formData({ undo: result.undo! }))).toEqual({ message: 'Undone.' });
+    expect(read(id)).toMatchObject({ category_id: groceries, categorization_source: 'rule' });
+    expect(listRules()).toMatchObject([{ ruleKind: 'category', categoryId: groceries }]);
   });
 
-  it('a rename rule ignores the supplied dates and reverts every row', async () => {
-    const { sqlite, add, userId } = setup();
-    const jan = add('MCDONALDS', '2026-01-05');
-    const mar = add('MCDONALDS', '2026-03-05');
-    const upserted = upsertRenameRule({ pattern: 'MCDONALDS', matchType: 'exact', renameTo: "McDonald's", userId, actorRole: 'admin' });
-    if (!upserted.ok) throw new Error('unexpected refusal');
-
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(upserted.ruleId), from: '2026-03-01', to: '2026-03-31' }));
-    expect(result.message).toMatch(/2 transactions went back to the bank text/);
-    const display = (id: number) =>
-      sqlite.prepare('select display_description from transactions where id = ?').get(id) as { display_description: string | null };
-    expect(display(jan).display_description).toBeNull();
-    expect(display(mar).display_description).toBeNull();
-    expect(listRules('rename')).toHaveLength(0);
-  });
-
-  it('rejects a backwards range with a sentence, and changes nothing', async () => {
-    const { db, sqlite, add, userId } = setup();
+  it('refuses an archived category, a missing choice and a person who is not an admin', async () => {
+    const { db } = setup();
     const coffee = categoryIdByName(db, 'Coffee');
-    const id = add('TIM HORTONS', '2026-01-15');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    rerunEngine();
-    const ruleId = listRules('category')[0].id;
-
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(ruleId), from: '2026-03-31', to: '2026-01-01' }));
-    expect(result.error).toMatch(/ends before it starts/);
-    expect(listRules().find((r) => r.id === ruleId)).toBeDefined();
-    const row = sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null };
-    expect(row.category_id).toBe(coffee);
-  });
-
-  it('rejects a malformed date', async () => {
-    const { db, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(listRules('category')[0].id), from: 'last tuesday', to: '' }));
-    expect(result.error).toMatch(/YYYY-MM-DD/);
-  });
-
-  it('refuses to clear a not-a-transfer override -- that would re-flag money as transfers', async () => {
-    const { sqlite, add, userId } = setup();
-    const id = add('PAYMENT - THANK YOU', '2026-02-02');
-    rerunEngine();
-    const upserted = upsertRuleFromCorrection({ pattern: 'PAYMENT - THANK YOU', matchType: 'exact', ruleKind: 'not_transfer', categoryId: null, createdBy: userId, actorRole: 'admin' });
-    if (!upserted.ok) throw new Error('unexpected refusal');
-
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: String(upserted.ruleId), from: '', to: '' }));
-    expect(result.error).toMatch(/can only be deleted/);
-    expect(listRules().find((r) => r.id === upserted.ruleId)).toBeDefined();
-    const row = sqlite.prepare('select is_transfer from transactions where id = ?').get(id) as { is_transfer: number };
-    expect(row.is_transfer).toBe(1);
-  });
-
-  it('errors cleanly when the rule is already gone', async () => {
-    setup();
-    const result = await deleteRuleAndClearAction({}, formData({ ruleId: '999999', from: '', to: '' }));
-    expect(result.error).toMatch(/no longer exists/);
-  });
-
-  it('refuses a non-admin caller', async () => {
-    setup();
+    archiveCategory(coffee, true);
+    expect((await set({ merchant: 'CORNER BISTRO', nextTime: String(coffee) })).error).toMatch(/archived/);
+    expect((await set({ merchant: 'CORNER BISTRO' })).error).toBe('Pick a category, or Ask me.');
+    expect(listRules()).toEqual([]);
     vi.mocked(requireAdmin).mockRejectedValueOnce(new Error('not admin'));
-    await expect(deleteRuleAndClearAction({}, formData({ ruleId: '1', from: '', to: '' }))).rejects.toThrow(/not admin/);
-  });
-
-  it('leaves deleteRuleAction as the delete-only path: a category rule keeps its rows exactly as they were', async () => {
-    const { db, sqlite, add, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const id = add('TIM HORTONS', '2026-01-15');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-    rerunEngine();
-    const ruleId = listRules('category')[0].id;
-
-    const result = await deleteRuleAction({}, formData({ ruleId: String(ruleId) }));
-    expect(result.message).toBe('Rule deleted.');
-    const row = sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null };
-    expect(row.category_id).toBe(coffee);
+    await expect(set({ merchant: 'CORNER BISTRO', nextTime: 'ask' })).rejects.toThrow(/not admin/);
   });
 });
 
-describe('previewRerunAllAction / rerunAllAction take a date range too (v1.24.0)', () => {
-  it('previews and runs only the rows in range, and names the range in its message', async () => {
-    const { db, sqlite, add, userId } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const jan = add('TIM HORTONS', '2026-01-15');
-    const mar = add('TIM HORTONS', '2026-03-31');
-    upsertRuleFromCorrection({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: coffee, createdBy: userId, actorRole: 'admin' });
-
-    expect(await previewRerunAllAction()).toEqual({ eligible: 2, wouldChange: 2 });
-    expect(await previewRerunAllAction('2026-03-01', null)).toEqual({ eligible: 1, wouldChange: 1 });
-
-    const result = await rerunAllAction({}, formData({ from: '2026-03-01', to: '2026-03-31' }));
-    expect(result.message).toMatch(/Re-ran the rules between 2026-03-01 and 2026-03-31: 1 of 1 eligible transaction changed/);
-    const read = (id: number) => sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null };
-    expect(read(mar).category_id).toBe(coffee);
-    expect(read(jan).category_id).toBeNull();
-  });
-
-  it('rejects a backwards range rather than running over nothing', async () => {
-    setup();
-    const result = await rerunAllAction({}, formData({ from: '2026-03-31', to: '2026-01-01' }));
-    expect(result.error).toMatch(/ends before it starts/);
-  });
-});
-
-/**
- * v1.31.0 review finding R-08 (P3). "A rename revert ignores the date range" was written FOUR
- * times: twice in this file (previewRuleClearAction and deleteRuleAndClearAction each dropped the
- * scope themselves) and twice in the engine, which enforces it in both the count and the write.
- * The two copies here are gone; the engine is the single authority.
- *
- * The property that has to survive is the one the deleted comment claimed -- "the preview must
- * count what the write will really touch" -- so it is asserted directly instead of restated.
- */
-describe('v1.31.0 R-08: the engine alone decides that a rename revert ignores the date range', () => {
-  it('the preview count and the write agree for a rename, with a range that excludes its rows', async () => {
-    const { userId, add } = setup();
-    // Both rows are dated 2026-03-02; the range below asks for January only, so a scope that was
-    // honoured would count and clear nothing.
-    const a = add('WALMART SUPERCENTRE #1');
-    const b = add('WALMART SUPERCENTRE #2');
-    upsertRenameRule({ pattern: 'WALMART', matchType: 'contains', renameTo: 'Walmart', userId, actorRole: 'admin' });
-    const ruleId = listRules('rename')[0].id;
-
-    const preview = await previewRuleClearAction(ruleId, '2026-01-01', '2026-01-31');
-    expect({ affected: preview.affected, kind: preview.kind }).toEqual({ affected: 2, kind: 'rename' });
-
-    const result = await deleteRuleAndClearAction(
-      {},
-      formData({ ruleId: String(ruleId), from: '2026-01-01', to: '2026-01-31' }),
-    );
-    expect(result.message).toMatch(/2 transactions went back to the bank text/);
-    for (const id of [a, b]) {
-      const row = current!.sqlite.prepare('select display_source from transactions where id = ?').get(id) as {
-        display_source: string | null;
-      };
-      expect(row.display_source).toBeNull();
-    }
-  });
-
-  it('still honours the range for a category rule, where a bounded clear IS supported', async () => {
-    const { db, userId, add } = setup();
-    const coffee = categoryIdByName(db, 'Coffee');
-    const inRange = add('TIM HORTONS #1', '2026-01-15');
-    const outOfRange = add('TIM HORTONS #2', '2026-03-02');
-    upsertRuleFromCorrection({
-      pattern: 'TIM HORTONS',
-      matchType: 'contains',
-      ruleKind: 'category',
-      categoryId: coffee,
-      createdBy: userId,
-      actorRole: 'admin',
-    });
-    const ruleId = listRules('category').find((rule) => rule.pattern === 'TIM HORTONS')!.id;
-    rerunEngine();
-
-    const preview = await previewRuleClearAction(ruleId, '2026-01-01', '2026-01-31');
-    expect(preview.affected).toBe(1);
-    await deleteRuleAndClearAction({}, formData({ ruleId: String(ruleId), from: '2026-01-01', to: '2026-01-31' }));
-
-    const read = (id: number) =>
-      (current!.sqlite.prepare('select category_id from transactions where id = ?').get(id) as { category_id: number | null }).category_id;
-    expect(read(inRange)).toBeNull();
-    expect(read(outOfRange)).toBe(coffee);
-  });
+it('every action here is for an admin', async () => {
+  setup();
+  const calls = [
+    () => saveRuleAction({}, new FormData()),
+    () => deleteRuleAction({}, new FormData()),
+    () => setRuleDisabledAction({}, new FormData()),
+    () => countRuleRowsAction(1),
+    () => previewRerunAllAction(),
+    () => rerunAllAction({}, new FormData()),
+    () => undoStoreAction({}, new FormData()),
+  ];
+  for (const call of calls) {
+    vi.mocked(requireAdmin).mockRejectedValueOnce(new Error('not admin'));
+    await expect(call()).rejects.toThrow(/not admin/);
+  }
 });
 
 /**
@@ -684,88 +629,5 @@ describe('v1.31.0 R-13: saveRuleAction validates the category it is handed', () 
       formData({ pattern: 'TIM HORTONS', matchType: 'exact', ruleKind: 'category', categoryId: '', renameTo: '' }),
     );
     expect(result.error).toBe(CATEGORY_RULE_NEEDS_CATEGORY_ERROR);
-  });
-});
-
-/**
- * v1.56.1 (v1.56.0 review M-3). Rows a rule or a guess filed before an Always ask rule existed --
- * including rows a category rule it now shadows filed -- can go back to review from the rule's row on
- * this page, through the dialog's own action. N is read from the props the page hands its client.
- */
-describe('Send matching rows back to review, from an Always ask rule on the Rules page', () => {
-  async function sendBackCountOnPage(ruleId: number): Promise<number | undefined> {
-    const element = await MerchantRulesPage({ searchParams: Promise.resolve({ kind: 'always_ask' }) });
-    return (element.props as { sendBackCounts: Record<number, number> }).sendBackCounts[ruleId];
-  }
-  const state = (id: number) =>
-    current!.sqlite.prepare('select category_id, categorization_source from transactions where id = ?').get(id) as {
-      category_id: number | null;
-      categorization_source: string;
-    };
-
-  it('N on the row is exactly the rule- and guess-filed rows the action resets; hand-set and split rows stay', async () => {
-    const { db, sqlite, userId, add } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    const coffee = categoryIdByName(db, 'Coffee');
-    // A category rule files a row, then an Always ask rule on wider text shadows that rule.
-    const shadowed = upsertRuleFromCorrection({ pattern: 'E-TRANSFER ***KD4', matchType: 'exact', ruleKind: 'category', categoryId: groceries, createdBy: userId, actorRole: 'admin' });
-    if (!shadowed.ok) throw new Error('refused');
-    const byRule = add('E-TRANSFER ***KD4');
-    rerunEngine();
-    expect(state(byRule)).toEqual({ category_id: groceries, categorization_source: 'rule' });
-    const byGuess = add('E-TRANSFER ***PW2');
-    const byHand = add('E-TRANSFER ***PW2');
-    const splitRow = add('E-TRANSFER ***KD4');
-    const other = add('CEDAR BAKERY');
-    const file = sqlite.prepare('update transactions set categorization_source = ?, category_id = ? where id = ?');
-    file.run('bayes', groceries, byGuess);
-    file.run('manual', coffee, byHand);
-    file.run('rule', groceries, splitRow);
-    file.run('rule', coffee, other);
-    const part = sqlite.prepare('insert into transaction_splits (txn_id, category_id, amount_cents, created_at) values (?, ?, ?, ?)');
-    part.run(splitRow, groceries, -600, nowIso());
-    part.run(splitRow, coffee, -400, nowIso());
-    const ask = setAlwaysAskRule({ pattern: 'E-TRANSFER', matchType: 'contains', userId, actorRole: 'admin' });
-    if (!ask.ok) throw new Error('refused');
-
-    expect(await sendBackCountOnPage(ask.ruleId)).toBe(2);
-    expect(await sendBackToReviewAction({}, formData({ ruleId: String(ask.ruleId) }))).toEqual({ message: 'Sent 2 transactions back to review.' });
-    expect(state(byRule)).toEqual({ category_id: null, categorization_source: 'none' });
-    expect(state(byGuess)).toEqual({ category_id: null, categorization_source: 'none' });
-    expect(state(byHand)).toEqual({ category_id: coffee, categorization_source: 'manual' });
-    expect(state(splitRow)).toEqual({ category_id: groceries, categorization_source: 'rule' });
-    expect(state(other)).toEqual({ category_id: coffee, categorization_source: 'rule' });
-    expect(await sendBackCountOnPage(ask.ruleId)).toBe(0);
-  });
-
-  it('a disabled Always ask rule offers nothing', async () => {
-    const { db, sqlite, userId, add } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    const id = add('E-TRANSFER ***KD4');
-    sqlite.prepare('update transactions set categorization_source = ?, category_id = ? where id = ?').run('rule', groceries, id);
-    const ask = setAlwaysAskRule({ pattern: 'E-TRANSFER', matchType: 'contains', userId, actorRole: 'admin' });
-    if (!ask.ok) throw new Error('refused');
-    setRuleDisabledFlag(ask.ruleId, true);
-    expect(await sendBackCountOnPage(ask.ruleId) ?? 0).toBe(0);
-  });
-});
-
-/** v1.56.1 (v1.56.0 review M-4). The dialog's "Matches N" and the Rules page's Affects are one number. */
-describe('Matches N: the Always ask dialog and the Rules page agree', () => {
-  it('two overlapping Always ask rules show the same number in the dialog and in Affects', async () => {
-    const { userId, add } = setup();
-    add('E-TRANSFER ***AB1');
-    add('E-TRANSFER ***AB1');
-    add('E-TRANSFER ***QX7');
-    add('CEDAR BAKERY');
-    const wide = setAlwaysAskRule({ pattern: 'E-TRANSFER', matchType: 'contains', userId, actorRole: 'admin' });
-    const narrow = setAlwaysAskRule({ pattern: 'E-TRANSFER ***AB1', matchType: 'exact', userId, actorRole: 'admin' });
-    if (!wide.ok || !narrow.ok) throw new Error('refused');
-    const element = await MerchantRulesPage({ searchParams: Promise.resolve({ kind: 'always_ask' }) });
-    const affects = (element.props as { impactCounts: Record<number, number> }).impactCounts;
-    const dialog = async (pattern: string, matchType: string) => (await previewAlwaysAskAction({}, formData({ pattern, matchType }))).message;
-    expect(await dialog('E-TRANSFER', 'contains')).toBe(`Matches ${affects[wide.ruleId]} transactions.`);
-    expect(await dialog('E-TRANSFER ***AB1', 'exact')).toBe(`Matches ${affects[narrow.ruleId]} transactions.`);
-    expect([affects[wide.ruleId], affects[narrow.ruleId]]).toEqual([3, 2]);
   });
 });
