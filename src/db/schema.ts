@@ -533,9 +533,9 @@ export const merchantRules = sqliteTable(
  * rules can see what happened to them rather than just noticing a smaller number.
  *
  * One row per duplicate DROPPED (not per survivor): a 3-way collision produces two rows here, all
- * pointing at the same keptRuleId. No onDelete on the FK to merchant_rules -- if that survivor
- * row is later deleted by an admin, this stays as a historical record of the merge, which already
- * happened and is independent of what became of the row afterward.
+ * pointing at the same keptRuleId. The FK to merchant_rules has no onDelete, so SQLite refuses to
+ * delete a rule named here: every delete goes through deleteRulesWhere (src/lib/categorize/rules.ts),
+ * which removes these records with it.
  */
 export const merchantRuleMerges = sqliteTable(
   'merchant_rule_merges',
@@ -548,10 +548,9 @@ export const merchantRuleMerges = sqliteTable(
      * Deliberately NOT widened with 'word' in v1.25.0 (item 16), unlike merchantRules.matchType
      * above. Two independent reasons, either sufficient:
      *
-     *   1. NOTHING WRITES THIS TABLE AT RUNTIME. Its only writer is the one-time INSERT at the
-     *      bottom of drizzle/0016_rule_hygiene.sql; no application code inserts here (verified by
-     *      grep across src/ -- this schema declaration and the migration tests are the only
-     *      references). It is a frozen historical audit of what that single migration merged.
+     *   1. NOTHING ADDS TO THIS TABLE AT RUNTIME. Its only writer is the one-time INSERT at the
+     *      bottom of drizzle/0016_rule_hygiene.sql; no application code inserts here, and only the
+     *      rule delete removes from it (tests/db/schema.test.ts).
      *   2. That migration ran before 'word' existed as a value anywhere, so every row this table
      *      can ever contain was dropped from a set of purely 'exact'/'contains' rules. A 'word'
      *      value here would be a record of something that never happened.

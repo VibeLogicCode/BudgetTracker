@@ -1,7 +1,7 @@
 import { PLACES } from '@/lib/places';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/db/client';
-import { merchantRules, users } from '@/db/schema';
+import { merchantRuleMerges, merchantRules, users } from '@/db/schema';
 import { isSelfScoped, type Viewer } from '@/lib/auth/viewer';
 import { amountWithinBounds, boundsProblem, boundsWidth, isBounded } from '@/lib/categorize/amount-bounds';
 import { wordBoundaryTokens } from '@/lib/categorize/normalize';
@@ -808,28 +808,37 @@ export function upsertRuleFromCorrection(input: {
   return { ok: true, ruleId: row?.id ?? 0 };
 }
 
+/**
+ * The one place a merchant rule is deleted. A rule that absorbed duplicates in migration 0016 is
+ * still named in merchant_rule_merges, whose reference has no ON DELETE, so those records go first.
+ * Nothing reads them, so an undo that brings the rule back leaves them out.
+ */
+function deleteRulesWhere(which: SQL): number {
+  return getDb().transaction((tx) => {
+    const going = tx.select({ id: merchantRules.id }).from(merchantRules).where(which);
+    tx.delete(merchantRuleMerges).where(inArray(merchantRuleMerges.keptRuleId, going)).run();
+    return Number(tx.delete(merchantRules).where(which).run().changes ?? 0);
+  });
+}
+
 export function deleteRule(id: number): void {
-  getDb().delete(merchantRules).where(eq(merchantRules.id, id)).run();
+  deleteRulesWhere(eq(merchantRules.id, id));
 }
 
 export function deleteExactRule(pattern: string, kind: RuleKind): number {
-  const result = getDb()
-    .delete(merchantRules)
-    .where(
-      and(
-        eq(merchantRules.pattern, pattern),
-        eq(merchantRules.matchType, 'exact'),
-        eq(merchantRules.ruleKind, kind),
-        // 2026-09-13 (migration 0024): deletes the merchant-wide rule ONLY. Without these two
-        // clauses, clearing a category for a merchant would silently take every amount-specific
-        // rule for it as well -- the household would lose the "$125-$155 is Auto" rule by
-        // correcting an unrelated charge from the same insurer.
-        isNull(merchantRules.amountMinCents),
-        isNull(merchantRules.amountMaxCents),
-      ),
-    )
-    .run();
-  return Number(result.changes ?? 0);
+  return deleteRulesWhere(
+    and(
+      eq(merchantRules.pattern, pattern),
+      eq(merchantRules.matchType, 'exact'),
+      eq(merchantRules.ruleKind, kind),
+      // 2026-09-13 (migration 0024): deletes the merchant-wide rule ONLY. Without these two
+      // clauses, clearing a category for a merchant would silently take every amount-specific
+      // rule for it as well -- the household would lose the "$125-$155 is Auto" rule by
+      // correcting an unrelated charge from the same insurer.
+      isNull(merchantRules.amountMinCents),
+      isNull(merchantRules.amountMaxCents),
+    ) as SQL,
+  );
 }
 
 /** Every column of one merchant_rules row, exactly as stored. What a bulk undo snapshots. */
@@ -885,11 +894,7 @@ export function restoreExactRules(input: {
   return getDb().transaction((tx) => {
     let removed = 0;
     if (input.createdIds.length > 0) {
-      const result = tx
-        .delete(merchantRules)
-        .where(and(inArray(merchantRules.id, [...new Set(input.createdIds)]), eq(merchantRules.matchType, 'exact')))
-        .run();
-      removed = Number(result.changes ?? 0);
+      removed = deleteRulesWhere(and(inArray(merchantRules.id, [...new Set(input.createdIds)]), eq(merchantRules.matchType, 'exact')) as SQL);
     }
     parkRules(input.before.map((row) => row.id));
     let restored = 0;

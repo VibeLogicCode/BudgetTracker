@@ -16,7 +16,7 @@ const NOW = new Date('2026-03-15T16:00:00.000Z');
 const NEXT_DAY = new Date('2026-03-16T16:00:00.000Z');
 const TZ = 'America/Toronto';
 /** What the plan lets the upgrade write to. Every other table has to come through as it was. */
-const PLANNED = ['merchant_rules', 'month_closures', 'savings_targets', 'settings'];
+const PLANNED = ['merchant_rules', 'merchant_rule_merges', 'month_closures', 'savings_targets', 'settings'];
 
 type Row = Record<string, unknown>;
 type Dump = Map<string, Row[]>;
@@ -25,6 +25,8 @@ let home: OldHousehold;
 let old: Dump;
 let first: Dump;
 let second: Dump;
+/** The rules on the merged store that stayed: upgraded, set to ask, and after the undo. */
+let nextTime: { before: Row[]; asking: Row[]; undone: Row[] };
 let queued: { afterBoot: Row[]; afterTick: Row[]; ifUnmarked: number };
 
 const file = () => path.join(home.dataDir, 'budget.db');
@@ -82,6 +84,19 @@ beforeAll(async () => {
   getSqlite().prepare('update month_closures set summary_sent_at = null where month = ?').run('2026-02');
   flushMonthSummaries(NEXT_DAY, TZ);
   queued = { afterBoot: second.get('notification_outbox')!, afterTick, ifUnmarked: dump().get('notification_outbox')!.length };
+
+  // The first thing somebody does afterwards, on a store whose rule absorbed a duplicate long ago.
+  const { setNextTime } = await import('@/lib/categorize/next-time');
+  const { undoChange } = await import('@/lib/changes');
+  const store = home.merged.kept;
+  const alex = { id: Number(old.get('users')!.find((row) => row.username === 'alex')!.id), role: 'admin', visibility: 'household' } as const;
+  const rules = () => dump().get('merchant_rules')!.filter((row) => row.pattern === store && row.match_type === 'exact');
+  const before = rules();
+  const set = setNextTime({ viewer: alex, normalizedMerchant: store, nextTime: { mode: 'ask' }, at: NEXT_DAY });
+  if (!set.ok || set.changeId === null) throw new Error('The store could not be set to ask.');
+  const asking = rules();
+  if (!undoChange({ viewer: alex, changeId: set.changeId, now: NEXT_DAY }).ok) throw new Error('That could not be undone.');
+  nextTime = { before, asking, undone: rules() };
   await shut();
 
   listen.mockRestore();
@@ -134,6 +149,18 @@ describe('upgrading an old household', () => {
     const asking = new Set(asks.map((row) => row.id));
     expect(asBefore('merchant_rules').filter((row) => !asking.has(row.id))).toEqual(was.filter((row) => kept.has(row.id)));
     expect(first.get('merchant_rules')).toHaveLength(was.length - gone.length + asks.length);
+  });
+
+  it('replaces a rule that absorbed duplicates like any other, and Next time and its Undo work on one that stayed', () => {
+    const dropped = (rows: Dump) => rows.get('merchant_rule_merges')!.map((row) => row.dropped_pattern);
+    expect(dropped(old).sort()).toEqual([home.merged.kept, home.merged.replaced].map((text) => text.toLowerCase()).sort());
+    expect(dropped(first)).toEqual([home.merged.kept.toLowerCase()]);
+
+    const categoryRules = (rows: Row[]) => rows.filter((row) => row.rule_kind === 'category');
+    expect(categoryRules(nextTime.before)).toHaveLength(1);
+    expect(categoryRules(nextTime.asking)).toEqual([]);
+    expect(nextTime.asking.filter((row) => row.rule_kind === 'always_ask')).toHaveLength(1);
+    expect(nextTime.undone).toEqual(nextTime.before);
   });
 
   it('closes every ended month, and leaves the ones somebody closed as they were', () => {

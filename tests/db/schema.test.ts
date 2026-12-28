@@ -226,21 +226,26 @@ describe('database schema', () => {
     ).not.toThrow();
   });
 
-  it('nothing under src/ writes merchant_rule_merges at runtime', () => {
+  it('merchant rules are deleted in one place, the only one that touches merchant_rule_merges at runtime', () => {
     const offenders: string[] = [];
+    const deletes: string[] = [];
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
         else if (/\.tsx?$/.test(entry.name)) {
           const source = fs.readFileSync(full, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-          if (/\bmerchantRuleMerges\b|merchant_rule_merges/.test(source)) offenders.push(path.relative(process.cwd(), full).replace(/\\/g, '/'));
+          const name = path.relative(process.cwd(), full).replace(/\\/g, '/');
+          if (/\bmerchantRuleMerges\b|merchant_rule_merges/.test(source)) offenders.push(name);
+          for (const _ of source.matchAll(/delete\(\s*merchantRules\s*\)|delete from .?merchant_rules\b/gi)) deletes.push(name);
         }
       }
     };
     walk(path.join(process.cwd(), 'src'));
-    // The declaration is the one mention allowed: a writer here would need dropped_rule_kind widened.
-    expect(offenders).toEqual(['src/db/schema.ts']);
+    // Its reference to the rule that was kept has no ON DELETE, so a delete anywhere else would fail
+    // on such a rule. A writer would need dropped_rule_kind widened.
+    expect(offenders).toEqual(['src/db/schema.ts', 'src/lib/categorize/rules.ts']);
+    expect(deletes).toEqual(['src/lib/categorize/rules.ts']);
   });
 
   it('stores rename_to on rename rules and leaves it NULL elsewhere', () => {

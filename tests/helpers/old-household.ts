@@ -36,6 +36,8 @@ export interface OldHousehold {
   switched: { key: string; from: string }[];
   /** The texts of those stores' own category rules, which give way to the ones that ask. */
   replacedRules: string[];
+  /** Rules that absorbed duplicates in migration 0016: one that gives way here, one that stays. */
+  merged: { replaced: string; kept: string };
   /** Month closures that were there already, and how many ended months nobody had closed. */
   closed: string[];
   openMonths: number;
@@ -240,9 +242,28 @@ function fill(sqlite: BetterSqlite3.Database, now: Date): Omit<OldHousehold, 'da
     { key: 'AMAZON', from: 'General' },
     { key: 'COSTCO', from: 'Groceries' },
   ];
+  const replacedRules = [...switched.map((one) => one.key).filter(ownRule), 'COSTCO WHOLESALE'].sort();
+  const twoNames = new Set(switched.map((one) => one.key));
+  const merged = {
+    replaced: replacedRules.find((text) => text !== 'COSTCO WHOLESALE') as string,
+    kept: names.map((one) => one.text).find((text) => ownRule(text) && !twoNames.has(text) && text !== 'OTTER TOYS') as string,
+  };
+  for (const text of Object.values(merged)) {
+    const { id } = sqlite.prepare("select id from merchant_rules where pattern = ? and match_type = 'exact' and rule_kind = 'category'").get(text) as { id: number };
+    insert('merchant_rule_merges', {
+      kept_rule_id: id,
+      dropped_pattern: text.toLowerCase(),
+      dropped_match_type: 'exact',
+      dropped_rule_kind: 'category',
+      dropped_hit_count: 2,
+      dropped_created_at: START,
+      merged_at: START,
+    });
+  }
   return {
     switched: switched.sort((a, b) => a.key.localeCompare(b.key)),
-    replacedRules: [...switched.map((one) => one.key).filter(ownRule), 'COSTCO WHOLESALE'].sort(),
+    replacedRules,
+    merged,
     closed,
     openMonths: 36 - closed.length,
   };
