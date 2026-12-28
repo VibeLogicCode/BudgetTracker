@@ -5,9 +5,6 @@ import nextConfig from '../../next.config';
 import { OLD_ADDRESSES } from '@/lib/old-addresses';
 import { PLACES } from '@/lib/places';
 
-/** Pages a later part of the redesign creates. Empty once every page exists. */
-const PENDING: readonly string[] = [];
-
 const pathOf = (address: string) => address.split(/[?#]/)[0];
 
 /** `/bills/:id` is served by `bills/[id]/page.tsx`. */
@@ -15,9 +12,6 @@ function hasPage(address: string): boolean {
   const folder = pathOf(address).replace(/:(\w+)/g, '[$1]');
   return fs.existsSync(path.join(process.cwd(), 'src/app/(app)', folder, 'page.tsx'));
 }
-
-const isPending = (address: string) =>
-  PENDING.some((pending) => pathOf(address) === pending || pathOf(address).startsWith(`${pending}/`));
 
 describe('places', () => {
   it('names each place once, by a unique address', () => {
@@ -28,7 +22,7 @@ describe('places', () => {
   it('every address has a page', () => {
     const missing = Object.values(PLACES)
       .map((place) => place.href)
-      .filter((href) => !hasPage(href) && !isPending(href));
+      .filter((href) => !hasPage(href));
     expect(missing).toEqual([]);
   });
 
@@ -41,7 +35,7 @@ describe('places', () => {
 describe('old addresses', () => {
   it('every destination has a page', () => {
     const missing = OLD_ADDRESSES.map((entry) => entry.destination).filter(
-      (destination) => !hasPage(destination) && !isPending(destination),
+      (destination) => !hasPage(destination),
     );
     expect(missing).toEqual([]);
   });
