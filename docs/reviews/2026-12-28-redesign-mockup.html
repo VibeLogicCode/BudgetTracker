@@ -2,7 +2,6 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Budget Tracker redesign mockup</title>
-<meta name="claude:search" content="Clickable mockup of a redesigned household budget app with made-up numbers. Import a sample of 100 transactions and accept them in one go, or click through Home, Transactions with a Review tab, Budget, Bills and loans, Reports and Settings, in a desktop or phone frame, as a parent or a kid. Light and dark, white with one cobalt blue accent, ruled lists with a side panel.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400..800&display=swap">
 <style>
 :root{color-scheme:light dark;
@@ -481,6 +480,5 @@ document.addEventListener('keydown',ev=>{if(ev.key==='Escape'){if(S.menu)S.menu=
 let w=0;const ro=new ResizeObserver(()=>{const n=$('.app').clientWidth;if(n!==w){w=n;draw()}});
 fresh();
 const start=d=>{w=$('.app').clientWidth;if(d?.who){S.who=d.who;S.dev=d.dev;S.view=d.view}draw(1);ro.observe($('.app'))};
-const hot=self.claude?.hot;hot?.snapshot?.(()=>({who:S.who,dev:S.dev,view:S.view}));
 hot?.ready?hot.ready(start):start({});
 }</script></body></html>
