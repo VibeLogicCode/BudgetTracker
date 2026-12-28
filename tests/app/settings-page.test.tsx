@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { SessionUser } from '@/lib/auth/session';
+import { personalBudgetsOn, setPersonalBudgets } from '@/lib/personal-budgets';
 import { PLACES } from '@/lib/places';
 import { createSeededTestDb, insertTestUser, type TestDb } from '../helpers/db';
 
@@ -15,6 +16,10 @@ vi.mock('@/lib/auth/session', async (original) => ({
     return session.user;
   },
 }));
+const origin = vi.hoisted(() => ({ value: 'http://localhost:3000' }));
+const revalidatePath = vi.hoisted(() => vi.fn());
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ origin: origin.value, host: 'localhost:3000' }) }));
+vi.mock('next/cache', () => ({ revalidatePath }));
 vi.mock('next/navigation', () => ({
   redirect: (address: string) => {
     throw new Error(`REDIRECT ${address}`);
@@ -28,6 +33,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
   db = createSeededTestDb();
+  origin.value = 'http://localhost:3000';
   vi.stubEnv('DATA_DIR', path.dirname(db.path));
 });
 afterEach(() => {
@@ -86,6 +92,43 @@ describe('Settings', () => {
   it('sends a self-only member Home', async () => {
     signIn('member', 'self');
     await expect(open()).rejects.toThrow(`REDIRECT ${PLACES.home.href}`);
+  });
+});
+
+describe('Personal budgets', () => {
+  const theSwitch = () => group('Household').getByRole<HTMLInputElement>('switch', { name: 'Personal budgets' });
+
+  it('is one switch, off until somebody asks for it, that saves at once', async () => {
+    signIn('admin');
+    await open();
+    expect(theSwitch().checked).toBe(false);
+    fireEvent.click(theSwitch());
+    await waitFor(() => expect(personalBudgetsOn()).toBe(true));
+    expect(revalidatePath).toHaveBeenCalledWith(PLACES.budget.href);
+    cleanup();
+
+    await open();
+    expect(theSwitch().checked).toBe(true);
+    fireEvent.click(theSwitch());
+    await waitFor(() => expect(personalBudgetsOn()).toBe(false));
+  });
+
+  it('goes back when the save is refused', async () => {
+    signIn('admin');
+    origin.value = 'http://elsewhere.example';
+    await open();
+    fireEvent.click(theSwitch());
+    expect((await screen.findByRole('alert')).textContent).toBe('Cross-origin request rejected');
+    expect(theSwitch().checked).toBe(false);
+    expect(personalBudgetsOn()).toBe(false);
+  });
+
+  it('is an admin’s to turn, whatever a member sends', async () => {
+    signIn('member');
+    setPersonalBudgets(true);
+    const { setPersonalBudgetsAction } = await import('@/app/(app)/settings/household-actions');
+    await expect(setPersonalBudgetsAction(new FormData())).rejects.toThrow('REDIRECT /dashboard');
+    expect(personalBudgetsOn()).toBe(true);
   });
 });
 

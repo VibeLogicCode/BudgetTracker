@@ -7,8 +7,11 @@ import { backupHealth, type BackupHealth } from '@/lib/backup';
 import { categoryTree } from '@/lib/categories';
 import { localTimeLabel } from '@/lib/dates';
 import { getSmtp, getTarget, hasAnyEnabledTarget } from '@/lib/notify/config';
+import { personalBudgetsOn } from '@/lib/personal-budgets';
 import { PLACES } from '@/lib/places';
+import { setPersonalBudgetsAction } from './household-actions';
 import { LinkRow, Rows, Section, SettingsFrame } from './parts';
+import { SwitchRow } from './switch-row';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,6 +58,13 @@ export default async function SettingsPage() {
             <LinkRow {...PLACES.accounts} detail={count(listAccounts({}, user).length, 'account', 'accounts')} />
             <LinkRow {...PLACES.categories} detail={count(categoryTree().length, 'group', 'groups')} />
             <LinkRow {...PLACES.rules} detail="What the app does with each store" />
+            <SwitchRow
+              name="personalBudgets"
+              label="Personal budgets"
+              detail="Each person can have a budget beside the shared one"
+              on={personalBudgetsOn()}
+              action={setPersonalBudgetsAction}
+            />
           </Rows>
         </Section>
       ) : null}
