@@ -13,8 +13,8 @@ import {
   switchedStores,
   UNKNOWN_CATEGORY_ERROR,
 } from '@/lib/categorize/next-time';
-import { ruleOwnedError } from '@/lib/categorize/rules';
-import { recentChanges } from '@/lib/changes';
+import { deleteRule, ruleOwnedError, setRuleDisabledFlag } from '@/lib/categorize/rules';
+import { recentChanges, undoChange } from '@/lib/changes';
 import { editRows } from '@/lib/row-edits';
 
 let h: Household | null = null;
@@ -266,5 +266,146 @@ describe('the second correction', () => {
       expect(editRows({ viewer: riley, rowIds: [id], edit: { categoryId: groceries }, at: AT })).toMatchObject({ ok: true, switched: [] });
     }
     expect(memories()).toEqual([expect.objectContaining({ kind: 'category', categoryId: shopping, corrections: 0 })]);
+  });
+});
+
+describe('the second correction at a store a broad rule files', () => {
+  const OAK = 'OAKRIDGE BOOKS 12';
+
+  /** A store filed under Shopping by one rule that covers more than it, with nothing settled. */
+  function filed(by: 'pack' | 'sam') {
+    const house = start();
+    const [shopping, groceries, gifts] = [house.category('Shopping'), house.category('Groceries'), house.category('Gifts')];
+    const broad = house.rule('OAKRIDGE', 'contains', 'category', { categoryId: shopping, ...(by === 'pack' ? { pack: true } : { by: house.sam }) });
+    const buy = (text = OAK, over: Parameters<Household['add']>[2] = {}) => house.add(text, -4200, { categoryId: shopping, source: 'rule', ...over });
+    const move = (rowIds: number[], categoryId = groceries, viewer = house.alex) => {
+      const edited = editRows({ viewer, rowIds, edit: { categoryId }, at: AT });
+      if (!edited.ok) throw new Error(edited.error);
+      return edited;
+    };
+    return { ...house, shopping, groceries, gifts, broad, buy, move };
+  }
+  const counted = (categoryId: number, pattern = OAK) => ({ pattern, kind: 'category', categoryId, by: null, corrections: 1, switchedFrom: null });
+
+  it.each(['pack', 'sam'] as const)('counts the first and asks from the second (rule from %s)', (by) => {
+    const { alex, buy, move, importRows, row, memories, shopping, gifts } = filed(by);
+    const ids = [buy(), buy()];
+
+    const first = move([ids[0] as number]);
+    expect(first.switched).toEqual([]);
+    expect(memories()).toEqual([counted(shopping)]);
+    // Nothing is said about it, and the store files as it did.
+    expect(recentChanges({ viewer: alex, now: AT })).toEqual([expect.objectContaining({ label: `${OAK}: Shopping to Groceries`, detail: '' })]);
+    expect(switchedStores(alex)).toEqual([]);
+    const [next] = importRows([OAK]);
+    expect(row(next as number)).toMatchObject({ categoryId: shopping, source: 'rule', newStore: 0 });
+
+    const switched = [{ key: OAK, name: OAK, fromCategoryId: shopping }];
+    expect(move([ids[1] as number], gifts).switched).toEqual(switched);
+    expect(memories()).toEqual([{ pattern: OAK, kind: 'always_ask', categoryId: null, by: null, corrections: 0, switchedFrom: shopping }]);
+    expect(switchedStores(alex)).toEqual(switched);
+    expect(nextTimeOf(OAK)).toEqual({ mode: 'ask' });
+  });
+
+  it.each(['pack', 'sam'] as const)('is undone with the change that wrote it, before and after the switch (rule from %s)', (by) => {
+    const { alex, buy, move, state, memories, shopping, gifts } = filed(by);
+    const ids = [buy(), buy()];
+    const untouched = state();
+    const first = move([ids[0] as number]);
+    expect(undoChange({ viewer: alex, changeId: first.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(state()).toEqual(untouched);
+
+    const again = move([ids[0] as number]);
+    const once = state();
+    const second = move([ids[1] as number], gifts);
+    expect(undoChange({ viewer: alex, changeId: second.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(state()).toEqual(once);
+    expect(memories()).toEqual([counted(shopping)]);
+    expect(undoChange({ viewer: alex, changeId: again.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(state()).toEqual(untouched);
+  });
+
+  it('counts one change once, however many purchases it moved', () => {
+    const { buy, move, memories, shopping } = filed('pack');
+    expect(move([buy(), buy(), buy()]).switched).toEqual([]);
+    expect(memories()).toEqual([counted(shopping)]);
+    expect(move([buy(), buy()]).switched).toHaveLength(1);
+  });
+
+  it('leaves another store the same rule files to that rule, and shows it once as New', () => {
+    const { buy, move, importRows, row, memories, shopping } = filed('pack');
+    move([buy()]);
+    const [other] = importRows(['OAKRIDGE CAFE']);
+    expect(row(other as number)).toMatchObject({ categoryId: shopping, source: 'rule', newStore: 1 });
+    expect(memories()).toEqual([counted(shopping)]);
+    expect(nextTimeOf('OAKRIDGE CAFE')).toEqual({ mode: 'unset' });
+  });
+
+  it('keeps the count on the store, whatever order code the bank prints', () => {
+    const { buy, move, memories, shopping } = filed('pack');
+    move([buy('OAKRIDGE.CA*AB1CD2EF3')]);
+    expect(memories()).toEqual([counted(shopping, 'OAKRIDGE.CA')]);
+    expect(move([buy('OAKRIDGE.CA*ZX9YW8VU7')]).switched).toEqual([{ key: 'OAKRIDGE.CA', name: 'OAKRIDGE.CA', fromCategoryId: shopping }]);
+  });
+
+  it("keeps the count on a pack's own rule for the store, which stays the pack's", () => {
+    const { rule, rules, buy, move, shopping, groceries } = filed('pack');
+    const own = rule('CEDAR STALL', 'exact', 'category', { categoryId: shopping, pack: true });
+    move([buy('CEDAR STALL')]);
+    expect(rules().find((one) => one.id === own)).toMatchObject({ corrections: 1, pack_source: 'canadian-merchants', category_id: shopping });
+    expect(rules()).toHaveLength(2);
+    expect(move([buy('CEDAR STALL')], groceries).switched).toHaveLength(1);
+    expect(nextTimeOf('CEDAR STALL')).toEqual({ mode: 'ask' });
+  });
+
+  it("names nobody, so any adult can still decide about the store", () => {
+    const { sam, buy, move, memories, groceries, shopping } = filed('pack');
+    move([buy()], groceries);
+    expect(setNextTime({ viewer: sam, normalizedMerchant: OAK, nextTime: { mode: 'file', categoryId: groceries }, at: AT })).toMatchObject({ ok: true });
+    expect(memories()).toEqual([expect.objectContaining({ categoryId: groceries, corrections: 0 })]);
+    expect(shopping).not.toBe(groceries);
+  });
+
+  it('counts nothing for an amount window, a self-only member, or a purchase filed somewhere else', () => {
+    const { rule, riley, buy, move, memories, gifts, groceries } = filed('pack');
+    rule('OAKRIDGE', 'contains', 'category', { categoryId: gifts, min: 4000, max: 5000, pack: true });
+    move([buy(OAK, { categoryId: gifts })]);
+    expect(memories()).toEqual([]);
+
+    rule('MILL STREET', 'contains', 'category', { categoryId: gifts, pack: true });
+    move([buy('MILL STREET DELI', { categoryId: gifts, person: riley.id })], groceries, riley);
+    move([buy('MILL STREET DELI', { categoryId: groceries, source: 'manual' })], gifts);
+    expect(memories()).toEqual([]);
+  });
+
+  it('never writes over a rule somebody has on the store, even one that is switched off', () => {
+    const { sam, rule, rules, buy, move, gifts } = filed('pack');
+    const off = rule(OAK, 'exact', 'category', { categoryId: gifts, by: sam });
+    setRuleDisabledFlag(off, true, AT);
+    const before = rules();
+    for (let i = 0; i < 3; i += 1) expect(move([buy()]).switched).toEqual([]);
+    expect(rules()).toEqual(before);
+    deleteRule(off);
+    move([buy()]);
+    expect(rules()).toHaveLength(2);
+  });
+
+  it('writes nothing where the rule would change what the store does for another purchase', () => {
+    const { rule, buy, move, memories, shopping, gifts, groceries } = filed('pack');
+    // Two spellings of one store that the pack files apart.
+    rule('MILL MARKET', 'contains', 'category', { categoryId: shopping, pack: true });
+    rule('MILL MARKET FUEL', 'contains', 'category', { categoryId: gifts, pack: true });
+    rule('MILL MARKET', 'contains', 'rename', { renameTo: 'Mill Market' });
+    buy('MILL MARKET FUEL', { categoryId: gifts });
+    move([buy('MILL MARKET 7')]);
+    // A store that asks, and the one spelling the pack files.
+    rule('COSTCO', 'contains', 'rename', { renameTo: 'Costco', pack: true });
+    rule('COSTCO GAS', 'contains', 'category', { categoryId: gifts, pack: true });
+    move([buy('COSTCO GAS', { categoryId: gifts })]);
+    // An amount the pack files elsewhere.
+    rule('BIRCH INSURANCE', 'contains', 'category', { categoryId: shopping, pack: true });
+    rule('BIRCH INSURANCE', 'contains', 'category', { categoryId: gifts, min: 12_000, max: 15_000, pack: true });
+    move([buy('BIRCH INSURANCE')], groceries);
+    expect(memories()).toEqual([]);
   });
 });
