@@ -7,6 +7,7 @@ import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { setLastAccountId } from '@/lib/auth/users';
 import { canActOnOwner, isSelfScoped, NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
+import { billsFor } from '@/lib/bills-list';
 import { UNDO_EXPIRED_ERROR, UNDO_MINUTES, UNDO_NOTHING_ERROR } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { isIsoDate, todayIso } from '@/lib/dates';
@@ -83,12 +84,14 @@ export async function markBillPaidAction(_prev: PayState, formData: FormData): P
   const refused = transactionAccountError(accountId.data, user);
   if (refused !== null) return { error: refused };
 
+  const asTransfer = billsFor({ today, ownerUserId: null, viewer: user }).paidByTransfer.has(item.id);
   const result = recordInstallmentPayment({
     installmentId: id.data,
     accountId: accountId.data,
     userId: user.id,
     today: paidOn,
     actorRole: user.role,
+    asTransfer,
   });
   if (!result.ok) {
     if (result.reason === 'gone') return { error: GONE };
@@ -101,7 +104,7 @@ export async function markBillPaidAction(_prev: PayState, formData: FormData): P
   }
   setLastAccountId(user.id, accountId.data);
   revalidatePaid(item.id);
-  const message = `${item.name} marked paid, and a ${formatCents(due.amountCents)} transaction added.`;
+  const message = `${item.name} marked paid, and a ${formatCents(due.amountCents)} ${asTransfer ? 'transfer' : 'transaction'} added.`;
   return {
     message: result.categoryLeftForReview ? `${message} ${BILL_ARCHIVED_CATEGORY_NOTE}` : message,
     installmentId: id.data,

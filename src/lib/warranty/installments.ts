@@ -4,6 +4,7 @@ import { billInstallments, transactions, warrantyItemTypes, warrantyItems } from
 import { nowIso } from '@/lib/clock';
 import { addDaysIso, isIsoDate } from '@/lib/dates';
 import { isCategoryArchived } from '@/lib/categories';
+import { setTransferFlag } from '@/lib/categorize/engine';
 import { paymentLinksForTransaction } from '@/lib/loans';
 import { createManualTransaction, RuleOwnedRefusal } from '@/lib/transactions';
 import { MIN_PURCHASE_DATE } from '@/lib/warranty/items';
@@ -380,8 +381,7 @@ export function unpaidInstallments(input: {
     .from(billInstallments)
     .innerJoin(warrantyItems, eq(warrantyItems.id, billInstallments.itemId))
     // INNER, not LEFT: an untyped item normalises to kind 'warranty' everywhere else and can
-    // never be a bill, so it is correctly dropped by requiring a matching type row at all --
-    // the same argument upcomingBills() already makes for its own join.
+    // never be a bill, so it is correctly dropped by requiring a matching type row at all.
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
     .where(and(...conditions))
     .orderBy(asc(billInstallments.dueDate), asc(billInstallments.id))
@@ -475,6 +475,8 @@ export function recordInstallmentPayment(input: {
   /** v1.13.0 ruling R4 (item I4): the ACTOR's role, threaded to createManualTransaction below --
    *  see that function's own doc comment. */
   actorRole: 'admin' | 'member';
+  /** The bill is paid by moving money between accounts, a card's own bill for one, so nothing is spent. */
+  asTransfer: boolean;
 }): RecordPaymentResult {
   const db = getDb();
   const target = db
@@ -498,7 +500,9 @@ export function recordInstallmentPayment(input: {
 
   // An archived category is never assigned automatically (decision 25): a null category skips the
   // manual confirmation, so nothing is learned and the row is left for review.
-  const heldBack = target.budgetCategoryId !== null && isCategoryArchived(target.budgetCategoryId);
+  // A transfer has no category to hold back.
+  const categoryId = input.asTransfer ? null : target.budgetCategoryId;
+  const heldBack = categoryId !== null && isCategoryArchived(categoryId);
   const held = heldBack ? ({ categoryLeftForReview: true } as const) : {};
 
   try {
@@ -509,12 +513,17 @@ export function recordInstallmentPayment(input: {
         description: target.itemName,
         // A payment is money OUT. The installment's amount_cents CHECK guarantees it is positive.
         amountCents: -target.amountCents,
-        categoryId: heldBack ? null : target.budgetCategoryId,
+        categoryId: heldBack ? null : categoryId,
         attributedUserId: target.ownerUserId,
         notes: null,
         userId: input.userId,
         actorRole: input.actorRole,
       });
+
+      if (input.asTransfer) {
+        // This row alone: a store of the same name may well sell something.
+        setTransferFlag({ transactionId, isTransfer: true, userId: input.userId, actorRole: input.actorRole, learnRule: false });
+      }
 
       const links = paymentLinksForTransaction(transactionId);
       // A loan rule took this transaction (ruling B11's exclusivity means a bill rule cannot have

@@ -164,7 +164,7 @@ describe('paying a bill moves it from due to spent', () => {
     const water = s.item({ name: 'Water bill', kind: 'bill' });
     const id = s.installment(water, '2026-12-12', 6400);
     const before = read(s);
-    expect(recordInstallmentPayment({ installmentId: id, accountId: s.chequing, userId: s.alex, today: TODAY, actorRole: 'admin' }).ok).toBe(true);
+    expect(recordInstallmentPayment({ installmentId: id, accountId: s.chequing, userId: s.alex, today: TODAY, actorRole: 'admin', asTransfer: false }).ok).toBe(true);
     expect(read(s)).toMatchObject({ dueCents: 0, spentCents: 6400, leftCents: before.leftCents });
   });
 

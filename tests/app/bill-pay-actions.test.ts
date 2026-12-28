@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
+import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import type { SessionUser } from '@/lib/auth/session';
 import { NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
-import { createWarrantyItem } from '@/lib/warranty/items';
+import { leftToSpend } from '@/lib/left-to-spend';
+import { createWarrantyItem, setBudgetCategory } from '@/lib/warranty/items';
 import { addInstallment, listInstallments } from '@/lib/warranty/installments';
 import { typeIdForNewItem } from '@/lib/warranty/types';
 import { markBillPaidAction, undoBillPaidAction } from '@/app/(app)/bills/pay-actions';
@@ -15,6 +16,18 @@ vi.mock('next/headers', () => ({ headers: async () => new Headers({ origin, host
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 const NOW = new Date('2026-12-28T17:00:00.000Z');
+const WATER = {
+  name: 'Water',
+  vendor: null,
+  model: null,
+  serial: null,
+  purchaseDate: '2026-01-01',
+  warrantyMonths: null,
+  isLifetime: false,
+  priceCents: null,
+  transactionId: null,
+  notes: null,
+};
 let t: TestDb;
 let alex: number;
 let sam: number;
@@ -42,20 +55,7 @@ beforeEach(() => {
   alex = insertTestUser(t.db, { name: 'Alex', username: 'alex', role: 'member' });
   sam = insertTestUser(t.db, { name: 'Sam', username: 'sam', role: 'member' });
   account = insertTestAccount(t.db, { type: 'chequing', ownerUserId: null });
-  bill = createWarrantyItem({
-    name: 'Water',
-    vendor: null,
-    model: null,
-    serial: null,
-    purchaseDate: '2026-01-01',
-    warrantyMonths: null,
-    isLifetime: false,
-    priceCents: null,
-    ownerUserId: alex,
-    transactionId: null,
-    typeId: typeIdForNewItem('bill'),
-    notes: null,
-  });
+  bill = createWarrantyItem({ ...WATER, ownerUserId: alex, typeId: typeIdForNewItem('bill') });
   due = addInstallment({ itemId: bill, dueDate: '2026-12-30', amountCents: 84_10 });
   as(alex);
 });
@@ -77,6 +77,35 @@ describe('markBillPaidAction', () => {
     expect(result.message).toBe('Water marked paid, and a $84.10 transaction added.');
     expect(transactions()).toEqual([{ id: result.txnId, date: '2026-12-20', amount_cents: -8410, account_id: account }]);
     expect(row().paidTxnId).toBe(result.txnId);
+  });
+
+  it('adds a transfer for a card bill, so nothing is spent, no rule is made and the next bill stays out of what is due', async () => {
+    insertTestAccount(t.db, { name: 'Maple Visa', type: 'credit', ownerUserId: null });
+    const card = createWarrantyItem({ ...WATER, name: 'Maple Visa', ownerUserId: alex, typeId: typeIdForNewItem('bill') });
+    setBudgetCategory(card, categoryIdByName(t.db, 'Groceries'));
+    const [first, next] = ['2026-12-29', '2026-12-31'].map((dueDate) => addInstallment({ itemId: card, dueDate, amountCents: 300_00 }));
+    const home = () => leftToSpend({ month: '2026-12', today: '2026-12-28', ownerUserId: null, viewer: user });
+    const before = home();
+    expect(before).toMatchObject({ spentCents: 0, dueCents: 84_10 });
+
+    for (const installmentId of [first, next]) {
+      const result = await pay({ installmentId, addTransaction: 'on', accountId: account });
+      expect(result.message).toBe('Maple Visa marked paid, and a $300.00 transfer added.');
+      expect(t.sqlite.prepare('select amount_cents, is_transfer, category_id from transactions where id = ?').get(result.txnId)).toEqual({
+        amount_cents: -300_00,
+        is_transfer: 1,
+        category_id: null,
+      });
+      expect(home()).toEqual(before);
+    }
+    expect(t.sqlite.prepare('select pattern from merchant_rules').all()).toEqual([]);
+
+    // Undo takes the transfer back out, and a bill that is spending still adds spending.
+    const added = t.sqlite.prepare('select paid_txn_id from bill_installments where id = ?').pluck().get(next) as number;
+    expect((await undo({ installmentId: next, txnId: added })).error).toBeUndefined();
+    expect(transactions()).toHaveLength(1);
+    await pay({ addTransaction: 'on', accountId: account });
+    expect(home()).toMatchObject({ spentCents: 84_10, dueCents: 0 });
   });
 
   it('refuses a day after today, a missing day, and one already paid', async () => {
