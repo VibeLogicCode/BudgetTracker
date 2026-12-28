@@ -59,6 +59,8 @@ function stripComments(source: string): string {
  * mistake this paragraph exists to not repeat.)
  */
 const ALLOWED_SCOPE_TERNARIES: Record<string, string> = {
+  'src/app/(app)/budgets/page.tsx':
+    'The budget `?person=` names while personal budgets are on, not what this viewer may read: a self-only member has been sent to Home by then.',
   'src/app/(app)/transactions/transactions-client.tsx':
     "Back to Budgets names the card the URL's person points at (household when the link carried no person); it is not the viewer's read scope.",
 };

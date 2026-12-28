@@ -510,44 +510,30 @@ export interface UncategorizedSpend {
   /** Positive: money out. */
   totalCents: number;
   count: number;
-  /**
-   * Spec 2026-10-21 (fix from Budgets) §2.7. True only when the review queue's Uncategorized tab,
-   * for this month and person, lists exactly the rows counted here: no counted row is one the queue
-   * hides, and the queue shows no row the card leaves out. Equal counts would not prove equal sets.
-   */
-  queueShowsSameRows: boolean;
+  /** Review lists every row counted here, so a link there leaves none behind. */
+  allInReview: boolean;
 }
 
 /**
- * Spec 2026-10-21 §2.2. What Budgets says is not categorized yet: the month's spending rows with
- * no category and no split parts (UNCATEGORIZED_WHERE, the one definition the review queue's
- * Uncategorized tab uses too).
+ * The month's spending with no category and no split parts (UNCATEGORIZED_WHERE, the definition
+ * Review uses too): money that is in no category's figure.
  *
- * Money OUT only (decision 9): with no category, a refund cannot be told from income, so counting
- * money in would net a deposit against real spending. Everything else that is not spending
- * (transfers, loan principal) is left out by SPEND_ROW_WHERE, as in categorySpend; SPENDING_OUT_WHERE
- * is the two together.
+ * Money OUT only: with no category, a refund cannot be told from income, so counting money in would
+ * net a deposit against real spending. Everything else that is not spending (transfers, loan
+ * principal) is left out by SPEND_ROW_WHERE, as in categorySpend; SPENDING_OUT_WHERE is the two
+ * together.
  *
- * v1.56.1: a repayment on a loan the household owes stays counted even though the review queue
- * hides every loan-linked row (REVIEW_WHERE). It is spending (MUST-13.2), and with no category it is
- * in no category's figure, so leaving it out would hide real money from the page. The Categorize
- * link therefore opens Transactions with this same filter (`category=uncategorized&spending=1`),
- * unless `queueShowsSameRows` says the queue would list exactly these rows.
+ * A repayment on a loan the household owes counts here although Review hides every loan-linked row
+ * (REVIEW_WHERE): it is spending, and leaving it out would hide real money from the page.
+ * `allInReview` is false then, and the page links to the same rows on All instead
+ * (`category=uncategorized&spending=1`). It is false for a self-only viewer, who has no Review.
  *
- * `queueShowsSameRows` (spec 2026-10-21 (fix from Budgets) §2.7) compares the two predicates. They
- * share not-a-transfer, no category, no split parts, the month, the person and the viewer. They
- * differ in three ways, each counted with a positive clause (never a negated compound predicate):
- * `hidden` is a counted row that has a loan link, which the queue hides; `extra` is a row the queue
- * lists that this card does not count, an uncategorized row of zero or positive amount with no loan
- * link; and a self viewer, for whom the Transactions page ignores review mode, never gets the queue.
- *
- * `opts` answers "whose card is this" and `viewer` answers "who is asking"; the viewer's owner
+ * `opts` answers "whose budget is this" and `viewer` answers "who is asking"; the viewer's owner
  * scope is appended after the person clause for the reason categoryTransactions gives. One query
  * over `transactions` alone: a row with no split parts needs no split join.
  *
- * v1.63.0: the person clauses stay on transactions.attributed_user_id, deliberately. A split part
- * is the one place a person can differ from the transaction's, and UNCATEGORIZED_WHERE already
- * leaves every split row out, so the transaction's own person is exact for every row counted here
+ * The person clauses stay on transactions.attributed_user_id: a split part is the one place a person
+ * can differ from the transaction's, and UNCATEGORIZED_WHERE already leaves every split row out
  * (the written exemption in tests/ops/split-person.test.ts).
  */
 export function uncategorizedSpend(
@@ -584,21 +570,14 @@ export function uncategorizedSpend(
     .where(and(...clauses))
     .get();
 
-  // Every counted row already meets REVIEW_WHERE's other clauses, so the card rows that pass it are
-  // exactly the ones with no loan link; the rest are hidden from the queue.
-  const inQueueRow = getDb()
+  const inReview = getDb()
     .select({ n: sql<number>`count(*)` })
     .from(transactions)
     .where(and(...clauses, REVIEW_WHERE))
     .get();
-  const hidden = Number(row?.count ?? 0) - Number(inQueueRow?.n ?? 0);
-  const extraRow = getDb()
-    .select({ n: sql<number>`count(*)` })
-    .from(transactions)
-    .where(and(...scoped, REVIEW_WHERE, UNCATEGORIZED_WHERE, gte(transactions.amountCents, 0)))
-    .get();
-  const queueShowsSameRows = !isSelfScoped(viewer) && hidden === 0 && Number(extraRow?.n ?? 0) === 0;
-  return { totalCents: Number(row?.totalCents ?? 0), count: Number(row?.count ?? 0), queueShowsSameRows };
+  const count = Number(row?.count ?? 0);
+  const allInReview = !isSelfScoped(viewer) && Number(inReview?.n ?? 0) === count;
+  return { totalCents: Number(row?.totalCents ?? 0), count, allInReview };
 }
 
 /**
@@ -619,15 +598,8 @@ function foldRollup(categoryId: number, childIds: number[], spendByCategory: Map
  * instead of one call per month. Without this, effectiveBudget's up-to-24-month lookback
  * would be a query per category per month. Same batch-then-fold-over-the-month-axis shape as
  * debtOverTime in src/lib/loans.ts: two queries (the category tree, and the transactions
- * grouped by month), then a fold over the requested month keys -- no per-month query.
- *
- * Exported for F-06 (2026-09-02 review, v1.31.0): budgets/category-history-action.ts is now a
- * SECOND caller, alongside effectiveBudget, for the budget card's six-month spend strip -- the
- * same one-query series this function already computed for rollover's lookback is exactly the
- * per-category, per-month, child-rolled spend that strip needs, so it reuses this rather than
- * writing the rollup rule a third time. Still takes no viewer, same as budgetProgress
- * (HOUSEHOLD_ONLY_AT_PAGE, tests/ops/visibility-invariants.test.ts) -- category-history-action.ts
- * carries the narrowing itself, the way every caller in that list does.
+ * grouped by month), then a fold over the requested month keys -- no per-month query. Takes no
+ * viewer, same as budgetProgress (tests/ops/visibility-invariants.test.ts): the caller narrows.
  */
 export function categorySpendWithRollupSeries(
   scope: BudgetScope,
@@ -1265,37 +1237,4 @@ export function budgetTotals(rows: BudgetRow[]): {
   }
   const totalSpentCents = rows.reduce((sum, row) => (row.isIncome ? sum : sum + row.spentCents), 0);
   return { budgetedLimitCents, budgetedSpentCents, totalSpentCents };
-}
-
-/**
- * Copies last month's budget ROWS onto `month`: each limit that was in force, and each "Everything
- * else" figure. Returns how many. Row by row through saveBudgetRow, because the parent's stored
- * limit is the family's sum: copied raw, it would swallow a child budgeted for the first time this
- * month.
- */
-export function copyBudgetsFromPreviousMonth(month: string, scope: BudgetScope, userId: number | null): number {
-  assertMonth(month);
-  const previous = addMonths(month, -1);
-  // Archived-inclusive, to match budgetProgress: an archived category can still surface as a
-  // read-only row, and dropping its limit would turn "$200 of $300" into unbudgeted spend.
-  const all = listCategories({ includeArchived: true });
-  const byId = new Map(all.map((category) => [category.id, category]));
-  const childrenOf = (id: number) => all.filter((row) => row.parentId === id && !row.isIncome);
-  const standsAlone = (category: CategoryRecord) =>
-    category.parentId === null || (byId.get(category.parentId)?.isIncome ?? true);
-  const copies: { categoryId: number; amountCents: number }[] = [];
-  const push = (categoryId: number, amountCents: number | null) => {
-    if (amountCents !== null) copies.push({ categoryId, amountCents });
-  };
-  for (const category of all) {
-    if (!standsAlone(category)) continue;
-    const children = category.isIncome ? [] : childrenOf(category.id);
-    const limits = children.map((child) => resolveBudget(scope, userId, child.id, previous));
-    children.forEach((child, index) => push(child.id, limits[index]));
-    push(category.id, splitFamily(resolveBudget(scope, userId, category.id, previous), limits).restCents);
-  }
-  getDb().transaction(() => {
-    for (const copy of copies) saveBudgetRow({ scope, userId, month, ...copy });
-  });
-  return copies.length;
 }

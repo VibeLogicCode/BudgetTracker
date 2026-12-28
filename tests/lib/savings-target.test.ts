@@ -4,12 +4,12 @@ import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser
 import type { Viewer } from '@/lib/auth/viewer';
 import { nowIso } from '@/lib/clock';
 import {
-  copySavingsTargetForward,
-  deleteSavingsTarget,
+  clearSavingsTarget,
   getSavingsTarget,
   saveSavingsTarget,
   savingsProgress,
   savingsStreak,
+  savingsTargetsFor,
 } from '@/lib/savings-target';
 import { cashflowTrend } from '@/lib/reports';
 import { cashRunway } from '@/lib/runway';
@@ -79,42 +79,88 @@ describe('saveSavingsTarget / getSavingsTarget', () => {
     expect(() => saveSavingsTarget({ month: '2026-03', mode: 'percent', value: 101 })).toThrowError();
   });
 
-  it('rejects a negative amount', () => {
+  it('rejects an amount that is not more than zero: zero is how "none" is stored', () => {
     setup();
     expect(() => saveSavingsTarget({ month: '2026-03', mode: 'amount', value: -1 })).toThrowError();
+    expect(() => saveSavingsTarget({ month: '2026-03', mode: 'amount', value: 0 })).toThrowError();
   });
 });
 
-describe('deleteSavingsTarget', () => {
-  it('reports whether a row actually existed', () => {
+describe('the target in force is the latest one set in or before the month', () => {
+  it('carries forward across months nobody touched, and across a year end', () => {
     setup();
-    saveSavingsTarget({ month: '2026-03', mode: 'percent', value: 20 });
-    expect(deleteSavingsTarget('2026-03')).toBe(true);
-    expect(getSavingsTarget('2026-03')).toBeNull();
-    expect(deleteSavingsTarget('2026-03')).toBe(false);
-  });
-});
+    saveSavingsTarget({ month: '2025-11', mode: 'percent', value: 15 });
 
-describe('copySavingsTargetForward (ruling T4)', () => {
-  it('returns false and writes nothing when the previous month has no target', () => {
+    expect(getSavingsTarget('2025-10')).toBeNull();
+    expect(getSavingsTarget('2025-12')).toEqual({ month: '2025-11', mode: 'percent', value: 15 });
+    expect(getSavingsTarget('2026-06')).toEqual({ month: '2025-11', mode: 'percent', value: 15 });
+  });
+
+  it('a change starts in its own month and leaves the months before it as they were', () => {
+    setup();
+    saveSavingsTarget({ month: '2026-01', mode: 'percent', value: 15 });
+    saveSavingsTarget({ month: '2026-03', mode: 'amount', value: 40000 });
+
+    expect(getSavingsTarget('2026-02')).toEqual({ month: '2026-01', mode: 'percent', value: 15 });
+    expect(getSavingsTarget('2026-04')).toEqual({ month: '2026-03', mode: 'amount', value: 40000 });
+  });
+
+  it('clearing means none from that month on, and the past keeps its target', () => {
+    setup();
+    saveSavingsTarget({ month: '2026-01', mode: 'percent', value: 15 });
+    clearSavingsTarget('2026-03');
+
+    expect(getSavingsTarget('2026-02')).toEqual({ month: '2026-01', mode: 'percent', value: 15 });
+    expect(getSavingsTarget('2026-03')).toBeNull();
+    expect(getSavingsTarget('2026-09')).toBeNull();
+  });
+
+  it('a target set after a clear counts from its month', () => {
+    setup();
+    saveSavingsTarget({ month: '2026-01', mode: 'percent', value: 15 });
+    clearSavingsTarget('2026-03');
+    saveSavingsTarget({ month: '2026-05', mode: 'percent', value: 10 });
+
+    expect(getSavingsTarget('2026-04')).toBeNull();
+    expect(getSavingsTarget('2026-05')).toEqual({ month: '2026-05', mode: 'percent', value: 10 });
+  });
+
+  it('clearing with nothing in force writes no row', () => {
     const { sqlite } = setup();
-    expect(copySavingsTargetForward('2026-03')).toBe(false);
+    clearSavingsTarget('2026-03');
     expect((sqlite.prepare('select count(*) as c from savings_targets').get() as { c: number }).c).toBe(0);
   });
 
-  it('copies the previous month exactly, mode and value both', () => {
-    setup();
-    saveSavingsTarget({ month: '2026-02', mode: 'percent', value: 15 });
-    expect(copySavingsTargetForward('2026-03')).toBe(true);
-    expect(getSavingsTarget('2026-03')).toEqual({ month: '2026-03', mode: 'percent', value: 15 });
+  it('clearing the month a target was set in replaces that row', () => {
+    const { sqlite } = setup();
+    saveSavingsTarget({ month: '2026-03', mode: 'percent', value: 15 });
+    clearSavingsTarget('2026-03');
+    expect(getSavingsTarget('2026-03')).toBeNull();
+    expect((sqlite.prepare('select count(*) as c from savings_targets').get() as { c: number }).c).toBe(1);
   });
 
-  it('overwrites an existing target for the viewed month, same as saveSavingsTarget', () => {
+  it('a run of months reads the same targets one month at a time does', () => {
     setup();
+    saveSavingsTarget({ month: '2025-11', mode: 'percent', value: 10 });
     saveSavingsTarget({ month: '2026-02', mode: 'amount', value: 40000 });
-    saveSavingsTarget({ month: '2026-03', mode: 'percent', value: 10 });
-    copySavingsTargetForward('2026-03');
-    expect(getSavingsTarget('2026-03')).toEqual({ month: '2026-03', mode: 'amount', value: 40000 });
+    clearSavingsTarget('2026-04');
+
+    const months = ['2025-10', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05'];
+    const targets = savingsTargetsFor(months.map((month) => ({ month, incomeCents: 500000 })));
+
+    expect(months.map((month) => targets.get(month))).toEqual([null, 50000, 40000, 40000, null, null]);
+    for (const month of months) {
+      expect(targets.get(month) === null).toBe(getSavingsTarget(month) === null);
+    }
+  });
+
+  it('a cleared month has no opinion in the progress figures', () => {
+    const { chequing, salary, txn } = setup();
+    txn({ accountId: chequing, amountCents: 500000, categoryId: salary });
+    saveSavingsTarget({ month: '2026-01', mode: 'percent', value: 15 });
+    expect(savingsProgress('2026-03', HOUSEHOLD).targetCents).toBe(75000);
+    clearSavingsTarget('2026-03');
+    expect(savingsProgress('2026-03', HOUSEHOLD)).toMatchObject({ target: null, targetCents: null, met: false });
   });
 });
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Block, BlockRow } from '@/components/ui/Block';
 
@@ -57,6 +57,28 @@ describe('Block', () => {
     expect(screen.getByRole('button', { name: 'Food' }).getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByText('$1,179').closest('[hidden]')).toBeNull();
     expect(screen.getByRole('link', { name: 'All' })).toBeTruthy();
+  });
+});
+
+describe('a Block whose bar is a grid', () => {
+  it('puts its cells after the title and takes the layout given', () => {
+    render(
+      <Block title="Food" barClassName="grid grid-cols-3" cells={<span>$510</span>}>
+        <BlockRow className="grid grid-cols-3">Groceries</BlockRow>
+      </Block>,
+    );
+    const bar = screen.getByText('$510').parentElement as HTMLElement;
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(['grid', 'grid-cols-3', 'bg-block-bar']));
+    expect(bar.className.split(/\s+/)).not.toContain('flex');
+    expect(bar.firstElementChild?.textContent).toBe('Food');
+  });
+
+  it('says when it folds and unfolds', () => {
+    const onFold = vi.fn();
+    render(<Block title="Food" foldable defaultOpen={false} onFold={onFold} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Food' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Food' }));
+    expect(onFold.mock.calls).toEqual([[true], [false]]);
   });
 });
 

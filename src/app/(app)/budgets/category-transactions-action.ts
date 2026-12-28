@@ -43,32 +43,10 @@ const requestSchema = z
   .refine((input) => input.scope !== 'personal' || input.userId !== null);
 
 /**
- * Backs the Lane 1 (2026-08-30 plan) "View breakdown" drill-down: a card names a category's
- * total, and this is what a household member actually sees when they ask what made it up.
- *
- * A NEW file rather than an addition to ./actions.ts (untouched by this lane, per the plan's own
- * file list) -- budgets-client.tsx already imports that module via a RELATIVE specifier, and this
- * one is imported the same way, so tests/ops/client-bundle.test.ts's walk of a 'use client' file's
- * @/-qualified value imports never has a reason to follow either into src/lib/budgets.ts (the
- * same reasoning that already lets budgets-client.tsx import ./actions today).
- *
- * Read-only, but still origin- and auth-checked like every mutating action in this app: a
- * household's transaction detail is not public data just because the request has no side effect.
- *
- * Returns `input.scope`/`input.userId`'s breakdown NARROWED by the caller's own `ownerScope` --
- * `categoryTransactions` (src/lib/budgets.ts) appends that clause itself, as a second layer.
- *
- * v1.64.1: the request is parsed with a schema first, and a self-scoped viewer who names household
- * scope or another person is refused with NOT_YOURS_ERROR rather than answered over a narrowed or
- * rewritten scope. The Budgets page only ever asks for their own personal card.
- *
- * This file's own justification used to read "the numbers this returns are a breakdown of a total
- * the viewer can already see in full" and refuse only a malformed request. That was true when
- * BudgetsClient showed every member's spend to every viewer (polish item 5) and stopped being true
- * the moment v1.13.0 introduced self-scoped viewers, who cannot see a household or another
- * member's total at all -- this action kept the old reasoning and the old behaviour past the
- * point where the page itself no longer matched them (`page.tsx`'s `isSelfScoped(viewer)` gate),
- * which is the bug the `viewer` argument below fixes.
+ * The purchases behind one budget row. Reading changes nothing, and is still checked like a write:
+ * a household's transactions are not public. `categoryTransactions` narrows to the caller's own
+ * rows as a second layer; a self-only member who names the household or somebody else is refused
+ * outright, rather than answered with a narrower list.
  */
 export async function categoryTransactionsAction(input: {
   scope: BudgetScope;

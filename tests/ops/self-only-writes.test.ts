@@ -148,6 +148,8 @@ function formFor(name: string, s: Seeded, viewer: Viewer): FormData {
     createGoalAction: { owner: String(viewer.id), target: '90.00', targetDate: '' },
     archiveGoalAction: { archived: '1' },
     setLimitAction: { scope: 'personal', userId: String(viewer.id) },
+    setRolloverAction: { scope: 'personal', userId: String(viewer.id), enabled: 'on' },
+    setSavingsTargetAction: { mode: 'percent', value: '15' },
     saveLoanRuleAction: { merchantContains: 'SNACK SHACK', accountId: '' },
   };
   const form = new FormData();
@@ -210,6 +212,8 @@ const PROVEN = [
   'archiveGoalAction',
   'deleteContributionAction',
   'setLimitAction',
+  'setRolloverAction',
+  'setSavingsTargetAction',
   'saveLoanRuleAction',
   'deleteWarrantyAction',
 ];

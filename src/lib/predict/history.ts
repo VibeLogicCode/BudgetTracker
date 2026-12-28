@@ -416,9 +416,9 @@ export interface ScopeSuggestions {
  * The one composition of window, series, seasonality and suggestion, for one scope and one
  * target month.
  *
- * It lives here, in the tree's only server module, because both the Budgets page render and
- * applySuggestionAction need it and MUST-3.2 forbids a second definition: the button's label
- * can never disagree with what the button did if there is one computation.
+ * It lives here, in the tree's only server module, because both the Budget page and "Use all
+ * suggested" need it and MUST-3.2 forbids a second definition: what a button says can never
+ * disagree with what it did if there is one computation.
  *
  * MUST-16.3: one categorySeries() query, plus at most one seasonalReference() query and only
  * on installs whose history covers a complete reference year (MUST-4.11's gate, via

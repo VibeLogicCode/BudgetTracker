@@ -1,7 +1,6 @@
 'use server';
 
 import { headers } from 'next/headers';
-import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { errorText, z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
@@ -9,11 +8,13 @@ import { requireUser } from '@/lib/auth/session';
 import { canActOnOwner, isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { addContribution, archiveGoal, createGoal, deleteContribution, getGoal, listContributions } from '@/lib/goals';
 import { isIsoDate } from '@/lib/dates';
-import { parseAmountToCents } from '@/lib/money';
+import { formatCents, parseAmountToCents } from '@/lib/money';
 
 export interface GoalActionState {
   error?: string;
   message?: string;
+  /** The entry "Add money" just made, for its Undo. */
+  contributionId?: number;
 }
 
 const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
@@ -21,6 +22,11 @@ const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
 // '' or 'shared' means a household goal; anything else must be a positive integer user id.
 const ownerField = z.string().trim().refine((v) => v === '' || v === 'shared' || /^\d+$/.test(v), { error: 'Invalid owner selection.' });
 const idField = z.coerce.number().int().positive();
+
+/** Home shows the goals too. */
+function revalidateGoals(): void {
+  for (const path of ['/budgets', '/dashboard']) revalidatePath(path);
+}
 
 export async function createGoalAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
@@ -33,10 +39,10 @@ export async function createGoalAction(_prev: GoalActionState, formData: FormDat
   if (!canActOnOwner(ownerUserId, user)) return { error: 'You can only create goals for yourself or shared.' };
 
   const targetCents = parseAmountToCents(String(formData.get('target') ?? ''));
-  if (targetCents === null || targetCents <= 0) return { error: 'Enter a target amount greater than zero.' };
+  if (targetCents === null || targetCents <= 0) return { error: 'Enter how much it takes, above zero.' };
 
   const rawDate = String(formData.get('targetDate') ?? '').trim();
-  if (rawDate !== '' && !isIsoDate(rawDate)) return { error: 'Target date must be YYYY-MM-DD.' };
+  if (rawDate !== '' && !isIsoDate(rawDate)) return { error: 'Goal date must be YYYY-MM-DD.' };
 
   try {
     createGoal({
@@ -48,14 +54,8 @@ export async function createGoalAction(_prev: GoalActionState, formData: FormDat
   } catch (error) {
     return { error: errorText(error, 'Could not create the goal.') };
   }
-  revalidatePath('/goals');
-  // v1.20.0 (goal creation moves to its own route, /goals/new, matching /warranties/new):
-  // redirect() rather than a returned message, the same shape createWarrantyAction already
-  // uses -- the "New goal" form no longer lives on a page it can leave a notice on top of, so
-  // there is nowhere for a returned `message` to be read. Landing back on /goals shows the new
-  // card directly, which says "created" more plainly than a banner would. Outside the try:
-  // redirect() signals by throwing, and catching it would swallow it.
-  redirect('/goals');
+  revalidateGoals();
+  return { message: 'Goal added.' };
 }
 
 export async function addContributionAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
@@ -68,7 +68,7 @@ export async function addContributionAction(_prev: GoalActionState, formData: Fo
 
   const goal = getGoal(goalIdParsed.data, user);
   if (!goal) return { error: 'Goal not found.' };
-  if (!canActOnOwner(goal.ownerUserId, user)) return { error: 'You can only log contributions to your own or shared goals.' };
+  if (!canActOnOwner(goal.ownerUserId, user)) return { error: 'You can only add money to your own or shared goals.' };
 
   const amountCents = parseAmountToCents(String(formData.get('amount') ?? ''));
   const date = String(formData.get('date') ?? '');
@@ -76,9 +76,13 @@ export async function addContributionAction(_prev: GoalActionState, formData: Fo
   if (!isIsoDate(date)) return { error: 'Date must be YYYY-MM-DD.' };
 
   const note = String(formData.get('note') ?? '').trim();
-  addContribution({ goalId: goal.id, userId: user.id, amountCents, date, note: note === '' ? null : note });
-  revalidatePath('/goals');
-  return { message: 'Contribution logged.' };
+  try {
+    const contributionId = addContribution({ goalId: goal.id, userId: user.id, amountCents, date, note: note === '' ? null : note });
+    revalidateGoals();
+    return { message: `${formatCents(amountCents).replace(/\.00$/, '')} added to ${goal.name}.`, contributionId };
+  } catch (error) {
+    return { error: errorText(error, 'Could not add the money.') };
+  }
 }
 
 export async function archiveGoalAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
@@ -95,8 +99,8 @@ export async function archiveGoalAction(_prev: GoalActionState, formData: FormDa
 
   const archived = formData.get('archived') === '1';
   archiveGoal(goal.id, archived);
-  revalidatePath('/goals');
-  return { message: archived ? 'Goal archived.' : 'Goal restored.' };
+  revalidateGoals();
+  return { message: `${goal.name} ${archived ? 'archived' : 'restored'}.` };
 }
 
 export async function deleteContributionAction(_prev: GoalActionState, formData: FormData): Promise<GoalActionState> {
@@ -110,14 +114,14 @@ export async function deleteContributionAction(_prev: GoalActionState, formData:
 
   const goal = getGoal(goalIdParsed.data, user);
   if (!goal) return { error: 'Goal not found.' };
-  if (!canActOnOwner(goal.ownerUserId, user)) return { error: 'You can only remove contributions from your own or shared goals.' };
+  if (!canActOnOwner(goal.ownerUserId, user)) return { error: 'You can only take money out of your own or shared goals.' };
 
   // Cross-check that the contribution actually belongs to this goal, so a caller cannot
   // pair a goal they own with a contributionId that belongs to someone else's goal.
   const contribution = listContributions(goal.id, user).find((row) => row.id === contributionIdParsed.data);
-  if (!contribution) return { error: 'Contribution not found.' };
+  if (!contribution) return { error: 'That entry is not found. Reload the page.' };
 
   deleteContribution(contribution.id);
-  revalidatePath('/goals');
-  return { message: 'Contribution removed.' };
+  revalidateGoals();
+  return { message: 'Entry deleted.' };
 }

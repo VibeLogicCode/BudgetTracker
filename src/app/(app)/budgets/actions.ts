@@ -4,28 +4,25 @@ import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
-import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
+import { isSelfScoped, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { requireUser } from '@/lib/auth/session';
-import { applyAllSuggestions, rowSuggestions } from '@/lib/budget-suggestions';
-import { budgetProgress, copyBudgetsFromPreviousMonth, saveBudgetRow, setRollover, type BudgetScope } from '@/lib/budgets';
+import { applyAllSuggestions, undoSuggestions, type SuggestedRow } from '@/lib/budget-suggestions';
+import { rolloverStartMonth, saveBudgetRow, setRollover, type BudgetScope } from '@/lib/budgets';
 import { currentMonth, isMonthKey } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
-import { formatCents, parseAmountToCents } from '@/lib/money';
-import { suggestionsFor } from '@/lib/predict/history';
-import { copySavingsTargetForward, saveSavingsTarget } from '@/lib/savings-target';
+import { parseAmountToCents } from '@/lib/money';
+import { clearSavingsTarget, saveSavingsTarget } from '@/lib/savings-target';
 
 export interface BudgetActionState {
   error?: string;
   message?: string;
+  /** The rows "Use all suggested" filled in, for its Undo. */
+  filled?: string;
+  /** The month a rollover that was just turned off had started in, for its Undo. */
+  since?: string;
 }
 
-/*
-  A self-only member changes no budget, their own included (viewer.ts, SELF_ONLY_ERROR). For the
-  household's figures that is more than a tidy permission: a suggestion names the amount the whole
-  household spends in a category, in the message of the action that applies it.
-*/
 const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
-const STALE_SUGGESTION_ERROR = 'That suggestion is no longer available. Reload the page.';
 const NOT_CURRENT_MONTH_ERROR = 'Suggestions are only available for the current month.';
 
 const scopeSchema = z.enum(['household', 'personal']);
@@ -34,246 +31,154 @@ const categoryIdSchema = z.coerce.number().int().positive();
 // '' means "the acting user" for a personal scope; anything else must be a positive integer id.
 const userIdField = z.string().trim().refine((v) => v === '' || /^\d+$/.test(v), { error: 'Invalid person selection.' });
 
-export async function setLimitAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
-  const user = await requireUser();
-  const scope = scopeSchema.safeParse(formData.get('scope'));
-  const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
-  const categoryId = categoryIdSchema.safeParse(formData.get('categoryId'));
-  const rawUserId = userIdField.safeParse(String(formData.get('userId') ?? ''));
-  const amountRaw = String(formData.get('amount') ?? '').trim();
-
-  if (!scope.success || !month.success || !categoryId.success || !rawUserId.success) {
-    return { error: 'Invalid request.' };
-  }
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  // Members may edit household budgets and their OWN personal budgets (spec section 6).
-  const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
-  if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
-    return { error: 'You can only edit your own personal budgets.' };
-  }
-
-  if (amountRaw === '') {
-    saveBudgetRow({ scope: scope.data, userId, categoryId: categoryId.data, month: month.data, amountCents: null });
-    revalidatePath('/budgets');
-    return { message: 'Budget cleared from this month forward.' };
-  }
-
-  const cents = parseAmountToCents(amountRaw);
-  if (cents === null || cents < 0) return { error: 'Enter a positive amount, or leave it blank to clear the budget.' };
-
-  // A parent's id saves its "Everything else" row, never the parent's own total.
-  saveBudgetRow({ scope: scope.data, userId, categoryId: categoryId.data, month: month.data, amountCents: cents });
-  revalidatePath('/budgets');
-  return { message: 'Budget saved.' };
-}
-
-export async function copyPreviousMonthAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
-  const user = await requireUser();
+/**
+ * Whose budget a form is about, and whether this person may change it: anybody who sees the whole
+ * household may change its budget, and their own; an admin may change anybody's.
+ *
+ * A self-only member changes none, their own included. For the household's figures that is more
+ * than a tidy permission: a suggestion names what the whole household spends in a category.
+ */
+function readBudget(formData: FormData, user: Viewer): { scope: BudgetScope; userId: number | null; month: string } | { error: string } {
   const scope = scopeSchema.safeParse(formData.get('scope'));
   const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
   const rawUserId = userIdField.safeParse(String(formData.get('userId') ?? ''));
   if (!scope.success || !month.success || !rawUserId.success) return { error: 'Invalid request.' };
   if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
-  const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
-  if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
-    return { error: 'You can only copy your own personal budgets.' };
-  }
-
-  const copied = copyBudgetsFromPreviousMonth(month.data, scope.data as BudgetScope, userId);
-  // Lane 3 item 1 / ruling T4 ("one row per month, seeded by copy-forward"): the savings target
-  // rides along on the SAME button rather than getting a second one, exactly the way the
-  // budgets themselves are seeded. Household scope only -- ruling T3 gives the target no
-  // per-person copy of its own, so a personal-scope copy has nothing of this kind to bring
-  // forward.
-  const targetCopied = scope.data === 'household' ? copySavingsTargetForward(month.data) : false;
-  revalidatePath('/budgets');
-  revalidatePath('/dashboard');
-  return {
-    message: `Copied ${copied} budgets${targetCopied ? ' and the savings target' : ''} from the previous month.`,
-  };
+  if (scope.data === 'household') return { scope: 'household', userId: null, month: month.data };
+  const userId = rawUserId.data === '' ? user.id : Number(rawUserId.data);
+  if (userId !== user.id && user.role !== 'admin') return { error: 'You can only edit your own personal budgets.' };
+  return { scope: 'personal', userId, month: month.data };
 }
 
-const savingsTargetModeSchema = z.enum(['percent', 'amount']);
+/** Home's figure and Reports both read what is saved here. */
+function revalidateBudget(): void {
+  for (const path of ['/budgets', '/dashboard', '/reports']) revalidatePath(path);
+}
+
+/** One budget row, from the month on. A blank amount clears it. */
+export async function setLimitAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  const budget = readBudget(formData, user);
+  if ('error' in budget) return budget;
+  const categoryId = categoryIdSchema.safeParse(formData.get('categoryId'));
+  if (!categoryId.success) return { error: 'Invalid request.' };
+
+  const amountRaw = String(formData.get('amount') ?? '').trim();
+  const amountCents = amountRaw === '' ? null : parseAmountToCents(amountRaw);
+  if (amountRaw !== '' && (amountCents === null || amountCents < 0)) {
+    return { error: 'Type an amount like 850, or leave it empty for no budget.' };
+  }
+
+  // A parent's id saves its "Everything else" row, never the parent's own total.
+  saveBudgetRow({ ...budget, categoryId: categoryId.data, amountCents });
+  revalidateBudget();
+  return { message: amountCents === null ? 'Budget cleared.' : 'Budget saved.' };
+}
 
 /**
- * Ruling T6: set on Budgets, beside the month it applies to. Ruling T3: household scope only,
- * so unlike setLimitAction there is no personal-scope branch and no per-user ownership check --
- * every household member may set it, the same permission model household budget LIMITS already
- * use (Row's `editable` is unconditionally true for household scope), not the stricter
- * admin-only rule "Roll over unspent" carries. Nothing in the rulings asks for that stricter
- * gate here, and inventing one this release would be exactly the kind of unwritten rule ruling
- * T2 already warns against ("a rule nobody can restate is a rule nobody can act on").
- *
- * Ruling T2: mode and value travel together, always -- there is no partial update, because a
- * bare `value` with no `mode` (or vice versa) is not a number anyone could act on.
+ * What the household means to keep each month, from the month given on: a share of what comes in, a
+ * fixed amount, or none. There is one for the household and none for a person.
  */
 export async function setSavingsTargetAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
   const user = await requireUser();
-  // D5: the savings target has no scope field because it has only one -- the household's.
   if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
-  const mode = savingsTargetModeSchema.safeParse(formData.get('mode'));
+  const mode = z.enum(['percent', 'amount', 'none']).safeParse(formData.get('mode'));
   if (!month.success || !mode.success) return { error: 'Invalid request.' };
 
-  const rawValue = String(formData.get('value') ?? '').trim();
-  if (rawValue === '') return { error: 'Enter a value.' };
+  if (mode.data === 'none') {
+    clearSavingsTarget(month.data);
+    revalidateBudget();
+    return { message: 'No savings target from now on.' };
+  }
 
+  const rawValue = String(formData.get('value') ?? '').trim();
   let value: number;
   if (mode.data === 'percent') {
-    // A whole percent, 1-100 -- ruling T2 rules out "whichever is greater" and any other
-    // compound rule, and a target of 0% or over 100% is not a rule a household could restate
-    // either.
-    const parsed = Number(rawValue);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+    value = Number(rawValue.replace(/%$/, ''));
+    if (rawValue === '' || !Number.isInteger(value) || value < 1 || value > 100) {
       return { error: 'Enter a whole percent from 1 to 100.' };
     }
-    value = parsed;
   } else {
     const cents = parseAmountToCents(rawValue);
-    if (cents === null || cents <= 0) return { error: 'Enter a positive amount.' };
+    if (cents === null || cents <= 0) return { error: 'Enter an amount above zero.' };
     value = cents;
   }
 
   saveSavingsTarget({ month: month.data, mode: mode.data, value });
-  revalidatePath('/budgets');
-  // The dashboard's Saved this month tile reads the same row (savingsProgress) -- without this
-  // it would keep showing whatever target was in force before this save until its own
-  // force-dynamic reload happened to run anyway.
-  revalidatePath('/dashboard');
+  revalidateBudget();
   return { message: 'Savings target saved.' };
 }
 
 /**
- * MUST-7.4: takes scope, userId, month and categoryId, and NO amount. The suggestion is
- * recomputed server-side from the same inputs the page used, so a crafted request cannot
- * write an arbitrary number through a path labelled "suggestion".
- */
-export async function applySuggestionAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
-  const user = await requireUser();
-  const scope = scopeSchema.safeParse(formData.get('scope'));
-  const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
-  const categoryId = categoryIdSchema.safeParse(formData.get('categoryId'));
-  const rawUserId = userIdField.safeParse(String(formData.get('userId') ?? ''));
-  if (!scope.success || !month.success || !categoryId.success || !rawUserId.success) {
-    return { error: 'Invalid request.' };
-  }
-
-  // MUST-6.6: this release only ever suggests against the current month. A month key is a
-  // client-supplied input like any other, and MUST-7.4's discipline against a client choosing
-  // the AMOUNT applies just as much to a client choosing which month's window computes it: a
-  // future month's window pulls in the current, partial month (see historyMonths), and a past
-  // month is a suggestion nobody asked to apply retroactively.
-  if (month.data !== currentMonth(new Date(), readEnv().tz)) {
-    return { error: NOT_CURRENT_MONTH_ERROR };
-  }
-
-  // D1: before suggestionsFor, which would otherwise compute over the whole household's history.
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  // MUST-7.6: setLimitAction's rule, verbatim.
-  const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
-  if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
-    return { error: 'You can only edit your own personal budgets.' };
-  }
-
-  const result = rowSuggestions(
-    suggestionsFor({ targetMonth: month.data, scope: scope.data, userId }),
-    budgetProgress(month.data, scope.data, userId),
-  ).get(categoryId.data);
-  // MUST-7.5: never fall back to a stale number.
-  if (result === undefined || !('suggestion' in result)) return { error: STALE_SUGGESTION_ERROR };
-
-  // MUST-7.7: the existing write, so the existing effective-month semantics apply unchanged.
-  saveBudgetRow({
-    scope: scope.data,
-    userId,
-    categoryId: categoryId.data,
-    month: month.data,
-    amountCents: result.suggestion.suggestedCents,
-  });
-  revalidatePath('/budgets');
-  return { message: `Budget set to ${formatCents(result.suggestion.suggestedCents, { currency: true })} from the suggestion.` };
-}
-
-/**
- * MUST-7.8: applies every available suggestion ONLY to categories whose resolved limit for
- * that month is currently null. A category with a limit somebody typed is skipped, always,
- * with no confirmation dialog and no override flag.
+ * Fills in every row that has a suggestion and no budget. A figure somebody typed is never
+ * replaced. The amounts are worked out here, not read from the form, and only for the month under
+ * way: another month's window would hold an unfinished month, or nothing anybody asked for.
  */
 export async function applyAllSuggestionsAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
   const user = await requireUser();
-  const scope = scopeSchema.safeParse(formData.get('scope'));
-  const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
-  const rawUserId = userIdField.safeParse(String(formData.get('userId') ?? ''));
-  if (!scope.success || !month.success || !rawUserId.success) return { error: 'Invalid request.' };
+  const budget = readBudget(formData, user);
+  if ('error' in budget) return budget;
+  if (budget.month !== currentMonth(new Date(), readEnv().tz)) return { error: NOT_CURRENT_MONTH_ERROR };
 
-  // MUST-6.6: the same current-month-only rule as applySuggestionAction, verbatim.
-  if (month.data !== currentMonth(new Date(), readEnv().tz)) {
-    return { error: NOT_CURRENT_MONTH_ERROR };
-  }
+  const { filled, skipped } = applyAllSuggestions(budget);
+  if (filled.length === 0) return { message: 'Every category with a suggestion already has a budget.' };
+  revalidateBudget();
+  const kept = skipped === 0 ? '' : ` ${skipped === 1 ? '1 that was already set stays' : `${skipped} that were already set stay`} as is.`;
+  return {
+    message: `${filled.length === 1 ? '1 budget' : `${filled.length} budgets`} filled in.${kept}`,
+    filled: filled.map((row) => `${row.categoryId}:${row.amountCents}`).join(','),
+  };
+}
 
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
+const filledSchema = z.string().max(20_000).regex(/^\d{1,12}:\d{1,12}(,\d{1,12}:\d{1,12})*$/);
 
-  const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
-  if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
-    return { error: 'You can only edit your own personal budgets.' };
-  }
+/** Takes "Use all suggested" back. A row somebody changed since keeps the figure they gave it. */
+export async function undoSuggestionsAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  const budget = readBudget(formData, user);
+  if ('error' in budget) return budget;
+  const filled = filledSchema.safeParse(formData.get('filled'));
+  if (!filled.success) return { error: 'Invalid request.' };
 
-  const { set, skipped } = applyAllSuggestions({ scope: scope.data, userId, month: month.data });
-  revalidatePath('/budgets');
-  return { message: `Set ${set} budgets from suggestions. Skipped ${skipped} categories that already had a limit.` };
+  const rows = filled.data.split(',').map((part): SuggestedRow => {
+    const [categoryId, amountCents] = part.split(':').map(Number);
+    return { categoryId, amountCents };
+  });
+  const cleared = undoSuggestions({ ...budget, rows });
+  revalidateBudget();
+  return { message: cleared === 1 ? '1 budget taken out again.' : `${cleared} budgets taken out again.` };
 }
 
 /**
- * The "Roll over unspent" toggle (v1.7.0, Task 11). Permission is deliberately STRICTER than
- * setLimitAction's for household scope: any member may set a household budget's amount, but
- * rollover is a policy choice about how a shared budget behaves across months, so turning it
- * on or off there is admin-only. A personal budget's own owner may still toggle it for
- * themselves without being an admin, same as they may set their own limit.
+ * Whether what is left of a budget is added to the next month's. Anybody who sees the household may
+ * set its amounts, but how a shared budget behaves across months is an admin's choice.
  *
- * Enabling always writes startMonth = the page's currently displayed month (the `month`
- * field); setRollover's own no-op rule (src/lib/budgets.ts) leaves an already-on row's
- * original startMonth untouched, so re-submitting this form never moves it. Disabling deletes
- * the row regardless of `month` -- setRollover ignores startMonth on that path.
+ * Turning it on again keeps the month it first started (setRollover's own rule), so sending the
+ * form twice never moves it.
  */
 export async function setRolloverAction(_prev: BudgetActionState, formData: FormData): Promise<BudgetActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-
   const user = await requireUser();
-  const scope = scopeSchema.safeParse(formData.get('scope'));
-  const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
+  const budget = readBudget(formData, user);
+  if ('error' in budget) return budget;
   const categoryId = categoryIdSchema.safeParse(formData.get('categoryId'));
-  const rawUserId = userIdField.safeParse(String(formData.get('userId') ?? ''));
-  if (!scope.success || !month.success || !categoryId.success || !rawUserId.success) {
-    return { error: 'Invalid request.' };
+  if (!categoryId.success) return { error: 'Invalid request.' };
+  if (budget.scope === 'household' && user.role !== 'admin') {
+    return { error: 'Only an admin can change what rolls over in the household budget.' };
   }
 
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
-  if (scope.data === 'household' && user.role !== 'admin') {
-    return { error: 'Only an admin can change rollover for a household budget.' };
-  }
-  if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
-    return { error: 'You can only change rollover for your own personal budgets.' };
-  }
-
-  // An unchecked checkbox is simply absent from the submitted form.
+  // An unchecked box is absent from the form.
   const enabled = formData.get('enabled') === 'on';
-  setRollover({ scope: scope.data, userId, categoryId: categoryId.data, enabled, startMonth: month.data });
-  revalidatePath('/budgets');
-  return { message: enabled ? 'Roll over unspent turned on.' : 'Roll over unspent turned off.' };
+  const { month: startMonth, ...whose } = budget;
+  const since = enabled ? undefined : (rolloverStartMonth(whose.scope, whose.userId, categoryId.data) ?? undefined);
+  setRollover({ ...whose, categoryId: categoryId.data, enabled, startMonth });
+  revalidateBudget();
+  return { message: enabled ? 'Unspent money rolls over from now on.' : 'Unspent money no longer rolls over.', since };
 }

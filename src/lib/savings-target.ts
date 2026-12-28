@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, lte, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { savingsTargets, transactions } from '@/db/schema';
 import { listAccounts } from '@/lib/accounts';
@@ -53,69 +53,63 @@ function assertMonth(month: string): void {
 }
 
 /**
- * Ruling T2: percent is 1-100 (a whole percent) and an amount cannot be negative. Mirrors the SQL
- * CHECK in drizzle/0015_savings_targets.sql -- enforced here too so a caller gets a clear message
- * instead of a raw SQLite constraint error, the same discipline recordBalanceSnapshot
- * (src/lib/networth.ts) applies to its own date/account checks.
+ * Percent is 1-100 (a whole percent) and an amount is above zero. Checked here as well as by the
+ * table so a caller gets a clear message instead of a raw SQLite constraint error.
  */
 function assertTarget(input: SavingsTarget): void {
   assertMonth(input.month);
   if (input.mode === 'percent' && (!Number.isInteger(input.value) || input.value < 1 || input.value > 100)) {
     throw new Error('A percent savings target must be a whole percent from 1 to 100.');
   }
-  if (input.mode === 'amount' && (!Number.isInteger(input.value) || input.value < 0)) {
-    throw new Error('An amount savings target must be a non-negative whole number of cents.');
+  if (input.mode === 'amount' && (!Number.isInteger(input.value) || input.value <= 0)) {
+    throw new Error('An amount savings target must be a whole number of cents above zero.');
   }
 }
 
+/**
+ * A target stays in force until another month changes it, so "no target from here on" needs a row
+ * of its own. The table holds a mode and a value and nothing else; an amount of zero was never a
+ * target anyone could set, so it is what "none" is stored as.
+ */
+function isNone(row: SavingsTarget): boolean {
+  return row.mode === 'amount' && row.value === 0;
+}
+
+/** The target in force: the latest one set in or before `month`. Its own `month` says when it was set. */
 export function getSavingsTarget(month: string): SavingsTarget | null {
   assertMonth(month);
   const row = getDb()
     .select({ month: savingsTargets.month, mode: savingsTargets.mode, value: savingsTargets.value })
     .from(savingsTargets)
-    .where(eq(savingsTargets.month, month))
+    .where(lte(savingsTargets.month, month))
+    .orderBy(desc(savingsTargets.month))
+    .limit(1)
     .get();
-  return row ?? null;
+  return row === undefined || isNone(row) ? null : row;
 }
 
-/** Upsert on `month` (ruling T3/T4: one household, one row per month) -- a second save for the
- *  same month replaces it rather than adding a duplicate row. */
-export function saveSavingsTarget(input: SavingsTarget, at: Date = new Date()): void {
-  assertTarget(input);
-  const db = getDb();
+function writeRow(input: SavingsTarget, at: Date): void {
   const timestamp = nowIso(at);
-  const existing = db.select({ month: savingsTargets.month }).from(savingsTargets).where(eq(savingsTargets.month, input.month)).get();
-
-  if (existing) {
-    db.update(savingsTargets)
-      .set({ mode: input.mode, value: input.value, updatedAt: timestamp })
-      .where(eq(savingsTargets.month, input.month))
-      .run();
-    return;
-  }
-
-  db.insert(savingsTargets)
+  getDb()
+    .insert(savingsTargets)
     .values({ month: input.month, mode: input.mode, value: input.value, createdAt: timestamp, updatedAt: timestamp })
+    .onConflictDoUpdate({
+      target: savingsTargets.month,
+      set: { mode: input.mode, value: input.value, updatedAt: timestamp },
+    })
     .run();
 }
 
-export function deleteSavingsTarget(month: string): boolean {
-  assertMonth(month);
-  const result = getDb().delete(savingsTargets).where(eq(savingsTargets.month, month)).run();
-  return Number(result.changes ?? 0) > 0;
+/** One household, one row per month: a second save for the same month replaces it. */
+export function saveSavingsTarget(input: SavingsTarget, at: Date = new Date()): void {
+  assertTarget(input);
+  writeRow(input, at);
 }
 
-/**
- * Ruling T4 (copy-forward, the same idiom Budgets' "Copy previous month" already uses). Returns
- * false -- writes nothing -- when the previous month has no target at all, so a caller can tell
- * "nothing to copy" apart from "copied successfully".
- */
-export function copySavingsTargetForward(month: string, at: Date = new Date()): boolean {
-  assertMonth(month);
-  const previous = getSavingsTarget(addMonths(month, -1));
-  if (previous === null) return false;
-  saveSavingsTarget({ month, mode: previous.mode, value: previous.value }, at);
-  return true;
+/** No target from `month` on. Months before it keep the one they had. */
+export function clearSavingsTarget(month: string, at: Date = new Date()): void {
+  if (getSavingsTarget(month) === null) return;
+  writeRow({ month, mode: 'amount', value: 0 }, at);
 }
 
 /** Percent applied to this month's income, or the fixed amount. null when there is no target, or
@@ -143,16 +137,18 @@ export function savingsTargetsFor(rows: { month: string; incomeCents: number }[]
   const result = new Map<string, number | null>();
   if (rows.length === 0) return result;
 
-  const stored = new Map<string, SavingsTarget>();
-  for (const row of getDb()
+  const last = rows.reduce((latest, row) => (row.month > latest ? row.month : latest), rows[0].month);
+  const stored = getDb()
     .select({ month: savingsTargets.month, mode: savingsTargets.mode, value: savingsTargets.value })
     .from(savingsTargets)
-    .where(inArray(savingsTargets.month, rows.map((row) => row.month)))
-    .all()) {
-    stored.set(row.month, row);
-  }
+    .where(lte(savingsTargets.month, last))
+    .orderBy(desc(savingsTargets.month))
+    .all();
 
-  for (const row of rows) result.set(row.month, resolveTargetCents(stored.get(row.month) ?? null, row.incomeCents));
+  for (const row of rows) {
+    const inForce = stored.find((candidate) => candidate.month <= row.month);
+    result.set(row.month, resolveTargetCents(inForce && !isNone(inForce) ? inForce : null, row.incomeCents));
+  }
   return result;
 }
 

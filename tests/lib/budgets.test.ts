@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
-import { budgetFigureSeries, budgetLines, budgetProgress, budgetTotals, categorySpend, categorySpendWithRollupSeries, categoryTransactions, uncategorizedSpend, clearBudget, copyBudgetsFromPreviousMonth, effectiveBudget, flattenBudgetRows, resolveBudget, saveBudgetRow, setRollover, upsertBudget } from '@/lib/budgets';
+import { budgetFigureSeries, budgetLines, budgetProgress, budgetTotals, categorySpend, categorySpendWithRollupSeries, categoryTransactions, uncategorizedSpend, clearBudget, effectiveBudget, flattenBudgetRows, resolveBudget, saveBudgetRow, setRollover, upsertBudget } from '@/lib/budgets';
 import { archiveCategory } from '@/lib/categories';
 import { nowIso } from '@/lib/clock';
 import { assignTransactionToLoan } from '@/lib/loans';
@@ -308,7 +308,7 @@ describe('uncategorizedSpend', () => {
     spend({ categoryId: groceries, amountCents: -3000 });
     spend({ categoryId: null, amountCents: -7000, date: '2026-02-27' });
     addSplitParts(spend({ categoryId: null, amountCents: -6000 }), groceries, [-4000, -2000]);
-    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 5750, count: 2, queueShowsSameRows: false });
+    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 5750, count: 2, allInReview: true });
   });
 
   it('leaves out money lent on a loan, which is not spending (SPEND_ROW_WHERE)', () => {
@@ -317,7 +317,7 @@ describe('uncategorizedSpend', () => {
     const payout = spend({ categoryId: null, amountCents: -50000 });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: payout, itemId: lent });
     spend({ categoryId: null, amountCents: -800 });
-    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 800, count: 1, queueShowsSameRows: true });
+    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 800, count: 1, allInReview: true });
   });
 
   it('a personal scope counts that person only; the household counts everyone', () => {
@@ -325,8 +325,8 @@ describe('uncategorizedSpend', () => {
     spend({ categoryId: null, amountCents: -1000, attributedUserId: alice });
     spend({ categoryId: null, amountCents: -2000, attributedUserId: bob });
     spend({ categoryId: null, amountCents: -3000 });
-    expect(uncategorizedSpend('2026-03', { scope: 'personal', attributedUserId: alice }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 1000, count: 1, queueShowsSameRows: true });
-    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 6000, count: 3, queueShowsSameRows: true });
+    expect(uncategorizedSpend('2026-03', { scope: 'personal', attributedUserId: alice }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 1000, count: 1, allInReview: true });
+    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({ totalCents: 6000, count: 3, allInReview: true });
   });
 
   it('a self viewer reads only their own rows, whatever scope is asked for', () => {
@@ -334,59 +334,20 @@ describe('uncategorizedSpend', () => {
     spend({ categoryId: null, amountCents: -1000, attributedUserId: alice });
     spend({ categoryId: null, amountCents: -2000, attributedUserId: bob });
     const self: Viewer = { id: alice, role: 'member', visibility: 'self' };
-    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, self)).toEqual({ totalCents: 1000, count: 1, queueShowsSameRows: false });
-    expect(uncategorizedSpend('2026-03', { scope: 'personal', attributedUserId: bob }, self)).toEqual({ totalCents: 0, count: 0, queueShowsSameRows: false });
+    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, self)).toEqual({ totalCents: 1000, count: 1, allInReview: false });
+    expect(uncategorizedSpend('2026-03', { scope: 'personal', attributedUserId: bob }, self)).toEqual({ totalCents: 0, count: 0, allInReview: false });
   });
 
-  /** Spec 2026-10-21 (fix from Budgets) §2.7. */
-  it('says the review queue shows the same rows only when no counted row is loan-linked and no uncategorized deposit sits in the month', () => {
+  it('says whether Review lists every one of them: a loan repayment is counted here and hidden there', () => {
     const { spend, alice } = setup();
     const ask = () => uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER);
-    // (a) two uncategorized spends: the queue lists exactly them
     spend({ categoryId: null, amountCents: -2300 });
-    spend({ categoryId: null, amountCents: -1150 });
-    expect(ask()).toEqual({ totalCents: 3450, count: 2, queueShowsSameRows: true });
-    // (b) a counted repayment on a loan owed is hidden by the queue
+    // Money in with no category is Review's too, and changes nothing here.
+    spend({ categoryId: null, amountCents: 2500 });
+    expect(ask()).toEqual({ totalCents: 2300, count: 1, allInReview: true });
     const repayment = spend({ categoryId: null, amountCents: -18000 });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId: seedLoanItem(alice, 'owed') });
-    expect(ask()).toEqual({ totalCents: 21450, count: 3, queueShowsSameRows: false });
-  });
-
-  it('an uncategorized deposit in the month alone makes the queue show more than the card counts', () => {
-    const { spend } = setup();
-    const ask = () => uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER);
-    spend({ categoryId: null, amountCents: -2300 });
-    spend({ categoryId: null, amountCents: -1150 });
-    spend({ categoryId: null, amountCents: 2500 });
-    expect(ask()).toEqual({ totalCents: 3450, count: 2, queueShowsSameRows: false });
-  });
-
-  it('a zero-amount uncategorized row alone makes the queue show more than the card counts', () => {
-    const { spend } = setup();
-    spend({ categoryId: null, amountCents: -2300 });
-    spend({ categoryId: null, amountCents: 0 });
-    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER)).toEqual({
-      totalCents: 2300,
-      count: 1,
-      queueShowsSameRows: false,
-    });
-  });
-
-  it('a deposit in another month, another person or a transfer does not count against the flag', () => {
-    const { spend, alice, bob } = setup();
-    spend({ categoryId: null, amountCents: -2300, attributedUserId: alice });
-    spend({ categoryId: null, amountCents: 2500, date: '2026-02-27', attributedUserId: alice });
-    spend({ categoryId: null, amountCents: 2500, isTransfer: true, attributedUserId: alice });
-    spend({ categoryId: null, amountCents: 2500, attributedUserId: bob });
-    expect(uncategorizedSpend('2026-03', { scope: 'personal', attributedUserId: alice }, HOUSEHOLD_VIEWER).queueShowsSameRows).toBe(true);
-    expect(uncategorizedSpend('2026-03', { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER).queueShowsSameRows).toBe(false);
-  });
-
-  it('a self viewer never gets the queue, because the page ignores review mode for them', () => {
-    const { spend, alice } = setup();
-    spend({ categoryId: null, amountCents: -2300, attributedUserId: alice });
-    const self: Viewer = { id: alice, role: 'member', visibility: 'self' };
-    expect(uncategorizedSpend('2026-03', { scope: 'personal', attributedUserId: alice }, self).queueShowsSameRows).toBe(false);
+    expect(ask()).toEqual({ totalCents: 20300, count: 2, allInReview: false });
   });
 
   it('a personal scope needs a person', () => {
@@ -434,7 +395,7 @@ describe('the Not categorized yet card and its Categorize link list the same row
     const { repayment } = fixture();
     const card = uncategorizedSpend(MONTH, { scope: 'household', attributedUserId: null }, HOUSEHOLD_VIEWER);
     const listed = destination(null, HOUSEHOLD_VIEWER);
-    expect(card).toEqual({ totalCents: 31500 + 1875 + 2640 + 990, count: 4, queueShowsSameRows: false });
+    expect(card).toEqual({ totalCents: 31500 + 1875 + 2640 + 990, count: 4, allInReview: false });
     expect(listed.total).toBe(card.count);
     expect(-listed.outCents).toBe(card.totalCents);
     expect(listed.rows.map((row) => row.id)).toContain(repayment);
@@ -443,7 +404,7 @@ describe('the Not categorized yet card and its Categorize link list the same row
   it('one person: the count equals the rows listed, for a household viewer and for that person seeing only their own', () => {
     const { alice, repayment } = fixture();
     const card = uncategorizedSpend(MONTH, { scope: 'personal', attributedUserId: alice }, HOUSEHOLD_VIEWER);
-    expect(card).toEqual({ totalCents: 31500 + 1875, count: 2, queueShowsSameRows: false });
+    expect(card).toEqual({ totalCents: 31500 + 1875, count: 2, allInReview: false });
     const listed = destination(alice, HOUSEHOLD_VIEWER);
     expect(listed.total).toBe(card.count);
     expect(-listed.outCents).toBe(card.totalCents);
@@ -575,52 +536,6 @@ describe('budgetProgress', () => {
     spend({ categoryId: coffee, amountCents: -1000 });
     const rows = budgetProgress('2026-03');
     expect(rows.flatMap((r) => r.children).some((c) => c.categoryId === coffee)).toBe(true);
-  });
-});
-
-describe('copyBudgetsFromPreviousMonth', () => {
-  it('writes rows at the viewed month for everything that resolved last month', () => {
-    const { db, sqlite } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    const coffee = categoryIdByName(db, 'Coffee');
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-02', amountCents: 80000 });
-    upsertBudget({ scope: 'household', userId: null, categoryId: coffee, month: '2026-01', amountCents: 5000 });
-
-    expect(copyBudgetsFromPreviousMonth('2026-03', 'household', null)).toBe(2);
-    const rows = sqlite.prepare("select category_id, amount_cents from budgets where effective_month = '2026-03' order by category_id").all();
-    expect(rows).toHaveLength(2);
-    expect(resolveBudget('household', null, groceries, '2026-03')).toBe(80000);
-  });
-
-  it('copies an ARCHIVED category’s limit too, matching what budgetProgress surfaces', () => {
-    const { db, sqlite } = setup();
-    const kids = categoryIdByName(db, 'Groceries');
-    upsertBudget({ scope: 'household', userId: null, categoryId: kids, month: '2026-02', amountCents: 30000 });
-    sqlite.prepare('update categories set is_archived = 1 where id = ?').run(kids);
-
-    // budgetProgress keeps rendering an archived category that still carries spend, so
-    // dropping its limit here would have silently reclassified budgeted spend as
-    // unbudgeted the month after somebody archived it.
-    expect(copyBudgetsFromPreviousMonth('2026-03', 'household', null)).toBe(1);
-    expect(resolveBudget('household', null, kids, '2026-03')).toBe(30000);
-  });
-
-  it('does not copy a cleared budget', () => {
-    const { db } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-01', amountCents: 80000 });
-    clearBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-02' });
-    expect(copyBudgetsFromPreviousMonth('2026-03', 'household', null)).toBe(0);
-  });
-
-  it('overwrites an existing row for the viewed month', () => {
-    const { db, sqlite } = setup();
-    const groceries = categoryIdByName(db, 'Groceries');
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-02', amountCents: 80000 });
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-03', amountCents: 10000 });
-    copyBudgetsFromPreviousMonth('2026-03', 'household', null);
-    expect(resolveBudget('household', null, groceries, '2026-03')).toBe(80000);
-    expect((sqlite.prepare('select count(*) as c from budgets').get() as { c: number }).c).toBe(2);
   });
 });
 
@@ -1099,17 +1014,6 @@ describe('one budget total: the "Everything else" row', () => {
     saveBudgetRow({ scope: 'personal', userId: f.alice, categoryId: f.food, month: MONTH, amountCents: 2_000 });
     expect(f.read().figures[2]).toBe(10_000);
     expect(budgetTotals(budgetProgress(MONTH, 'personal', f.alice)).budgetedLimitCents).toBe(2_000);
-  });
-
-  it('copying last month brings each row over beside a child budgeted this month', () => {
-    const f = family();
-    f.stored(f.food, 100_000, '2026-02');
-    f.stored(f.groceries, 60_000, '2026-02');
-    f.save(f.groceries, null, MONTH);
-    f.save(f.food, null, MONTH);
-    f.save(f.restaurants, 25_000, MONTH);
-    expect(copyBudgetsFromPreviousMonth(MONTH, 'household', null)).toBe(2);
-    expect(f.read().figures).toEqual([60_000, 25_000, 40_000, 125_000]);
   });
 
   it('rollover on a parent saves up for its own row, not for its children', () => {

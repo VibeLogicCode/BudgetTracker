@@ -31,7 +31,7 @@ const place = (id: PlaceId, Icon: NavItem['Icon'], also: readonly string[] = [])
 export const NAV: readonly NavItem[] = [
   place('home', DashboardIcon),
   place('transactions', TransactionsIcon, ['/import']),
-  place('budget', BudgetsIcon, ['/goals']),
+  place('budget', BudgetsIcon),
   place('bills', BillsIcon),
   place('reports', ReportsIcon),
   place('settings', SettingsIcon),

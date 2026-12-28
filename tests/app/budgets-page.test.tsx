@@ -1,356 +1,268 @@
 // @vitest-environment jsdom
-import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
-import { sql } from 'drizzle-orm';
-import { render, cleanup, screen } from '@testing-library/react';
-import type { Db } from '@/db/client';
-import { nowIso } from '@/lib/clock';
-import { upsertBudget, setRollover } from '@/lib/budgets';
-import { addMonths, currentMonth, todayIso } from '@/lib/dates';
-// Lane 1 (src/lib/savings-target.ts): not mocked, real DB, same as every other lib import in
-// this file.
-import { saveSavingsTarget } from '@/lib/savings-target';
-import { setBudgetCategory } from '@/lib/warranty/items';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { budgetHousehold, NOW, textOf } from '../helpers/budget-page';
+import type { SessionUser } from '@/lib/auth/session';
+import { setRollover } from '@/lib/budgets';
+import { assignTransactionToLoan } from '@/lib/loans';
+import { setPersonalBudgets } from '@/lib/personal-budgets';
+import { PLACES } from '@/lib/places';
 import { addInstallment } from '@/lib/warranty/installments';
-import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
+import { setBudgetCategory } from '@/lib/warranty/items';
+import { addItem } from '../helpers/items';
 
-/**
- * v1.13.0 rulings R2 and R11 / micro-ruling M9. No budgets-page.test.tsx existed before this task
- * (confirmed: neither in the working tree nor anywhere in git history) despite the brief calling
- * this a "Modify" -- this is a new file. Follows the same render-the-real-page-with-a-seeded-db
- * pattern as tests/app/dashboard.test.tsx.
- */
-
-const currentUser = vi.hoisted(() => ({
-  value: {
-    id: 0,
-    name: '',
-    username: '',
-    role: 'admin' as 'admin' | 'member',
-    visibility: 'household' as 'household' | 'self',
+let user: SessionUser;
+let origin = 'http://nas.local:3000';
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('@/lib/auth/session', () => ({ requireUser: async () => user }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ origin, host: 'nas.local:3000' }) }));
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  redirect: (href: string) => {
+    throw new Error(`redirect ${href}`);
   },
+  useRouter: () => router,
 }));
 
-vi.mock('@/lib/auth/session', () => ({
-  requireUser: async () => currentUser.value,
-}));
-
-afterEach(cleanup);
-
-function insertBillType(db: Db, name: string): number {
-  const row = db.get<{ id: number }>(sql`
-    insert into warranty_item_types (name, kind, is_subscription, created_at)
-    values (${name}, 'bill', 0, ${nowIso()})
-    returning id`);
-  return row.id;
-}
-
-function insertBillItem(db: Db, over: { ownerUserId: number; typeId: number; name: string }): number {
-  const row = db.get<{ id: number }>(sql`
-    insert into warranty_items (name, purchase_date, is_lifetime, owner_user_id, type_id, created_at, updated_at)
-    values (${over.name}, '2024-01-15', 0, ${over.ownerUserId}, ${over.typeId}, ${nowIso()}, ${nowIso()})
-    returning id`);
-  return row.id;
-}
-
-// Pin Date (only) so a run that crosses local midnight or a month end cannot disagree with itself.
-vi.useFakeTimers({ now: new Date('2026-03-18T16:00:00.000Z'), toFake: ['Date'] });
-afterAll(() => vi.useRealTimers());
-
-describe('BudgetsPage (rulings R2, R11 / M9)', () => {
-  let t: TestDb | null = null;
-  afterEach(() => {
-    t?.cleanup();
-    t = null;
+let h: ReturnType<typeof budgetHousehold>;
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  origin = 'http://nas.local:3000';
+  router.push.mockClear();
+  h = budgetHousehold((next) => {
+    user = next;
   });
+});
+afterEach(() => {
+  cleanup();
+  h.t.cleanup();
+  vi.useRealTimers();
+});
 
-  const month = currentMonth();
-  const prevMonth = addMonths(month, -1);
-  const today = todayIso();
+const group = (name: string) => screen.getByRole('group', { name });
+const unfold = (name: string) => fireEvent.click(within(group(name)).getByRole('button', { name }));
+/** The line of a block that holds this category. */
+const lineOf = (name: string) => screen.getByRole('button', { name }).closest('.min-h-12') as HTMLElement;
+const overPart = (element: HTMLElement) => element.querySelector('[data-part="over"]');
 
-  async function setup() {
-    t = createSeededTestDb();
-    const db = t.db;
-    const adultId = insertTestUser(db, { name: 'Adult', username: 'adult', role: 'admin' });
-    const childId = insertTestUser(db, { name: 'Kid', username: 'kid', role: 'member' });
-    insertTestAccount(db, { name: 'Chequing', ownerUserId: adultId });
-
-    // Ruling R11 / M9: a household bill linked to a category, with a carry accumulated from
-    // last month's underspend, so this month's row can say what it is saving for.
-    const propertyTaxCategoryId = categoryIdByName(db, 'Property Tax');
-    const billType = insertBillType(db, 'Property tax bill');
-    const itemId = insertBillItem(db, { ownerUserId: adultId, typeId: billType, name: 'Property tax' });
-    setBudgetCategory(itemId, propertyTaxCategoryId);
-    addInstallment({ itemId, dueDate: '2099-06-30', amountCents: 180000 });
-    upsertBudget({ scope: 'household', userId: null, categoryId: propertyTaxCategoryId, month: prevMonth, amountCents: 100000 });
-    setRollover({ scope: 'household', userId: null, categoryId: propertyTaxCategoryId, enabled: true, startMonth: prevMonth });
-    db.get<{ id: number }>(sql`
-      insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, is_transfer, created_by, created_at, updated_at)
-      values (
-        (select id from accounts limit 1), ${`${prevMonth}-10`}, 'X', 'X', -55000, ${propertyTaxCategoryId}, 'manual', 0, ${adultId}, ${nowIso()}, ${nowIso()}
-      ) returning id`);
-
-    return { adultId, childId };
-  }
-
-  it('a household viewer sees the Household card, both personal sections, and the sinking-fund line', async () => {
-    const { adultId, childId } = await setup();
-    currentUser.value = { id: adultId, name: 'Adult', username: 'adult', role: 'admin', visibility: 'household' };
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-
-    expect(container.textContent).toContain('Household —');
-    // Section headings, not a plain text search -- "Kids" (a seeded category cell) would
-    // otherwise collide with a prefix match on "Kid".
-    expect(screen.getByRole('heading', { name: 'Adult (you)' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Kid' })).toBeTruthy();
-    // Ruling R11: "Accumulating for <bill> — $X of $Y by <date>", from sinkingFundsFor.
-    expect(container.textContent).toContain('Accumulating for Property tax');
-    expect(container.textContent).toContain('$450.00 of $1,800.00 by 2099-06-30');
-    void childId;
-  });
-
-  it('a self viewer sees no Household card and only their own personal section', async () => {
-    const { adultId, childId } = await setup();
-    currentUser.value = { id: childId, name: 'Kid', username: 'kid', role: 'member', visibility: 'self' };
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-
-    expect(container.textContent).not.toContain('Household —');
-    expect(screen.queryByRole('heading', { name: /Adult/ })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Kid (you)' })).toBeTruthy();
-    void adultId;
-    void today;
-  });
-
-  // Lane 3 item 3 / ruling T3: household scope only -- same R2 gate as the Household card
-  // itself, since a self viewer has no household scope to set a target for.
-  it('a household viewer sees the savings target control; a self viewer does not', async () => {
-    const { adultId, childId } = await setup();
-    currentUser.value = { id: adultId, name: 'Adult', username: 'adult', role: 'admin', visibility: 'household' };
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { unmount } = render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-    expect(screen.getByText('Savings target')).toBeTruthy();
-    unmount();
-
-    currentUser.value = { id: childId, name: 'Kid', username: 'kid', role: 'member', visibility: 'self' };
-    render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-    expect(screen.queryByText('Savings target')).toBeNull();
-  });
-
-  it('a set target resolves for the viewed month, and Copy previous month brings it forward', async () => {
-    const { adultId } = await setup();
-    currentUser.value = { id: adultId, name: 'Adult', username: 'adult', role: 'admin', visibility: 'household' };
-    saveSavingsTarget({ month: prevMonth, mode: 'percent', value: 20 });
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({ month: prevMonth }) }));
-    // Provisional-until-close wording (ruling T5) -- the exact resolved dollar figure is Lane
-    // 1's own math to test; this just proves the page wired the real target through.
-    expect(container.textContent).toContain('20% of income');
+describe('who may open it', () => {
+  it.each<Record<string, string>>([{}, { tab: 'goals' }])('sends a self-only member to Home: %j', async (params) => {
+    h.as('riley');
+    await expect(h.open(params)).rejects.toThrow('redirect /dashboard');
   });
 });
 
-/** Spec 2026-10-21 §2.2, against the real page and a seeded database. */
-describe('BudgetsPage — Not categorized yet', () => {
-  let t: TestDb | null = null;
-  afterEach(() => { t?.cleanup(); t = null; });
+describe('the rows', () => {
+  it('draws one block per group, its categories inside, and says what is left', async () => {
+    h.spend('Groceries', 420_00);
+    h.spend('Coffee', 12_40);
+    h.spend('Utilities', 90_00);
+    h.budget('Groceries', 600_00);
+    h.budget('Utilities', 150_00);
+    await h.open();
 
-  function seed() {
-    t = createSeededTestDb();
-    const db = t.db;
-    const adultId = insertTestUser(db, { name: 'Adult', username: 'adult', role: 'admin' });
-    const kidId = insertTestUser(db, { name: 'Kid', username: 'kid', role: 'member' });
-    insertTestAccount(db, { name: 'Chequing', ownerUserId: adultId });
-    const groceries = categoryIdByName(db, 'Groceries');
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-03', amountCents: 50000 });
-    const add = (amountCents: number, over: { categoryId?: number | null; attributedUserId?: number | null; isTransfer?: boolean } = {}) =>
-      db.get<{ id: number }>(sql`
-        insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, is_transfer, attributed_user_id, created_by, created_at, updated_at)
-        values ((select id from accounts limit 1), '2026-03-12', 'X', 'X', ${amountCents}, ${over.categoryId ?? null}, 'none', ${over.isTransfer ? 1 : 0}, ${over.attributedUserId ?? null}, ${adultId}, ${nowIso()}, ${nowIso()})
-        returning id`).id;
-    return { db, adultId, kidId, groceries, add };
-  }
-
-  it('shows uncategorized spending for the month on the household grid and in the header', async () => {
-    const { adultId, groceries, add } = seed();
-    add(-4500, { attributedUserId: adultId });
-    add(-1250);
-    add(-3000, { categoryId: groceries });
-    add(-9900, { isTransfer: true });
-    currentUser.value = { id: adultId, name: 'Adult', username: 'adult', role: 'admin', visibility: 'household' };
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({ month: '2026-03' }) }));
-    expect(screen.getByText('Not categorized yet')).toBeTruthy();
-    expect(screen.getByText('2 transactions')).toBeTruthy();
-    expect(container.textContent).toContain('$57.50 not categorized yet');
+    expect(screen.getAllByRole('group').map((block) => textOf(within(block).getByRole('heading', { level: 2 })))).toEqual(['Housing', 'Food']);
+    expect(textOf(group('Food'))).toContain('$432 spent');
+    unfold('Food');
+    expect(textOf(lineOf('Groceries'))).toBe('Groceries$420 spentof $600$180 left');
+    // No budget: what was spent, and nothing to measure it against.
+    expect(textOf(lineOf('Coffee'))).toBe('Coffee$12 spent');
+    expect(lineOf('Coffee').querySelector('[data-part]')).toBeNull();
+    expect(screen.queryByText('Restaurants')).toBeNull();
   });
 
-  it('leaves out a split row', async () => {
-    const { adultId, groceries, add } = seed();
-    const split = add(-6000);
-    t!.sqlite.prepare('insert into transaction_splits (txn_id, category_id, amount_cents, created_at) values (?, ?, ?, ?), (?, ?, ?, ?)')
-      .run(split, groceries, -4000, nowIso(), split, groceries, -2000, nowIso());
-    currentUser.value = { id: adultId, name: 'Adult', username: 'adult', role: 'admin', visibility: 'household' };
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    render(await BudgetsPage({ searchParams: Promise.resolve({ month: '2026-03' }) }));
-    expect(screen.queryByText('Not categorized yet')).toBeNull();
+  it('shows how far over a row went, and starts with its group open', async () => {
+    h.spend('Restaurants', 387_00);
+    h.spend('Groceries', 100_00);
+    h.spend('Utilities', 90_00);
+    h.budget('Restaurants', 250_00);
+    h.budget('Groceries', 600_00);
+    h.budget('Utilities', 150_00);
+    await h.open();
+
+    const over = within(lineOf('Restaurants')).getByText('$137 over');
+    expect(over.className).toContain('text-negative');
+    expect(overPart(lineOf('Restaurants'))).not.toBeNull();
+    expect(overPart(lineOf('Groceries'))).toBeNull();
+    expect(within(group('Food')).getByRole('button', { name: 'Food' }).getAttribute('aria-expanded')).toBe('true');
+    expect(within(group('Housing')).getByRole('button', { name: 'Housing' }).getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('a self viewer sees only their own uncategorized spending', async () => {
-    const { adultId, kidId, add } = seed();
-    add(-1000, { attributedUserId: kidId });
-    add(-2000, { attributedUserId: adultId });
-    currentUser.value = { id: kidId, name: 'Kid', username: 'kid', role: 'member', visibility: 'self' };
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({ month: '2026-03' }) }));
-    expect(screen.getByText('$10.00')).toBeTruthy();
-    expect(container.textContent).not.toContain('$30.00');
-    expect(container.textContent).not.toContain('$20.00');
+  it('keeps an archived category that was spent in, and says so', async () => {
+    h.spend('Gas', 40_00);
+    h.t.sqlite.prepare('update categories set is_archived = 1 where id = ?').run(h.category('Gas'));
+    await h.open();
+    unfold('Transport');
+    expect(textOf(lineOf('Gas'))).toBe('GasArchived$40 spent');
+  });
+
+  it('says what rolled over and what it is for', async () => {
+    const tax = h.category('Property Tax');
+    h.budget('Property Tax', 450_00, { month: '2026-02' });
+    setRollover({ scope: 'household', userId: null, categoryId: tax, enabled: true, startMonth: '2026-02' });
+    const bill = addItem('bill', { name: 'City tax', vendor: 'City', ownerUserId: h.alex.id });
+    setBudgetCategory(bill, tax);
+    addInstallment({ itemId: bill, dueDate: '2026-06-30', amountCents: 1800_00 });
+    await h.open();
+    unfold('Housing');
+    expect(textOf(lineOf('Property Tax'))).toBe('Property TaxIncludes $450 rolled over$0 spentof $900$900 left');
+    fireEvent.click(screen.getByRole('button', { name: 'Property Tax' }));
+    expect(screen.getByText('Saving up for City tax: $450 of $1,800 by Jun 30.')).toBeTruthy();
   });
 });
 
-/** v1.59.0 items 13-14: the income line, against the real page and a seeded database (clock pinned to 2026-03-18 above). */
-describe('BudgetsPage — the income line', () => {
-  let t: TestDb | null = null;
-  afterEach(() => { t?.cleanup(); t = null; });
+describe('the line on top', () => {
+  it('compares budgeted spending with the plan, and names the rest apart', async () => {
+    h.spend('Groceries', 420_00);
+    h.spend('Coffee', 12_00);
+    h.spend(null, 57_50);
+    h.budget('Groceries', 600_00);
+    const { container } = await h.open();
+    expect(textOf(container)).toContain('$420 spent of $600 planned, $180 left.');
+    expect(textOf(container)).toContain('$12 more went to categories without a budget.');
+    expect(textOf(container)).toContain('$58 more has no category yet. Review');
+    expect(screen.getByRole('link', { name: 'Review' }).getAttribute('href')).toBe(PLACES.review.href);
+  });
 
-  function seed() {
-    t = createSeededTestDb();
-    const db = t.db;
-    const alexId = insertTestUser(db, { name: 'Alex', username: 'alex', role: 'admin' });
-    const samId = insertTestUser(db, { name: 'Sam', username: 'sam', role: 'member' });
-    insertTestAccount(db, { name: 'Joint Chequing', ownerUserId: alexId });
-    const salary = categoryIdByName(db, 'Salary');
-    const groceries = categoryIdByName(db, 'Groceries');
-    const add = (date: string, amountCents: number, categoryId: number, attributedUserId: number | null) =>
-      db.run(sql`
-        insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, is_transfer, attributed_user_id, created_by, created_at, updated_at)
-        values ((select id from accounts limit 1), ${date}, 'MAPLE GROCER', 'MAPLE GROCER', ${amountCents}, ${categoryId}, 'manual', 0, ${attributedUserId}, ${alexId}, ${nowIso()}, ${nowIso()})`);
-    for (const month of ['2025-12', '2026-01', '2026-02', '2026-03']) {
-      add(`${month}-01`, 400000, salary, alexId);
-      add(`${month}-02`, 50000, salary, null);
-      add(`${month}-05`, -8800, groceries, samId);
-    }
-    upsertBudget({ scope: 'household', userId: null, categoryId: groceries, month: '2026-03', amountCents: 50000 });
-    upsertBudget({ scope: 'personal', userId: samId, categoryId: groceries, month: '2026-03', amountCents: 30000 });
-    return { alexId, samId };
-  }
+  it('points at the list when Review would not show all of it', async () => {
+    // A loan payment is spending, and Review leaves loan payments out.
+    const txnId = h.spend(null, 180_00);
+    const itemId = addItem('loan', { name: 'Car loan', ownerUserId: h.alex.id, loanDirection: 'owed' });
+    assignTransactionToLoan({ viewer: h.alex, txnId, itemId });
+    await h.open();
+    expect(screen.queryByRole('link', { name: 'Review' })).toBeNull();
+    const link = screen.getByRole('link', { name: 'See them' });
+    expect(link.getAttribute('href')).toMatch(/^\/transactions\?.*from=2026-03-01&to=2026-03-31/);
+  });
 
-  async function incomeProp(params: Record<string, string>) {
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const element = await BudgetsPage({ searchParams: Promise.resolve(params) });
-    render(element);
-    return (element.props as { income: Record<string, unknown> | null }).income;
-  }
+  it('says how far over the whole month is', async () => {
+    h.spend('Groceries', 700_00);
+    h.budget('Groceries', 600_00);
+    const { container } = await h.open();
+    expect(textOf(container)).toContain('$700 spent of $600 planned, $100 over.');
+  });
 
-  it('Household compares household limits with household income and spending', async () => {
-    const { alexId } = seed();
-    currentUser.value = { id: alexId, name: 'Alex', username: 'alex', role: 'admin', visibility: 'household' };
-    const income = await incomeProp({ month: '2026-03' });
-    expect(income).toMatchObject({
-      scopeLabel: 'Household',
-      attributedUserId: null,
-      incomeCents: 450000,
-      spendCents: 8800,
-      typicalMonths: ['2025-12', '2026-01', '2026-02'],
-      typicalIncomeCents: 450000,
-      budgetedLimitCents: 50000,
-      noAttributedIncome: false,
+  it('before the first budget it offers to set one, as the one filled button', async () => {
+    h.spend('Groceries', 420_00);
+    const { container } = await h.open();
+    expect(textOf(container)).toContain('$420 spent. No budget yet.');
+    expect(screen.getByRole('button', { name: 'Set a budget' }).className).toContain('btn--primary');
+  });
+
+  it('a month with nothing in it says so', async () => {
+    await h.open({ month: '2025-06' });
+    expect(screen.getByText('Nothing spent in June 2025.')).toBeTruthy();
+  });
+
+  it('a month it cannot read is this month', async () => {
+    h.spend('Groceries', 420_00);
+    const { container } = await h.open({ month: '2026-13' });
+    expect(textOf(container)).toContain('$420 spent');
+  });
+});
+
+describe('whose budget', () => {
+  it('has no person choice while personal budgets are off, whatever the address asks for', async () => {
+    h.spend('Groceries', 420_00);
+    h.budget('Groceries', 600_00);
+    h.budget('Groceries', 50_00, { person: 'sam' });
+    const { container } = await h.open({ person: String(h.sam.id) });
+    expect(screen.queryByLabelText('Whose budget')).toBeNull();
+    expect(textOf(container)).toContain('of $600 planned');
+  });
+
+  describe('with personal budgets on', () => {
+    beforeEach(() => {
+      setPersonalBudgets(true);
+      h.spend('Groceries', 420_00, { person: 'alex' });
+      h.spend('Groceries', 20_00, { person: 'sam' });
+      h.budget('Groceries', 600_00);
+      h.budget('Groceries', 50_00, { person: 'sam' });
     });
-    expect(screen.getByText('Household, March 2026: Money in $4,500.00 · Spent $88.00 · Net +$4,412.00')).toBeTruthy();
-  });
 
-  it("?person= compares that person's own limits with what is attributed to them, never the household's income", async () => {
-    const { alexId, samId } = seed();
-    currentUser.value = { id: alexId, name: 'Alex', username: 'alex', role: 'admin', visibility: 'household' };
-    const income = await incomeProp({ month: '2026-03', person: String(samId) });
-    expect(income).toMatchObject({
-      scopeLabel: 'Sam',
-      attributedUserId: samId,
-      incomeCents: 0,
-      spendCents: 8800,
-      typicalIncomeCents: 0,
-      budgetedLimitCents: 30000,
-      overTypicalByCents: null,
-      noAttributedIncome: true,
+    it('shows one person, and a new choice keeps the month', async () => {
+      const { container } = await h.open({ person: String(h.sam.id), month: '2026-03' });
+      expect(textOf(container)).toContain('$20 spent of $50 planned');
+      const pick = screen.getByLabelText('Whose budget') as HTMLSelectElement;
+      expect(pick.value).toBe(String(h.sam.id));
+      fireEvent.change(pick, { target: { value: '' } });
+      expect(router.push).toHaveBeenCalledWith('/budgets?month=2026-03', { scroll: false });
+      fireEvent.change(pick, { target: { value: String(h.alex.id) } });
+      expect(router.push).toHaveBeenLastCalledWith(`/budgets?month=2026-03&person=${h.alex.id}`, { scroll: false });
     });
-    expect(screen.getByText(/^No income is assigned to Sam yet in Dec-Feb\./)).toBeTruthy();
-    expect(screen.queryByText(/more than typical income/)).toBeNull();
-  });
 
-  it("a self viewer's props carry only their own figures, whatever the URL asks for", async () => {
-    const { alexId, samId } = seed();
-    currentUser.value = { id: samId, name: 'Sam', username: 'sam', role: 'member', visibility: 'self' };
-    const income = await incomeProp({ month: '2026-03', person: String(alexId) });
-    expect(income).toMatchObject({ scopeLabel: 'Sam', attributedUserId: samId, incomeCents: 0, spendCents: 8800, budgetedLimitCents: 30000 });
-    const serialized = JSON.stringify(income);
-    expect(serialized).not.toContain('450000');
-    expect(serialized).not.toContain('400000');
-    expect(serialized).not.toContain('50000');
+    it.each(['999', 'somebody', ''])('a person nobody is reads as the household: %j', async (person) => {
+      const { container } = await h.open({ person });
+      expect(textOf(container)).toContain('$440 spent of $600 planned');
+    });
+
+    it("a member edits the household's budget and their own, not somebody else's", async () => {
+      h.as('sam');
+      const mine = await h.open({ person: String(h.sam.id) });
+      expect(screen.getByRole('button', { name: 'Edit budget' })).toBeTruthy();
+      mine.unmount();
+      const all = await h.open();
+      expect(screen.getByRole('button', { name: 'Edit budget' })).toBeTruthy();
+      all.unmount();
+      await h.open({ person: String(h.alex.id) });
+      expect(screen.queryByRole('button', { name: /budget$/ })).toBeNull();
+    });
   });
 });
 
-/**
- * v1.62.0, the month check-in on the real page. The clock is moved inside each test (Date only is
- * faked) and put back on the file's 2026-03-18 afterwards. The oldest row sits in a partial
- * November, so the history is December to February.
- */
-describe('BudgetsPage — v1.62.0: where each budget is heading', () => {
-  let t: TestDb | null = null;
-  afterEach(() => {
-    t?.cleanup();
-    t = null;
-    vi.setSystemTime(new Date('2026-03-18T16:00:00.000Z'));
+describe('the purchases of a row', () => {
+  const purchases = (name: string) => screen.findByRole('list', { name: `${name} this month` });
+
+  it('lists them newest first, and opens one', async () => {
+    h.spend('Groceries', 40_00, { merchant: 'MAPLE GROCER', date: '2026-03-02' });
+    h.spend('Groceries', 12_50, { merchant: 'CORNER SHOP', date: '2026-03-11' });
+    h.spend('Groceries', 99_00, { date: '2026-02-11' });
+    await h.open();
+    unfold('Food');
+    const row = screen.getByRole('button', { name: 'Groceries' });
+    fireEvent.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    const list = await purchases('Groceries');
+    expect(within(list).getAllByRole('listitem').map(textOf)).toEqual(['Mar 11CORNER SHOP−$12.50', 'Mar 2MAPLE GROCER−$40.00']);
+
+    fireEvent.click(within(list).getByRole('button', { name: /CORNER SHOP/ }));
+    const panel = await screen.findByRole('dialog', { name: 'CORNER SHOP' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  function setup(opts: { firstRow?: string } = {}) {
-    t = createSeededTestDb();
-    const db = t.db;
-    const alexId = insertTestUser(db, { name: 'Alex', username: 'alex', role: 'admin' });
-    const accountId = insertTestAccount(db, { name: 'Chequing', ownerUserId: alexId });
-    const row = (date: string, cents: number, category: string, merchant: string) =>
-      db.run(sql`
-        insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, is_transfer, created_by, created_at, updated_at)
-        values (${accountId}, ${date}, ${merchant}, ${merchant}, ${cents}, ${categoryIdByName(db, category)}, 'manual', 0, ${alexId}, ${nowIso()}, ${nowIso()})`);
-    const firstRow = opts.firstRow ?? '2025-11-20';
-    row(firstRow, -1234, 'Coffee', 'CORNER CAFE');
-    for (const date of ['2025-12-01', '2026-01-01', '2026-02-01', '2026-03-01']) {
-      if (date > firstRow) row(date, -200000, 'Rent/Mortgage', 'CEDAR PROPERTY MGMT');
-    }
-    // On the parent: a child's own line lives in its parent's breakdown, the card carries the parent's.
-    upsertBudget({ scope: 'household', userId: null, categoryId: categoryIdByName(db, 'Housing'), month: '2026-03', amountCents: 210000 });
-    currentUser.value = { id: alexId, name: 'Alex', username: 'alex', role: 'admin', visibility: 'household' };
-  }
-
-  it('the rent case reads one rent on the 7th, with the sentence that explains it and no title', async () => {
-    vi.setSystemTime(new Date('2026-03-07T16:00:00.000Z'));
-    setup();
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-    const line = screen.getByText('Heading for $2,000.00');
-    expect(line.getAttribute('title')).toBeNull();
-    expect(container.textContent).not.toContain('On pace for');
-    expect(
-      screen.getByText(
-        'Where each budget is heading is what you have spent so far, plus bills and recurring charges still due this month, plus what you usually spend in the rest of the month over the last 3 full months.',
-      ),
-    ).toBeTruthy();
+  it('"Everything else" with a budget lists every category it answers for', async () => {
+    h.budget('Food', 200_00);
+    h.spend('Coffee', 5_00, { merchant: 'BEAN BAR' });
+    h.spend('Food', 8_00, { merchant: 'MARKET STALL' });
+    await h.open();
+    unfold('Food');
+    fireEvent.click(screen.getByRole('button', { name: 'Everything else in Food' }));
+    const list = await purchases('Everything else in Food');
+    expect(textOf(list)).toContain('BEAN BAR');
+    expect(textOf(list)).toContain('MARKET STALL');
   });
 
-  it('shows the heading line on the 2nd, where the straight-line pace waited for the 7th', async () => {
-    vi.setSystemTime(new Date('2026-03-02T16:00:00.000Z'));
-    setup();
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-    expect(screen.getByText('Heading for $2,000.00')).toBeTruthy();
+  it('starts with ten of a long list', async () => {
+    for (let day = 1; day <= 12; day += 1) h.spend('Coffee', 5_00, { date: `2026-03-${String(day).padStart(2, '0')}` });
+    await h.open();
+    unfold('Food');
+    fireEvent.click(screen.getByRole('button', { name: 'Coffee' }));
+    const list = await purchases('Coffee');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(10);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }));
+    expect(within(list).getAllByRole('listitem')).toHaveLength(12);
   });
 
-  it('short history late in the month: no check-in, so no sentence explaining one', async () => {
-    // February is the one full month, and it has no 30th: nothing says what the rest of March costs.
-    vi.setSystemTime(new Date('2026-03-30T16:00:00.000Z'));
-    setup({ firstRow: '2026-01-20' });
-    const { default: BudgetsPage } = await import('@/app/(app)/budgets/page');
-    const { container } = render(await BudgetsPage({ searchParams: Promise.resolve({}) }));
-    expect(container.textContent).not.toContain('Heading for');
-    expect(container.textContent).not.toContain('Where each budget is heading');
+  it('says why it could not read them, and tries again', async () => {
+    h.spend('Coffee', 5_00);
+    await h.open();
+    unfold('Food');
+    origin = 'http://elsewhere.example';
+    fireEvent.click(screen.getByRole('button', { name: 'Coffee' }));
+    const alert = await screen.findByRole('alert');
+    origin = 'http://nas.local:3000';
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(textOf(await purchases('Coffee'))).toContain('−$5.00');
   });
 });

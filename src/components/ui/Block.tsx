@@ -13,8 +13,11 @@ export function Block({
   sub,
   action,
   total,
+  cells,
+  barClassName = 'flex items-center gap-3',
   foldable = false,
   defaultOpen = true,
+  onFold,
   level = 3,
   children,
 }: {
@@ -25,8 +28,14 @@ export function Block({
   action?: ReactNode;
   /** A figure, right-aligned before the action. */
   total?: ReactNode;
+  /** Extra cells after the title, for a bar whose columns line up with its rows. */
+  cells?: ReactNode;
+  /** The bar's own layout. Replaces the default single line, as BlockRow's `className` does. */
+  barClassName?: string;
   foldable?: boolean;
   defaultOpen?: boolean;
+  /** Told each time it folds or unfolds, for rows that are fetched on opening. */
+  onFold?: (open: boolean) => void;
   /** The title's heading level: 2 directly under the page title, 3 under a section heading. */
   level?: 2 | 3;
   children?: ReactNode;
@@ -40,14 +49,17 @@ export function Block({
 
   return (
     <div role="group" aria-labelledby={`${id}-title`} data-block="" className="overflow-hidden rounded-lg bg-block">
-      <div className="flex min-h-12 items-center gap-3 bg-block-bar px-3.5 py-2 sm:px-4">
+      <div className={`min-h-12 bg-block-bar px-3.5 py-2 sm:px-4 ${barClassName}`}>
         {foldable ? (
           <Heading className="min-w-0 flex-1">
             <button
               type="button"
               aria-expanded={open}
               aria-controls={`${id}-rows`}
-              onClick={() => setOpen(!open)}
+              onClick={() => {
+                setOpen(!open);
+                onFold?.(!open);
+              }}
               className="group/fold flex min-h-11 w-full items-center gap-1.5 text-left sm:min-h-0"
             >
               <ExpandIcon
@@ -70,6 +82,7 @@ export function Block({
             {sub ? <p className={subClass}>{sub}</p> : null}
           </div>
         )}
+        {cells}
         {total !== undefined ? <span className="tabnum shrink-0 text-base font-bold text-ink">{total}</span> : null}
         {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
       </div>

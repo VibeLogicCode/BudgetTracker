@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createSeededTestDb, insertTestUser, type TestDb } from '../helpers/db';
-import { addContribution, createGoal, getGoal, listContributions } from '@/lib/goals';
+import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
+import { addContribution, createGoal, getGoal, listContributions, listGoals } from '@/lib/goals';
 
 let currentUser: { id: number; name: string; username: string; role: 'admin' | 'member'; visibility: 'household' | 'self' } = {
   id: 1,
@@ -23,39 +24,12 @@ vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
 
-// v1.20.0: createGoalAction's happy path now redirects to /goals instead of returning a
-// message (see actions.ts's own comment on that change) -- the same shape createWarrantyAction
-// already uses, and the same test double warranties-actions.test.ts mocks redirect() with, so a
-// thrown redirect can be told apart from an unrelated thrown error.
-class RedirectSignal extends Error {
-  constructor(readonly to: string) {
-    super(`NEXT_REDIRECT:${to}`);
-  }
-}
-
-vi.mock('next/navigation', () => ({
-  redirect: (to: string) => {
-    throw new RedirectSignal(to);
-  },
-}));
-
-/** Runs a redirecting action and returns the path it redirected to. */
-async function redirectPath(run: () => Promise<unknown>): Promise<string> {
-  try {
-    await run();
-  } catch (error) {
-    if (error instanceof RedirectSignal) return error.to;
-    throw error;
-  }
-  throw new Error('expected a redirect');
-}
-
 import {
   addContributionAction,
   archiveGoalAction,
   createGoalAction,
   deleteContributionAction,
-} from '@/app/(app)/goals/actions';
+} from '@/app/(app)/budgets/goal-actions';
 
 const SAME_ORIGIN = new Headers({ origin: 'http://nas.local:3000', host: 'nas.local:3000' });
 const CROSS_ORIGIN = new Headers({ origin: 'http://evil.local', host: 'nas.local:3000' });
@@ -106,26 +80,23 @@ describe('createGoalAction', () => {
   it("lets an admin create a goal owned by another member", async () => {
     const { admin, bob } = setup();
     currentUser = { id: admin, name: 'Admin', username: 'admin', role: 'admin', visibility: 'household' };
-    const to = await redirectPath(() =>
-      createGoalAction({}, formData({ name: 'Trip', target: '500.00', targetDate: '', owner: String(bob) })),
-    );
-    expect(to).toBe('/goals');
+    const result = await createGoalAction({}, formData({ name: 'Trip', target: '500.00', targetDate: '', owner: String(bob) }));
+    expect(result.message).toBe('Goal added.');
+    expect(listGoals({}, currentUser)).toMatchObject([{ name: 'Trip', ownerUserId: bob, targetCents: 50000 }]);
   });
 
   it('happy path: a member creates their own goal and a shared goal', async () => {
     const { alice } = setup();
-    const ownTo = await redirectPath(() =>
-      createGoalAction(
-        {},
-        formData({ name: 'New bike', target: '1500.00', targetDate: '2026-12-01', owner: String(alice) }),
-      ),
+    await createGoalAction({}, formData({ name: 'New bike', target: '1500.00', targetDate: '2026-12-01', owner: String(alice) }));
+    await createGoalAction({}, formData({ name: 'Emergency fund', target: '10000.00', targetDate: '', owner: 'shared' }));
+    const made = listGoals({}, currentUser).map(({ name, ownerUserId, targetDate }) => ({ name, ownerUserId, targetDate }));
+    expect(made).toHaveLength(2);
+    expect(made).toEqual(
+      expect.arrayContaining([
+        { name: 'New bike', ownerUserId: alice, targetDate: '2026-12-01' },
+        { name: 'Emergency fund', ownerUserId: null, targetDate: null },
+      ]),
     );
-    expect(ownTo).toBe('/goals');
-
-    const sharedTo = await redirectPath(() =>
-      createGoalAction({}, formData({ name: 'Emergency fund', target: '10000.00', targetDate: '', owner: 'shared' })),
-    );
-    expect(sharedTo).toBe('/goals');
   });
 });
 
@@ -182,6 +153,8 @@ describe('addContributionAction', () => {
     );
     expect(ownResult.message).toBeTruthy();
     expect(getGoal(own, currentUser)!.savedCents).toBe(2500);
+    // What its Undo needs.
+    expect(ownResult.contributionId).toBe(listContributions(own, currentUser)[0]?.id);
 
     const shared = createGoal({ name: 'Emergency fund', ownerUserId: null, targetCents: 100000, targetDate: null });
     const sharedResult = await addContributionAction(
@@ -190,6 +163,30 @@ describe('addContributionAction', () => {
     );
     expect(sharedResult.message).toBeTruthy();
     expect(getGoal(shared, currentUser)!.savedCents).toBe(1000);
+  });
+});
+
+describe('a self-only member changes no goal', () => {
+  it('refuses all four, their own goal included', async () => {
+    const { alice } = setup();
+    const goalId = createGoal({ name: 'Trip', ownerUserId: alice, targetCents: 100000, targetDate: null });
+    const contributionId = addContribution({ goalId, userId: alice, amountCents: 3000, date: '2026-08-05' });
+    currentUser = { ...currentUser, visibility: 'self' };
+    const form = formData({
+      goalId: String(goalId),
+      contributionId: String(contributionId),
+      archived: '1',
+      name: 'Skates',
+      owner: String(alice),
+      target: '90',
+      amount: '5',
+      date: '2026-08-05',
+    });
+    for (const action of [createGoalAction, addContributionAction, archiveGoalAction, deleteContributionAction]) {
+      expect(await action({}, form)).toEqual({ error: SELF_ONLY_ERROR });
+    }
+    expect(listGoals({}, currentUser)).toHaveLength(1);
+    expect(getGoal(goalId, currentUser)!.savedCents).toBe(3000);
   });
 });
 
@@ -278,7 +275,7 @@ describe('deleteContributionAction', () => {
       {},
       formData({ goalId: String(goalId), contributionId: String(contributionId) }),
     );
-    expect(result.message).toMatch(/removed/i);
+    expect(result.message).toMatch(/deleted/i);
     expect(listContributions(goalId, currentUser)).toHaveLength(0);
   });
 
@@ -290,7 +287,7 @@ describe('deleteContributionAction', () => {
       {},
       formData({ goalId: String(goalId), contributionId: String(contributionId) }),
     );
-    expect(result.message).toMatch(/removed/i);
+    expect(result.message).toMatch(/deleted/i);
     expect(listContributions(goalId, currentUser)).toHaveLength(0);
   });
 });

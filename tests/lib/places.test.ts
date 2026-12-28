@@ -61,6 +61,10 @@ describe('old addresses', () => {
     expect(OLD_ADDRESSES).toContainEqual({ source: '/review', destination: PLACES.review.href });
   });
 
+  it('sends the old goals pages to the Goals tab', () => {
+    for (const source of ['/goals', '/goals/new']) expect(OLD_ADDRESSES).toContainEqual({ source, destination: PLACES.goals.href });
+  });
+
   it('sends each old bills, loans and insights address to its new page', () => {
     const to = (source: string) => OLD_ADDRESSES.find((entry) => entry.source === source)?.destination;
     expect(to('/warranties')).toBe('/bills');

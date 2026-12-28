@@ -34,8 +34,6 @@ export const DEFAULT_PAGES = [
   '/transactions',
   '/budgets',
   '/reports',
-  '/goals',
-  '/goals/new',
   '/import',
   '/import/wizard',
   '/bills',
@@ -84,6 +82,8 @@ export const SPECIAL_PAGES = [
   // src/app/(app)/bills/[id]/page.tsx: an id matching no row calls notFound().
   ['/bills/999999', [307], [404]],
   // src/lib/old-addresses.ts: a bookmark from before the move, answered by next.config.ts.
+  ['/goals', [307], [307]],
+  ['/goals/new', [307], [307]],
   ['/warranties', [307], [307]],
   ['/insights', [307], [307]],
 ];
