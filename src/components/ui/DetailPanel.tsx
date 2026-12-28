@@ -81,7 +81,7 @@ function PanelBeside({ title, onClose, footer, children }: DetailPanelProps) {
       onKeyDown={onKeyDown}
       className="sticky top-5 flex max-h-[calc(100dvh-2.5rem)] flex-col rounded-lg bg-rail outline-none"
     >
-      <div className="flex items-start gap-2 px-4.5 pt-4">
+      <div className="flex items-baseline gap-2 px-4.5 pt-4">
         <h2 id={id} className="min-w-0 flex-1 text-lg font-semibold wrap-anywhere text-ink">
           {title}
         </h2>

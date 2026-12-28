@@ -105,7 +105,7 @@ const LINE = 'border-t border-line py-2 first:border-t-0';
 /** `Looks like MAPLE GROCER −$42.17 on Mar 9, added by hand, Alex`. */
 function candidateLine(candidate: DuplicateCandidate, date: string): string {
   const person = candidate.personName === null ? '' : `, ${candidate.personName}`;
-  return `Looks like ${candidate.description} ${formatCents(candidate.amountCents)} on ${dayLabel(candidate.date, date)}, ${originLabel(candidate.origin)}${person}`;
+  return `Looks like ${candidate.description} ${formatCents(candidate.amountCents).replace('-', '−')} on ${dayLabel(candidate.date, date)}, ${originLabel(candidate.origin)}${person}`;
 }
 
 const WHY: Record<Exclude<PreviewSetAsideRow['kind'], 'possible_duplicate'>, string> = {

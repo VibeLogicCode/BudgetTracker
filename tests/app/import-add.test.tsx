@@ -445,7 +445,7 @@ describe('a file opened up', () => {
       body: preview({ totalRows: 3, setAside: [possible(), possible({ key: 'k2', kind: 'deleted_before', candidates: [], rawDescription: 'BIRCH CAFE' })] }),
     });
     await click('visa-nov.csv');
-    expect(screen.getByText('Looks like Maple Grocer -$42.17 on Nov 9, added by hand, Alex')).toBeTruthy();
+    expect(screen.getByText('Looks like Maple Grocer −$42.17 on Nov 9, added by hand, Alex')).toBeTruthy();
     const select = screen.getByRole('combobox', { name: 'What to do with MAPLE GROCER on Nov 10' }) as HTMLSelectElement;
     expect(select.selectedOptions[0].textContent).toBe('Decide in Review');
     const deleted = screen.getByRole('combobox', { name: 'What to do with BIRCH CAFE on Nov 10' }) as HTMLSelectElement;

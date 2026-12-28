@@ -3,9 +3,9 @@ import type { SessionUser } from '@/lib/auth/session';
 import { monthEnd, monthLabel, monthOf, monthStart } from '@/lib/dates';
 import { sameDaysLastMonth } from '@/lib/delta';
 import { listGoals } from '@/lib/goals';
-import { formatCents } from '@/lib/money';
 import { categoryBreakdown, cashflowForRange } from '@/lib/reports';
 import { transactionsHref } from '@/lib/transaction-links';
+import { money } from '../transactions/words';
 import { GoalLines, HomeBlock, Quiet } from './blocks';
 
 const monthName = (month: string) => monthLabel(month).split(' ')[0];
@@ -32,9 +32,9 @@ export function KidHome({ viewer, today }: { viewer: SessionUser; today: string 
       <div className="flex min-w-0 flex-col gap-3">
         <h1 className="text-2xl font-semibold tracking-tight break-words text-ink sm:text-display">Hi {viewer.name}</h1>
         <p className="text-xl font-medium tracking-tight text-ink sm:text-display">
-          You spent <b className="tabnum text-5xl leading-none font-bold tracking-tighter sm:text-7xl">{formatCents(spentCents)}</b> in {monthName(month)}
+          You spent <b className="tabnum text-5xl leading-none font-bold tracking-tighter sm:text-7xl">{money(spentCents)}</b> in {monthName(month)}
         </p>
-        <p className="text-sm text-muted">{formatCents(before)} by this day last month</p>
+        <p className="text-sm text-muted">{money(before)} by this day last month</p>
       </div>
 
       <HomeBlock id="where" title="Where it went">
@@ -49,7 +49,7 @@ export function KidHome({ viewer, today }: { viewer: SessionUser; today: string 
                   className="flex min-h-12 items-center gap-3.5 py-2.5 hover:bg-surface-2"
                 >
                   <b className="min-w-0 flex-1 truncate font-semibold text-ink">{row.categoryId === null ? 'No category' : row.categoryName}</b>
-                  <span className="tabnum shrink-0 text-right text-ink">{formatCents(row.spentCents)}</span>
+                  <span className="tabnum shrink-0 text-right text-ink">{money(row.spentCents)}</span>
                 </Link>
               </li>
             ))}

@@ -282,15 +282,17 @@ const CheckRow = memo(function CheckRow({
         </span>
       ) : null}
       {open ? (
-        <ul className="col-start-2 -col-end-1 mt-0.5 mb-2 flex flex-wrap gap-x-5.5 gap-y-0.5 rounded-md bg-canvas px-3 py-2">
+        // Even columns, two on a phone. A date from another year may need a second line for its figure.
+        <ul className="col-start-2 -col-end-1 mt-0.5 mb-2 grid grid-cols-2 gap-x-4 gap-y-0.5 rounded-md bg-canvas px-3 py-2 sm:grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] sm:gap-x-8">
           {line.rows.map((row) => (
             <li key={row.id}>
               <button
                 type="button"
                 onClick={() => onOpen(row.id)}
-                className="min-h-11 text-sm text-muted underline-offset-3 hover:text-accent-text hover:underline sm:min-h-7"
+                className="flex min-h-11 w-full flex-wrap content-center items-baseline gap-x-2 text-left text-sm text-muted underline-offset-3 hover:text-accent-text hover:underline sm:min-h-7"
               >
-                {dayLabel(row.date, today)} <span className="font-medium text-ink tabnum">{money(row.amountCents)}</span>
+                <span className="tabnum">{dayLabel(row.date, today)}</span>{' '}
+                <span className="ml-auto font-medium text-ink tabnum">{money(row.amountCents)}</span>
               </button>
             </li>
           ))}

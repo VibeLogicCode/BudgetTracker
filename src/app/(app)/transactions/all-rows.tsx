@@ -18,7 +18,7 @@ import { money } from './words';
  */
 
 const HEADINGS: { by: TransactionSort; label: string; className: string }[] = [
-  { by: 'date', label: 'Date', className: 'w-26' },
+  { by: 'date', label: 'Date', className: '' },
   { by: 'store', label: 'Store', className: '' },
   { by: 'account', label: 'Account', className: 'hidden w-32 @min-[46rem]:table-cell' },
   { by: 'amount', label: 'Amount', className: 'w-28 text-right' },
@@ -53,6 +53,8 @@ export function AllRows({
   const all = rows.map((row) => row.id);
   const some = ticked !== null && all.some((id) => ticked.has(id));
   const every = some && all.every((id) => ticked.has(id));
+  // Only another year's date says its year. The room it takes is the store's otherwise.
+  const dateWidth = rows.some((row) => row.day.includes(',')) ? 'w-26' : 'w-17';
   return (
     <table className="block w-full border-y border-line text-sm @xl:table @xl:table-fixed @xl:border-separate @xl:border-spacing-0">
       <thead className="hidden text-xs text-muted @xl:table-header-group">
@@ -67,7 +69,7 @@ export function AllRows({
               key={by}
               scope="col"
               aria-sort={sort.by === by ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
-              className={`border-b border-line px-2 text-left font-medium ${className}`}
+              className={`border-b border-line px-2 text-left font-medium ${by === 'date' ? dateWidth : className}`}
             >
               <Link
                 href={addressOf(query, sortBy(by, sort))}

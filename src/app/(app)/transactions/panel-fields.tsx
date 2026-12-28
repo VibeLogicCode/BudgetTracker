@@ -149,7 +149,7 @@ export function Parts({ row, onChange }: { row: PanelData; onChange: () => void 
             <li key={part.id} className="flex items-baseline gap-3 border-t border-line py-1.5 first:border-t-0">
               <span className="min-w-0 flex-1 wrap-anywhere">
                 {nameOf(row, part.categoryId)}
-                {part.personSet && !row.selfOnly ? <span className="text-muted"> · {who ?? SHARED}</span> : null}
+                {part.personSet && !row.selfOnly ? <span className="text-muted">, {who ?? SHARED}</span> : null}
                 {part.note ? <span className="block text-xs text-muted">{part.note}</span> : null}
               </span>
               <span className="tabnum shrink-0">{money(part.amountCents)}</span>

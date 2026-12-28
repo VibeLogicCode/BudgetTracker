@@ -98,7 +98,7 @@ export function Purchases({
               <span className="w-12 shrink-0 text-muted tabnum">{dayLabel(row.date, row.date)}</span>
               <span className="min-w-0 flex-1 truncate">
                 {row.merchant}
-                {row.splitId === null ? null : <span className="text-muted"> · part of a split</span>}
+                {row.splitId === null ? null : <span className="text-muted">, part of a split</span>}
               </span>
               <span className="shrink-0 text-right tabnum">{formatCents(row.amountCents, { showSign: true }).replace('-', '−')}</span>
             </button>
