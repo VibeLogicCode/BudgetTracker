@@ -4,12 +4,13 @@ import type { SessionUser } from '@/lib/auth/session';
 import { getSplits } from '@/lib/splits';
 import { personSpendSplit } from '@/lib/reports';
 import { budgetProgress } from '@/lib/budgets';
-import { listTransactions, bulkSetAttribution } from '@/lib/transactions';
-import { captureBulkBefore, recordBulkUndo, undoLastBulkAction } from '@/lib/bulk-undo';
+import { listTransactions } from '@/lib/transactions';
+import { undoChange } from '@/lib/changes';
+import { editRows } from '@/lib/row-edits';
 
 /**
  * v1.63.0 (plan 2026-11-12, D5). Alex splits MAPLE GROCER so three parts belong to three people, and
- * every figure that reads a part's person agrees; then a bulk Set person and its Undo.
+ * every figure that reads a part's person agrees; then the charge gets a new person, and Undo.
  */
 let currentUser: SessionUser = { id: 1, name: 'Alex', username: 'alex', role: 'admin', visibility: 'household' };
 vi.mock('@/lib/auth/session', () => ({ requireUser: vi.fn(async () => currentUser) }));
@@ -65,22 +66,21 @@ describe('split person, end to end (v1.63.0)', () => {
     expect(share).toMatchObject({ amountCents: -4000, partial: true, parentAmountCents: null });
   });
 
-  it('bulk Set person moves the part that follows and leaves the set parts; Undo puts it back', async () => {
+  it('a new person on the charge moves the part that follows and leaves the set parts; Undo puts it back', async () => {
     f = buildSplitPersonFixture({ allFollow: true });
     await alexSplitsMaple(f);
     const written = () => getSplits(f!.maple).map((p) => [p.personSet, p.attributedUserId]);
     const first = written();
 
-    const before = captureBulkBefore({ ids: [f.maple] });
-    bulkSetAttribution([f.maple], f.sam);
-    recordBulkUndo({ userId: f.alex, kind: 'person', label: 'Set Sam on 1 transaction.', before, at: new Date('2026-03-14T15:00:00.000Z') });
+    const done = editRows({ viewer: f.admin, rowIds: [f.maple], edit: { personId: f.sam }, at: new Date('2026-03-14T15:00:00.000Z') });
     // The Groceries part follows Sam now; Dining stays Sam's and Household supplies stays Household.
     const moved = personSpendSplit(MARCH, f.admin);
     expect(moved.find((r) => r.userId === f!.sam)?.spentCents).toBe(8000 + 4000 + 6130);
     expect(moved.find((r) => r.userId === null)?.spentCents).toBe(3000);
     expect(written()).toEqual(first);
 
-    undoLastBulkAction({ viewer: f.admin, now: new Date('2026-03-14T15:05:00.000Z') });
+    const changeId = (done.ok ? done.changeId : null) ?? 0;
+    expect(undoChange({ viewer: f.admin, changeId, now: new Date('2026-03-14T15:05:00.000Z') }).ok).toBe(true);
     const back = personSpendSplit(MARCH, f.admin);
     expect(back.find((r) => r.userId === f!.alex)?.spentCents).toBe(8000);
     expect(back.find((r) => r.userId === f!.sam)?.spentCents).toBe(10130);

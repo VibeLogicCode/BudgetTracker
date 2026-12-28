@@ -158,17 +158,17 @@ const EXEMPT: { file: string; fn: string; why: string }[] = [
   {
     file: 'src/lib/transactions.ts',
     fn: 'transactionOwners',
-    why: 'not a read-model: returns transaction id and attributed_user_id only -- no amount, no description, no merchant, no joins. It exists so the bulk ownership pre-check in transactions/actions.ts costs one query instead of one getTransaction per selected id, and its callers compare the owners it returns against ownerScope(viewer) themselves before any write (item BL, v1.13.1).',
+    why: 'not a read-model: returns transaction id and attributed_user_id only -- no amount, no description, no merchant, no joins. saveRowsAction (transactions/row-actions.ts) refuses a self-only member first and only asks it which ticked ids still exist; Budgets and the year-end pack compare the owners it returns with the viewer themselves.',
   },
   {
     file: 'src/lib/transactions.ts',
     fn: 'merchantsOfTransactions',
-    why: 'not a read-model: returns the distinct normalized merchants of rows its only callers (setRecurringMarkAction and bulkRecurringMarkAction, spec 2026-10-05) have already passed through allTransactionsVisible -- the same shape and the same pre-check as transactionOwners above.',
+    why: 'not a read-model: returns the distinct normalized merchants of rows its only caller, transactions/review/load-review.ts, got from reviewStores(viewer), which a self-only member never reaches.',
   },
   {
     file: 'src/lib/loans.ts',
     fn: 'loanLinksForTransactions',
-    why: "internal read, v1.64.1: every link whoever's loan it is, for the write paths only -- assignToLoanAction's over-link warning (a sum, no name), unassignFromLoanAction's amount after it has checked getWarrantyItem(itemId, viewer), the bulk undo's snapshot and restore, and the categorize engine. The transactions page shows visibleLoanLinksForTransactions instead.",
+    why: "internal read, v1.64.1: every link whoever's loan it is, for the write paths only -- savePartAction's over-link warning (a sum, no name), the snapshot and restore behind Undo, and the categorize engine. The transactions page shows visibleLoanLinksForTransactions instead.",
   },
   {
     file: 'src/lib/budgets.ts',

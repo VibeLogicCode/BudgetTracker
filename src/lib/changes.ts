@@ -186,8 +186,6 @@ export type ChangeBefore =
     };
 
 export type UndoResult = { ok: true; rows: number } | { ok: false; error: string };
-/** The same with what came back, for the sentence the older bulk screens still say. */
-export type UndoOutcome = { ok: true; rows: number; rulesRemoved: number; rulesRestored: number } | { ok: false; error: string };
 
 function chunked<T>(ids: readonly number[], read: (chunk: number[]) => T[]): T[] {
   const out: T[] = [];
@@ -642,7 +640,7 @@ function auditDetail(label: string, more: number, removed: number, restored: num
 }
 
 /** Takes back every one of these changes, newest first, or none of them. */
-function undoAll(list: readonly ChangeRecord[], viewer: Viewer, now: Date): UndoOutcome {
+function undoAll(list: readonly ChangeRecord[], viewer: Viewer, now: Date): UndoResult {
   const newestFirst = [...list].sort((a, b) => b.id - a.id);
   try {
     return getDb().transaction(() => {
@@ -666,7 +664,7 @@ function undoAll(list: readonly ChangeRecord[], viewer: Viewer, now: Date): Undo
         detail: auditDetail(oldest.label, newestFirst.length - 1, rulesRemoved, rulesRestored),
         at: nowIso(now),
       });
-      return { ok: true as const, rows: rowIds.size, rulesRemoved, rulesRestored };
+      return { ok: true as const, rows: rowIds.size };
     });
   } catch (error) {
     if (error instanceof UndoRefused) return { ok: false, error: error.message };
@@ -694,23 +692,16 @@ function withStandingLater(list: readonly ChangeRecord[]): ChangeRecord[] {
   return out;
 }
 
-/** One change by id, for a caller that needs what undoChange's result leaves out. */
-export function undoOne(input: { viewer: Viewer; changeId: number; now: Date; withLater?: boolean }): UndoOutcome {
-  const change = getDb().select().from(changes).where(eq(changes.id, input.changeId)).get();
-  if (change === undefined) return { ok: false, error: UNDO_NOTHING_ERROR };
-  if (change.userId !== input.viewer.id) return { ok: false, error: NOT_YOURS_ERROR };
-  const list = input.withLater === true ? withStandingLater([change]) : [change];
-  return undoAll(list, input.viewer, input.now);
-}
-
 /**
  * Takes one of the viewer's own changes back. `withLater` takes back the changes that stand on it
  * first (filing a store, then giving it a person: one Undo clears both), or nothing when one of
  * those is somebody else's.
  */
 export function undoChange(input: { viewer: Viewer; changeId: number; now: Date; withLater?: boolean }): UndoResult {
-  const result = undoOne(input);
-  return result.ok ? { ok: true, rows: result.rows } : result;
+  const change = getDb().select().from(changes).where(eq(changes.id, input.changeId)).get();
+  if (change === undefined) return { ok: false, error: UNDO_NOTHING_ERROR };
+  if (change.userId !== input.viewer.id) return { ok: false, error: NOT_YOURS_ERROR };
+  return undoAll(input.withLater === true ? withStandingLater([change]) : [change], input.viewer, input.now);
 }
 
 /**
@@ -721,8 +712,7 @@ export function undoChanges(input: { viewer: Viewer; changeIds: readonly number[
   const ids = [...new Set(input.changeIds)];
   const list = chunked(ids, (chunk) => getDb().select().from(changes).where(inArray(changes.id, chunk)).all());
   if (list.length === 0 || list.length < ids.length) return { ok: false, error: UNDO_NOTHING_ERROR };
-  const result = undoAll(input.withLater === true ? withStandingLater(list) : list, input.viewer, input.now);
-  return result.ok ? { ok: true, rows: result.rows } : result;
+  return undoAll(input.withLater === true ? withStandingLater(list) : list, input.viewer, input.now);
 }
 
 /** Takes back everything one press did that has not been undone already, or none of it. */
@@ -731,8 +721,7 @@ export function undoBatch(input: { viewer: Viewer; batchId: string; now: Date })
   if (list.some((change) => change.userId !== input.viewer.id)) return { ok: false, error: NOT_YOURS_ERROR };
   const standing = list.filter((change) => change.undoneAt === null);
   if (standing.length === 0) return { ok: false, error: UNDO_NOTHING_ERROR };
-  const result = undoAll(standing, input.viewer, input.now);
-  return result.ok ? { ok: true, rows: result.rows } : result;
+  return undoAll(standing, input.viewer, input.now);
 }
 
 export interface RecentChange {
@@ -781,17 +770,9 @@ export function recentChanges(input: { viewer: Viewer; now: Date; limit?: number
   });
 }
 
-/** The viewer's newest change, undone or not, for the older screens that only know "the last one". */
+/** The viewer's newest change, undone or not. */
 export function newestChange(userId: number): ChangeRecord | null {
   return getDb().select().from(changes).where(eq(changes.userId, userId)).orderBy(desc(changes.id)).limit(1).get() ?? null;
-}
-
-/** Can this change still be undone, by its age and what it kept? Not whether something stands on it. */
-export function undoKept(change: ChangeRecord, now: Date): { rows: number; expiresAt: string } | null {
-  if (change.undoneAt !== null || expired(change, now)) return null;
-  const record = parseRecord(change);
-  if (record === null) return null;
-  return { rows: touchedIds(record).length, expiresAt: nowIso(new Date(Date.parse(change.at) + UNDO_MINUTES * 60_000)) };
 }
 
 /**

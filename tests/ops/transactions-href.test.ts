@@ -15,9 +15,8 @@ function walk(dir: string): string[] {
 }
 
 /** The repo's established comment-stripping helper, so a `/transactions?...` quoted in a docblock
- *  or a `//` comment -- filter-params.ts and transactions-client.tsx both discuss the audit URL in
- *  prose, and this file's own subjects explain themselves at length -- is never counted as a real
- *  occurrence. A guard that punishes explaining the code it governs gets its comments deleted. */
+ *  or a `//` comment is never counted as a real occurrence. A guard that punishes explaining the
+ *  code it governs gets its comments deleted. */
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 }
@@ -74,10 +73,6 @@ const ALLOWED_HAND_BUILT: Record<string, string> = {
   'src/app/(app)/review/page.tsx':
     "a one-line redirect('/transactions?review=1'): /review IS the review queue under another URL, " +
     'and a redirect target is not a figure link',
-  'src/app/(app)/transactions/transactions-client.tsx':
-    "builds its OWN page's querystring from its own filter state (hrefWithParams) plus the " +
-    "'/transactions?review=1' toggle -- this is the page linking to itself with the filters it is " +
-    'already showing, which is where the scope comes FROM rather than something to re-derive',
   'src/lib/places.ts':
     'the addresses of the Review and All tabs, written once for every link to them: places, not ' +
     'links behind a figure, so there is no range or person to carry',

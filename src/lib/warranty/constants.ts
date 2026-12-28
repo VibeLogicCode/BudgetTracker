@@ -274,17 +274,17 @@ export function loanAssignedMessage(input: {
 }): string {
   if (input.appliedCents === 0) {
     return input.balanceAfterCents === null
-      ? 'Assigned. The balance was unknown, so it did not move.'
-      : 'Assigned. The balance was already $0.00, so nothing came off.';
+      ? 'Saved. The balance was unknown, so it did not move.'
+      : 'Saved. The balance was already $0.00, so nothing came off.';
   }
   const amount = formatCents(input.appliedCents);
   if (input.isRepayment) {
-    if (input.direction !== 'owed') return `Assigned. ${amount} came off what they owe.`;
-    if (input.balanceAfterCents === 0) return `Assigned. ${amount} came off; the balance is now $0.00.`;
-    return `Assigned. ${amount} came off the balance.`;
+    if (input.direction !== 'owed') return `Saved. ${amount} came off what they owe.`;
+    if (input.balanceAfterCents === 0) return `Saved. ${amount} came off; the balance is now $0.00.`;
+    return `Saved. ${amount} came off the balance.`;
   }
-  if (input.direction !== 'owed') return `Assigned. ${amount} added to what they owe.`;
-  return `Assigned. The balance went up ${amount} (money in).`;
+  if (input.direction !== 'owed') return `Saved. ${amount} added to what they owe.`;
+  return `Saved. The balance went up ${amount} (money in).`;
 }
 
 /**
@@ -293,17 +293,13 @@ export function loanAssignedMessage(input: {
  * the loan is wrong: a payment that genuinely exceeds what's left (the loan is nearly paid off, or
  * this is a real overpayment) clamps for an entirely ordinary reason. It is shown because the
  * OTHER cause -- a repayment linked before the growth that justifies it -- looks identical from
- * this one assign alone and used to be silent and permanent (the exact defect item 6 traced); now
- * that link() self-heals by replaying in true date order, linking the missing growth afterward
- * fixes it automatically, and "Recompute balance" repairs a loan that has no reason to get a new
- * link soon. The wording points at both without asserting which one this is.
+ * this one assign alone. link() replays in true date order, so linking the missing growth
+ * afterward fixes it.
  */
 export function loanClampWarning(magnitudeCents: number, appliedCents: number): string {
-  const shortCents = magnitudeCents - appliedCents;
   return (
-    `Note: only ${formatCents(appliedCents)} of this ${formatCents(magnitudeCents)} repayment applied -- ` +
-    `${formatCents(shortCents)} exceeded the outstanding balance at the time. If a deposit or charge that ` +
-    'should have come first is still unlinked, link it, or use "Recompute balance" on the loan.'
+    `Only ${formatCents(appliedCents)} of this ${formatCents(magnitudeCents)} came off, because that was all the loan owed then. ` +
+    'If a charge that came first is missing from the loan, make it part of the loan too.'
   );
 }
 

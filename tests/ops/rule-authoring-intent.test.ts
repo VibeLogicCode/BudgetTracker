@@ -425,12 +425,19 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
         'setNextTime only, and is admin-only like the rest of the page.',
     ],
     [
-      'src/app/(app)/transactions/actions.ts',
-      'Spec 2026-10-05 §2.2 and 2026-10-21 §2.1. setRecurringMarkAction and bulkRecurringMarkAction reach ' +
-        'setRecurringMarks only, and setAlwaysAskAction reaches setAlwaysAskRule only. "Mark recurring", "Not recurring" ' +
-        'and "Always ask for rows like this" are statements about a MERCHANT -- each control names the text it is about, ' +
-        'and no category, flag or link on the row changes. v1.62.0: reviewMerchantGroupAction\'s Mark recurring ' +
-        'decision on a review-by-merchant group reaches setRecurringMarks only, for the one merchant the group card names.',
+      'src/app/(app)/transactions/row-actions.ts',
+      'Next time in the transaction panel: the person picks what the STORE of this purchase does from now on, under ' +
+        'a label that says so. It reaches setNextTime only. Category, person, kind and the loan link go elsewhere.',
+    ],
+    [
+      'src/lib/pick-rows.ts',
+      'One answer for ticked transactions. It reaches setNextTime only when the person also picked Next time in the ' +
+        'bar; without it a filed purchase changes nothing about its store.',
+    ],
+    [
+      'src/app/(app)/transactions/review/review-actions.ts',
+      'Next time, on a filed line in Review that names one store: a person says whether that STORE is filed or asked ' +
+        'about from now on. It reaches setNextTime only, and a line with no store behind it is refused.',
     ],
     [
       'src/app/(app)/bills/mark-actions.ts',
@@ -650,35 +657,19 @@ describe('v1.27.0 item 1: the intent flags stay required, and the loan path stay
   });
 
   /**
-   * The regression itself, asserted structurally as well as behaviourally (the behavioural test is
-   * tests/app/transactions-actions.test.ts, named after the reported report). A structural check
-   * earns its place here because the behavioural one can be satisfied by a fixture that never
-   * exercises the checkbox, whereas this reads the literal a person would have to change.
+   * The regression itself, read from the source: what ties one purchase to a loan, or says it is a
+   * transfer, may not name anything that writes a rule. The behaviour is pinned beside the actions,
+   * in tests/app/transactions-row-actions.test.ts.
    */
-  it('assignToLoanAction passes learnRule: false', () => {
-    const source = stripComments(read('src/app/(app)/transactions/actions.ts'));
-    const start = source.indexOf('export async function assignToLoanAction');
-    expect(start).toBeGreaterThan(-1);
-    const close = source.indexOf('\n}', start);
-    const body = close === -1 ? source.slice(start) : source.slice(start, close + 2);
-
-    expect({ where: 'assignToLoanAction', passes: /learnRule:\s*false/.test(body) }).toEqual({
-      where: 'assignToLoanAction',
-      passes: true,
-    });
-    expect({ where: 'assignToLoanAction', teachesAMerchant: /learnRule:\s*true/.test(body) }).toEqual({
-      where: 'assignToLoanAction',
-      teachesAMerchant: false,
-    });
+  it.each(['savePartAction', 'newLoanAction', 'saveRowAction'])('%s says nothing about the store', (name) => {
+    const action = exportedFunctions(read('src/app/(app)/transactions/row-actions.ts')).find((fn) => fn.name === name);
+    expect(action, `${name} is no longer in row-actions.ts`).toBeDefined();
+    expect(callsAnyHelper(action!.body)).toBe(false);
+    expect(action!.body).not.toMatch(/setTransferFlag|learnRule|createRule/);
   });
 
-  it('setRowTransferAction, the deliberate per-row control, still passes learnRule: true', () => {
-    const source = stripComments(read('src/app/(app)/transactions/actions.ts'));
-    const start = source.indexOf('export async function setRowTransferAction');
-    expect(start).toBeGreaterThan(-1);
-    const close = source.indexOf('\n}', start);
-    const body = close === -1 ? source.slice(start) : source.slice(start, close + 2);
-    expect(/learnRule:\s*true/.test(body)).toBe(true);
+  it('and the edit they share for a transfer writes the row only', () => {
+    expect(callsAnyHelper(stripComments(read('src/lib/row-edits.ts')))).toBe(false);
   });
 });
 

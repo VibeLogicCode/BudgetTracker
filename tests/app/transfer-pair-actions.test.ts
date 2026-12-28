@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
-import { lastBulkUndo } from '@/lib/bulk-undo';
-import { newestChange } from '@/lib/changes';
+import { newestChange, recentChanges } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { getSetting } from '@/lib/settings';
 import { dismissalKey, TRANSFER_PAIR_STALE_ERROR } from '@/lib/transfer-pairs';
@@ -64,6 +63,8 @@ function setup() {
   return { t, alex, out, inc, form, flags };
 }
 
+const newest = (userId: number) => recentChanges({ viewer: { id: userId, role: 'admin', visibility: 'household' }, now: new Date() })[0];
+
 describe('confirmTransferPairAction', () => {
   it('marks both rows, records an undo, saves no rule and revalidates the money pages', async () => {
     const { t, alex, form, flags } = setup();
@@ -71,13 +72,13 @@ describe('confirmTransferPairAction', () => {
     expect(result).toEqual({ message: 'Marked 2 transactions as a transfer pair.', changeId: newestChange(alex)?.id });
     expect(flags().map((row) => row.v)).toEqual([1, 1]);
     expect(t.sqlite.prepare('select count(*) as n from merchant_rules').get()).toEqual({ n: 0 });
-    expect(lastBulkUndo(alex, new Date())?.rows).toBe(2);
+    expect(newest(alex)?.rowIds).toHaveLength(2);
     const paths = vi.mocked(revalidatePath).mock.calls.map((call) => call[0]);
     expect(paths).toEqual(['/transactions', '/dashboard', '/budgets', '/reports']);
   });
 
   it('counts only the row it changed when one side is already a transfer', async () => {
-    const { t, alex, inc, form, flags } = setup();
+    const { t, alex, out, inc, form, flags } = setup();
     t.sqlite.prepare('update transactions set is_transfer = 1 where id = ?').run(inc);
     const result = await confirmTransferPairAction({}, form());
     expect(result).toEqual({
@@ -85,7 +86,7 @@ describe('confirmTransferPairAction', () => {
       changeId: newestChange(alex)?.id,
     });
     expect(flags().map((row) => row.v)).toEqual([1, 1]);
-    expect(lastBulkUndo(alex, new Date())).toMatchObject({ rows: 1, label: 'Marked 1 transaction as a transfer; the other side already was one.' });
+    expect(newest(alex)).toMatchObject({ rowIds: [out], label: 'Marked 1 transaction as a transfer; the other side already was one.' });
   });
 
   it('checks the origin before anything else', async () => {

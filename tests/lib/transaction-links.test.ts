@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readFilter, type TransactionParams } from '@/app/(app)/transactions/filter-params';
+import { queryOf } from '@/app/(app)/transactions/address';
+import { readFilter } from '@/app/(app)/transactions/filter-params';
 import { resolveRange, type ResolvedRange } from '@/lib/date-range';
 import { transactionsHref } from '@/lib/transaction-links';
 import type { TransactionFilter } from '@/lib/transactions';
@@ -16,18 +17,13 @@ import type { TransactionFilter } from '@/lib/transactions';
 
 const TODAY = '2026-09-04';
 
+const paramsOf = (href: string) => queryOf(Object.fromEntries(new URLSearchParams(href.slice(href.indexOf('?') + 1))));
+
 /** Exactly what src/app/(app)/transactions/page.tsx does with a URL, minus the viewer. */
 function filterFromHref(href: string, selfOwnerId: number | null = null): TransactionFilter {
-  const query = href.slice(href.indexOf('?') + 1);
-  const params: TransactionParams = Object.fromEntries(new URLSearchParams(query));
-  const range = resolveRange({
-    preset: params.range as string | undefined,
-    from: params.from as string | undefined,
-    to: params.to as string | undefined,
-    today: TODAY,
-    fallback: null,
-  });
-  return readFilter(params, range, selfOwnerId, false);
+  const query = paramsOf(href);
+  const range = resolveRange({ preset: query.range, from: query.from, to: query.to, today: TODAY, fallback: null });
+  return readFilter(query, range, selfOwnerId);
 }
 
 const LAST_6: ResolvedRange = { preset: 'last_6_months', from: '2026-04-01', to: '2026-09-30', label: 'Last 6 months' };
@@ -96,7 +92,7 @@ describe('transactionsHref — the figure the link is under', () => {
   /** Spec 2026-10-21 (fix from Budgets) §2.6. The card's rows: this category alone, counted toward a budget, with the way back. */
   it('a Budgets card lists exactly its own category, only the rows that count toward a budget, and stamps the way back', () => {
     const href = transactionsHref({ range: { from: '2026-03-01', to: '2026-03-31' }, person: 7 }, { kind: 'budget-category', categoryId: 12 });
-    const params: TransactionParams = Object.fromEntries(new URLSearchParams(href.slice(href.indexOf('?') + 1)));
+    const params = paramsOf(href);
     expect(params.via).toBe('budgets');
     const filter = filterFromHref(href);
     expect({ categoryId: filter.categoryId, exact: filter.categoryExact, spend: filter.spendRowsOnly, spending: filter.spendingOnly, from: filter.from, to: filter.to, person: filter.attributedUserId })
@@ -117,7 +113,7 @@ describe('transactionsHref — the figure the link is under', () => {
    */
   it('the Categorize link lists uncategorized spending for the month, the same way for every viewer', () => {
     const href = transactionsHref({ range: { from: '2026-02-01', to: '2026-02-28' }, person: 4 }, { kind: 'uncategorized-spending' });
-    const params: TransactionParams = Object.fromEntries(new URLSearchParams(href.slice(href.indexOf('?') + 1)));
+    const params = paramsOf(href);
     expect(params.review).toBeUndefined();
     const household = filterFromHref(href);
     expect({
@@ -128,19 +124,6 @@ describe('transactionsHref — the figure the link is under', () => {
     expect({ categoryId: self.categoryId, spendingOnly: self.spendingOnly, person: self.attributedUserId }).toEqual({
       categoryId: 'uncategorized', spendingOnly: true, person: 9,
     });
-  });
-
-  /** Spec 2026-10-21 (fix from Budgets) §2.7. */
-  it('the uncategorized-queue target opens the review queue’s Uncategorized tab for the month and person', () => {
-    const href = transactionsHref({ range: { from: '2026-03-01', to: '2026-03-31' }, person: 7 }, { kind: 'uncategorized-queue' });
-    const params: TransactionParams = Object.fromEntries(new URLSearchParams(href.slice(href.indexOf('?') + 1)));
-    expect(params.review).toBe('1');
-    expect(params.queue).toBe('uncategorized');
-    const filter = filterFromHref(href);
-    expect({
-      reviewOnly: filter.reviewOnly, categoryId: filter.categoryId, transferView: filter.transferView,
-      from: filter.from, to: filter.to, person: filter.attributedUserId,
-    }).toEqual({ reviewOnly: false, categoryId: 'uncategorized', transferView: 'none', from: '2026-03-01', to: '2026-03-31', person: 7 });
   });
 
   it('a rolled-up category row means the category AND its children', () => {
@@ -165,6 +148,11 @@ describe('transactionsHref — the figure the link is under', () => {
     expect(filterFromHref(transactionsHref({ range: LAST_6, person: null }, { kind: 'merchant', merchant: "MO'S DINER & CO" })).search).toBe(
       "MO'S DINER & CO",
     );
+  });
+
+  it('a store is asked for by its key, however the bank spells it', () => {
+    const href = transactionsHref({ range: null, person: null }, { kind: 'store', store: "MO'S DINER & CO" });
+    expect(filterFromHref(href)).toMatchObject({ store: "MO'S DINER & CO", search: null, from: null, to: null });
   });
 
   // F-03 (v1.31.0): the import screen's History "View rows" link. An import id already fully

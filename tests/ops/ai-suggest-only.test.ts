@@ -5,7 +5,7 @@ import path from 'node:path';
 /**
  * v1.64.0 (plan 2026-11-12, A12). SUGGESTION ONLY. Nothing under src/lib/ai/ files a row, writes a
  * rule or touches a warranty record: a suggestion is used only when a person presses a button that
- * posts to an existing action (setCategoryAction, renameTransactionAction, reviewMerchantGroupAction),
+ * posts to an existing action (fileReviewAction, saveRowAction),
  * with every guard those carry. This scans the tree, comments stripped, for a call to any filing or
  * rule writer, and for any insert, update or delete aimed at the four tables a suggestion must never
  * reach, written through drizzle or as SQL text. A broken snippet below proves each matcher.

@@ -1,0 +1,331 @@
+'use server';
+
+import { headers } from 'next/headers';
+import { getDb } from '@/db/client';
+import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
+import { requireUser, type SessionUser } from '@/lib/auth/session';
+import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
+import { applyRenameRules, setTransactionDisplayName, upsertRenameRule } from '@/lib/categorize/engine';
+import { keepFiling, setNextTime, storeMemory } from '@/lib/categorize/next-time';
+import { ruleOwnedError } from '@/lib/categorize/rules';
+import { captureBefore, newestChange, recordChange, undoChanges } from '@/lib/changes';
+import {
+  assignTransactionToBill,
+  assignTransactionToLoan,
+  createLoanFromTransaction,
+  loanLinksForTransactions,
+  unlinkItemTransaction,
+} from '@/lib/loans';
+import { pickForRows } from '@/lib/pick-rows';
+import { editRows, NO_EDIT_ERROR } from '@/lib/row-edits';
+import { bulkAssignToLoan, displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
+import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
+import { getWarrantyItem } from '@/lib/warranty/items';
+import { errorText, z } from '@/lib/zod';
+import { panelData } from './panel-data';
+import { revalidateTransactionPages } from './revalidate';
+import type { PanelData, PartOf, RowEditInput, RowSaved, RowsEditInput, RowsSaved } from './row-types';
+
+/**
+ * What the transaction panel and the bulk bar save. Nothing here knows which page the panel is open
+ * on: each action takes ids, checks them for the signed-in person, and hands back the transaction
+ * as it reads now with the change that Undo takes back.
+ */
+
+const GONE_ERROR = 'That transaction no longer exists.';
+const INVALID_ERROR = 'Invalid request.';
+const SPLIT_OR_TRANSFER_ERROR = 'This one is split into parts or is a transfer, so it has no category of its own.';
+const MAX_ROWS = 2000;
+
+const id = z.number().int().positive();
+
+async function signedIn(): Promise<SessionUser | { error: string }> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  return requireUser();
+}
+
+/** For everything a self-only member may not do, which is all but a category and a note. */
+async function adult(): Promise<SessionUser | { error: string }> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  return isSelfScoped(user) ? { error: SELF_ONLY_ERROR } : user;
+}
+
+const no = (error: string) => ({ ok: false as const, error });
+
+function saved(user: SessionUser, rowId: number, at: Date, changeIds: (number | null)[], message = 'Saved'): RowSaved {
+  revalidateTransactionPages();
+  return { ok: true, message, changeIds: changeIds.filter((one) => one !== null), row: panelData(rowId, user, at) };
+}
+
+/** A refusal inside a transaction, thrown so what was already written goes with it. */
+class Refused extends Error {}
+
+/** Runs all of it or none of it, and gives a library's thrown refusal back as its sentence. */
+function together<T>(work: () => T, fallback: string): T | { error: string } {
+  try {
+    return getDb().transaction(work);
+  } catch (error) {
+    return { error: error instanceof Error && error.message !== '' ? error.message : fallback };
+  }
+}
+
+function named(row: Pick<TransactionRow, 'rawDescription' | 'displayDescription'>): string {
+  return displayNameOf(row) || 'No name';
+}
+
+export async function loadPanelAction(rowId: number): Promise<{ row: PanelData } | { error: string }> {
+  const user = await signedIn();
+  if ('error' in user) return user;
+  const row = id.safeParse(rowId).success ? panelData(rowId, user, new Date()) : null;
+  return row === null ? { error: GONE_ERROR } : { row };
+}
+
+const rowEdit = z.object({
+  rowId: id,
+  categoryId: id.nullable().optional(),
+  personId: id.nullable().optional(),
+  kind: z.enum(['spending', 'transfer']).optional(),
+  note: z.string().max(5000).optional(),
+});
+
+/** A category, person, kind or note on one transaction. The library decides what a self-only member may set. */
+export async function saveRowAction(input: RowEditInput): Promise<RowSaved> {
+  const user = await signedIn();
+  if ('error' in user) return no(user.error);
+  const parsed = rowEdit.safeParse(input);
+  if (!parsed.success) return no(INVALID_ERROR);
+  const { rowId, categoryId, ...rest } = parsed.data;
+  if (getTransaction(rowId, user) === null) return no(GONE_ERROR);
+  const at = new Date();
+
+  // One that waits is answered as Review answers it, so its store remembers.
+  if (categoryId !== undefined) {
+    const done = pickForRows({ viewer: user, rowIds: [rowId], pick: { categoryId }, at });
+    if (!done.ok) return done;
+    return done.skipped > 0 ? no(SPLIT_OR_TRANSFER_ERROR) : saved(user, rowId, at, done.changeIds);
+  }
+  const done = editRows({ viewer: user, rowIds: [rowId], edit: rest, at });
+  return done.ok ? saved(user, rowId, at, [done.changeId]) : done;
+}
+
+const nextTimeInput = z.object({
+  rowId: id,
+  nextTime: z.discriminatedUnion('mode', [z.object({ mode: z.literal('ask') }), z.object({ mode: z.literal('file'), categoryId: id })]),
+});
+
+/** What the store of this purchase does from now on. */
+export async function saveNextTimeAction(input: z.infer<typeof nextTimeInput>): Promise<RowSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const parsed = nextTimeInput.safeParse(input);
+  if (!parsed.success) return no(INVALID_ERROR);
+  const { rowId, nextTime } = parsed.data;
+  const row = getTransaction(rowId, user);
+  if (row === null) return no(GONE_ERROR);
+  const at = new Date();
+  const done = setNextTime({ viewer: user, normalizedMerchant: row.normalizedMerchant, nextTime, at });
+  return done.ok ? saved(user, rowId, at, [done.changeId]) : done;
+}
+
+/** "Keep filing as X": takes back the app's own switch to asking. */
+export async function keepFilingAction(rowId: number): Promise<RowSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const row = id.safeParse(rowId).success ? getTransaction(rowId, user) : null;
+  if (row === null) return no(GONE_ERROR);
+  const at = new Date();
+  const key = storeMemory([row.normalizedMerchant]).get(row.normalizedMerchant)?.key ?? '';
+  if (!keepFiling({ viewer: user, storeKey: key, at }).ok) return no('That store has been changed since. Pick what it does under Next time.');
+  return saved(user, rowId, at, [newestChange(user.id)?.id ?? null]);
+}
+
+const partInput = z.object({
+  rowId: id,
+  to: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('loan'), itemId: id }),
+    z.object({ kind: z.literal('bill'), itemId: id, installmentId: id }),
+    z.object({ kind: z.literal('unlink'), itemId: id }),
+  ]),
+});
+
+/** Says which loan or bill a transaction pays, or that it pays none. */
+export async function savePartAction(input: { rowId: number; to: PartOf }): Promise<RowSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const parsed = partInput.safeParse(input);
+  if (!parsed.success) return no(INVALID_ERROR);
+  const { rowId, to } = parsed.data;
+  const row = getTransaction(rowId, user);
+  if (row === null) return no(GONE_ERROR);
+  const item = getWarrantyItem(to.itemId, user);
+  if (item === null) return no('That bill or loan no longer exists.');
+  const at = new Date();
+
+  const done = together(() => {
+    const before = captureBefore({ rowIds: [rowId] });
+    let message = 'Saved';
+    if (to.kind === 'unlink') {
+      if (!unlinkItemTransaction(to.itemId, rowId, user)) throw new Refused('That link is already gone.');
+      // The loan gave the row its name; without the link a rename the household wrote applies again.
+      applyRenameRules([rowId]);
+    } else if (to.kind === 'bill') {
+      const linked = assignTransactionToBill({ txnId: rowId, itemId: to.itemId, installmentId: to.installmentId, at });
+      if (!linked.linked) throw new Refused(linked.reason ?? 'That payment could not be saved.');
+    } else {
+      const linked = assignTransactionToLoan({ txnId: rowId, itemId: to.itemId, viewer: user, at });
+      if (linked.linked) message = loanMessage(user, row, to.itemId, linked.appliedCents);
+    }
+    const label = `${named(row)}: ${to.kind === 'unlink' ? 'no longer part' : 'part'} of ${item.name}`;
+    return { message, changeId: recordChange({ userId: user.id, kind: 'part_of', label, before, at }) };
+  }, 'Could not save that.');
+  return 'error' in done ? no(done.error) : saved(user, rowId, at, [done.changeId], done.message);
+}
+
+/** What the link did to the loan, in the loan's own direction. */
+function loanMessage(user: SessionUser, row: TransactionRow, itemId: number, appliedCents: number): string {
+  const total = (loanLinksForTransactions([row.id]).get(row.id) ?? []).reduce((sum, link) => sum + link.amountCents, 0);
+  if (total > Math.abs(row.amountCents)) return 'Saved. It now pays more than its own amount across its loans.';
+  const item = getWarrantyItem(itemId, user);
+  const direction = item?.loanDirection ?? 'owed';
+  const isRepayment = isLoanRepayment(direction, row.amountCents);
+  const said = loanAssignedMessage({ direction, isRepayment, appliedCents, balanceAfterCents: item === null ? 0 : item.currentBalanceCents });
+  const short = isRepayment && appliedCents > 0 && appliedCents < Math.abs(row.amountCents);
+  return short ? `${said} ${loanClampWarning(Math.abs(row.amountCents), appliedCents)}` : said;
+}
+
+const loanInput = z.object({
+  rowId: id,
+  name: z.string().trim().min(1, 'Give the loan a name.').max(80, 'Keep the loan name under 80 characters.'),
+  direction: z.enum(LOAN_DIRECTIONS),
+});
+
+/** Starts a loan with this transaction as its first entry. Unlink takes the transaction out again; the loan stays. */
+export async function newLoanAction(input: z.infer<typeof loanInput>): Promise<RowSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const parsed = loanInput.safeParse(input);
+  if (!parsed.success) return no(parsed.error.issues[0]?.message ?? INVALID_ERROR);
+  const { rowId, name, direction } = parsed.data;
+  const at = new Date();
+  try {
+    const made = createLoanFromTransaction({ txnId: rowId, name, direction, at }, user);
+    return saved(user, rowId, at, [], `Saved. ${made.name} is now under Loans.`);
+  } catch (error) {
+    return no(errorText(error, 'Could not create that loan.'));
+  }
+}
+
+const renameInput = z.object({ rowId: id, name: z.string().trim().max(200, 'Keep the name under 200 characters.'), all: z.boolean() });
+
+/**
+ * The name shown instead of the bank's text: on this transaction, or on everything from this store
+ * now and later. An empty name goes back to what the bank wrote.
+ */
+export async function renameRowAction(input: z.infer<typeof renameInput>): Promise<RowSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const parsed = renameInput.safeParse(input);
+  if (!parsed.success) return no(parsed.error.issues[0]?.message ?? INVALID_ERROR);
+  const { rowId, name, all } = parsed.data;
+  const row = getTransaction(rowId, user);
+  if (row === null) return no(GONE_ERROR);
+  const merchant = row.normalizedMerchant;
+  const everywhere = all && name !== '';
+  if (everywhere && merchant === '') return no('The bank gave this purchase no name, so only this one can be renamed.');
+  const at = new Date();
+
+  const done = together(() => {
+    const before = captureBefore({ rowIds: everywhere ? [rowId, ...merchantRowIds(merchant)] : [rowId], merchants: everywhere ? [merchant] : [] });
+    // For all of them, a name typed on this one alone would otherwise stay.
+    setTransactionDisplayName({ transactionId: rowId, displayDescription: everywhere || name === '' ? null : name, userId: user.id, at });
+    if (everywhere) {
+      const rule = upsertRenameRule({ pattern: merchant, matchType: 'exact', renameTo: name, userId: user.id, actorRole: user.role, at });
+      if (!rule.ok) throw new Refused(ruleOwnedError(rule.ownerName, user));
+    }
+    const label = name === '' ? `${named(row)}: shows the bank’s name again` : `${named(row)}: named ${name}${everywhere ? ', every time' : ''}`;
+    return { changeId: recordChange({ userId: user.id, kind: 'rename', label, before, at }) };
+  }, 'Could not save that name.');
+  return 'error' in done ? no(done.error) : saved(user, rowId, at, [done.changeId]);
+}
+
+const undoInput = z.object({ changeIds: z.array(id).min(1).max(100), rowId: id.nullable() });
+
+/** Takes back one press, in the panel or the bulk bar. Only ever the signed-in person's own changes. */
+export async function undoAction(input: { changeIds: number[]; rowId: number | null }): Promise<RowSaved> {
+  const user = await signedIn();
+  if ('error' in user) return no(user.error);
+  const parsed = undoInput.safeParse(input);
+  if (!parsed.success) return no(INVALID_ERROR);
+  const { changeIds, rowId } = parsed.data;
+  const at = new Date();
+  const done = undoChanges({ viewer: user, changeIds, now: at });
+  if (!done.ok) return done;
+  revalidateTransactionPages();
+  return { ok: true, message: 'Undone', changeIds: [], row: rowId === null ? null : panelData(rowId, user, at) };
+}
+
+const rowsEdit = z.object({
+  rowIds: z.array(id).min(1, 'Tick at least one transaction.').max(MAX_ROWS),
+  categoryId: id.optional(),
+  personId: id.nullable().optional(),
+  nextTime: z.enum(['file', 'ask']).optional(),
+  kind: z.enum(['spending', 'transfer']).optional(),
+  note: z.string().max(5000).optional(),
+  loanId: id.optional(),
+});
+
+/** One answer for every ticked transaction. Undo takes all of it back together. */
+export async function saveRowsAction(input: RowsEditInput): Promise<RowsSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const parsed = rowsEdit.safeParse(input);
+  if (!parsed.success) return no(parsed.error.issues[0]?.message ?? INVALID_ERROR);
+  const { rowIds: asked, kind, note, loanId, ...pick } = parsed.data;
+  // Ids come from a list that may be out of date: what is gone is left out and said.
+  const known = transactionOwners([...new Set(asked)]);
+  const rowIds = [...new Set(asked)].filter((one) => known.has(one));
+  const at = new Date();
+
+  const done = together(() => {
+    const changeIds: (number | null)[] = [];
+    let skipped = 0;
+    if (Object.values(pick).some((value) => value !== undefined)) {
+      const picked = pickForRows({ viewer: user, rowIds, pick, at });
+      if (!picked.ok) throw new Refused(picked.error);
+      changeIds.push(...picked.changeIds);
+      skipped = Math.max(skipped, picked.skipped);
+    }
+    if (kind !== undefined || note !== undefined) {
+      const edited = editRows({ viewer: user, rowIds, edit: { kind, note }, at });
+      if (!edited.ok) throw new Refused(edited.error);
+      changeIds.push(edited.changeId);
+      skipped = Math.max(skipped, edited.skipped);
+    }
+    if (loanId !== undefined) {
+      const loan = getWarrantyItem(loanId, user);
+      if (loan === null) throw new Refused('That loan no longer exists.');
+      const before = captureBefore({ rowIds });
+      const tied = bulkAssignToLoan(rowIds, loanId, user, at);
+      if (tied.changed === 0) throw new Refused(`None of these could be tied to ${loan.name}. They may be part of it or of a bill already.`);
+      const label = `${count(tied.changed)}: part of ${loan.name}`;
+      changeIds.push(recordChange({ userId: user.id, kind: 'part_of', label, before, at }));
+      skipped = Math.max(skipped, tied.skipped);
+    }
+    return { changeIds: changeIds.filter((one) => one !== null), skipped };
+  }, 'Could not save that.');
+  if ('error' in done) return no(done.error);
+  if (done.changeIds.length === 0) return no(NO_EDIT_ERROR);
+
+  revalidateTransactionPages();
+  const { skipped } = done;
+  if (Object.keys(parsed.data).every((key) => key === 'rowIds' || key === 'nextTime')) {
+    return { ok: true, message: 'Their stores ask from now on', changeIds: done.changeIds };
+  }
+  const changed = `${count(rowIds.length - skipped)} changed`;
+  return { ok: true, message: skipped === 0 ? changed : `${changed}, ${skipped} left as ${skipped === 1 ? 'it was' : 'they were'}`, changeIds: done.changeIds };
+}
+
+function count(many: number): string {
+  return `${many} transaction${many === 1 ? '' : 's'}`;
+}

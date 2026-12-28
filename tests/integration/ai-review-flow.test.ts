@@ -11,8 +11,8 @@ import { chatBody, modelServerHandler, startFakeModelServer, type CapturedReques
 import { buildAiFixture, type AiFixture } from '../helpers/ai-fixture';
 
 /**
- * v1.64.0 (plan lane C5). The local AI from the queue to Review, end to end through the real
- * actions and the real page: fake model server, explicit clock (Date only), invented household.
+ * The local AI from the queue to Review, end to end through the real action and what the Review
+ * tab loads: fake model server, explicit clock (Date only), invented household.
  */
 const user = vi.hoisted(() => ({
   value: { id: 0, name: 'Alex', username: 'alex', role: 'admin' as 'admin' | 'member', visibility: 'household' as 'household' | 'self' },
@@ -23,7 +23,8 @@ vi.mock('next/headers', () => ({
 }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
-import { acceptAiSuggestionAction } from '@/app/(app)/transactions/ai-actions';
+import { loadReview } from '@/app/(app)/transactions/review/load-review';
+import { fileReviewAction } from '@/app/(app)/transactions/review/review-actions';
 
 const AT = new Date('2026-03-10T09:00:00.000Z');
 const MODEL = 'test-model:1b';
@@ -57,12 +58,6 @@ afterEach(async () => {
 
 const userText = (request: CapturedRequest) => chatBody(request).messages[1].content;
 
-function form(fields: Record<string, string>): FormData {
-  const fd = new FormData();
-  for (const [key, value] of Object.entries(fields)) fd.set(key, value);
-  return fd;
-}
-
 async function setup() {
   fx = buildAiFixture();
   user.value = { id: fx.alex, name: 'Alex', username: 'alex', role: 'admin', visibility: 'household' };
@@ -80,36 +75,29 @@ async function setup() {
   return { fx, server };
 }
 
-/** What the real page hands the client for Review, without rendering it. */
-async function reviewProps(): Promise<Record<string, unknown>> {
-  const { default: TransactionsPage } = await import('@/app/(app)/transactions/page');
-  const element = (await TransactionsPage({ searchParams: Promise.resolve({ review: '1' }) })) as { props: Record<string, unknown> };
-  return element.props;
-}
+/** The Review tab's lines, by store. */
+const lines = () => Object.fromEntries(loadReview(user.value, AT).check.map((line) => [line.key, line]));
 
-describe('local AI to Review, end to end (v1.64.0 C5)', () => {
-  it('Review shows Groceries and Maple Grocer for MAPLE GROCER, one merchant per request, and nothing of FUEL STOP 12', async () => {
+describe('local AI to Review, end to end', () => {
+  it('Review offers Groceries for the grocer, asked one store at a time, and nothing about the filed one', async () => {
     const { fx: f, server: s } = await setup();
-    expect(s.requests).toHaveLength(2);
-    for (const request of s.requests) {
-      const text = userText(request);
-      expect(text.match(/Description: (.*)/)?.[1]).toMatch(/^(MAPLE GROCER 0042|BOOK NOOK 0815)$/);
-      expect(text).not.toContain('FUEL STOP 12');
-    }
+    for (const request of s.requests) expect(userText(request)).not.toContain('FUEL STOP 12');
     expect(s.requests.map((request) => /Description: (.*)/.exec(userText(request))?.[1]).sort()).toEqual(['BOOK NOOK 0815', 'MAPLE GROCER 0042']);
 
-    const props = await reviewProps();
-    expect(props.aiSuggestions).toEqual({
-      'MAPLE GROCER': { categoryId: f.groceries, categoryLabel: 'Food › Groceries', cleanName: 'Maple Grocer' },
-    });
+    const { 'MAPLE GROCER': grocer, 'BOOK NOOK': books } = lines();
+    expect(grocer).toMatchObject({ categoryId: f.groceries, byAi: true });
+    expect(books).toMatchObject({ categoryId: null });
+    expect(books?.byAi).toBeUndefined();
   });
 
-  it('Use with Remember files the row, and the next import of MAPLE GROCER files by rule and is never asked about', async () => {
+  it('accepting it files the store, and the next import files by itself and is never asked about', async () => {
     const { fx: f, server: s } = await setup();
-    const used = await acceptAiSuggestionAction({}, form({ transactionId: String(f.rows.mapleNewest), part: 'category', remember: '1' }));
-    expect(used.error).toBeUndefined();
-    const filed = f.t.sqlite.prepare('select category_id as category, categorization_source as source from transactions where id = ?').get(f.rows.mapleNewest);
-    expect(filed).toEqual({ category: f.groceries, source: 'manual' });
+    const rowIds = lines()['MAPLE GROCER']!.rows.map((row) => row.id);
+    expect(rowIds).toContain(f.rows.mapleNewest);
+    const filed = await fileReviewAction({ items: [{ rowIds, categoryId: f.groceries, nextTime: 'file' }] });
+    expect(filed).toMatchObject({ filed: rowIds.length });
+    const read = f.t.sqlite.prepare('select category_id as category, categorization_source as source from transactions where id = ?');
+    expect(read.get(f.rows.mapleNewest)).toEqual({ category: f.groceries, source: 'manual' });
 
     const committed = commitImport({
       accountId: f.joint,
@@ -124,29 +112,20 @@ describe('local AI to Review, end to end (v1.64.0 C5)', () => {
       at: AT,
     });
     runEngine(committed.insertedTransactionIds);
-    const next = f.t.sqlite
-      .prepare('select category_id as category, categorization_source as source from transactions where id = ?')
-      .get(committed.insertedTransactionIds[0]);
-    expect(next).toEqual({ category: f.groceries, source: 'rule' });
+    expect(read.get(committed.insertedTransactionIds[0])).toEqual({ category: f.groceries, source: 'rule' });
 
     expect(sweepAiWork(AT)).toBe(0);
     await drainAiQueue();
     expect(s.requests).toHaveLength(2);
   });
 
-  it('with AI off, the review page props equal the same fixture with no suggestions', async () => {
+  it('with AI off Review shows the same lines, without the suggestion', async () => {
     const { fx: f } = await setup();
-    const on = await reviewProps();
+    const { byAi, ...grocer } = lines()['MAPLE GROCER']!;
+    const books = lines()['BOOK NOOK'];
+    expect(byAi).toBe(true);
     turnOffLocalAi({ userId: f.alex, at: AT });
-    const off = await reviewProps();
-
-    expect(off.aiSuggestions).toEqual({});
-    expect(on.aiSuggestions).not.toEqual({});
-    const rest = (props: Record<string, unknown>) => {
-      const { aiSuggestions: _omitted, ...others } = props;
-      void _omitted;
-      return others;
-    };
-    expect(rest(off)).toEqual(rest(on));
+    expect(lines()).toMatchObject({ 'MAPLE GROCER': { ...grocer, categoryId: null }, 'BOOK NOOK': books });
+    expect(lines()['MAPLE GROCER']?.byAi).toBeUndefined();
   });
 });

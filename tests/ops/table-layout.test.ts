@@ -37,26 +37,22 @@ function tsxFiles(dir: string): string[] {
  * real. A guard that cries wolf gets deleted, so it is left to review.
  */
 describe('table cells never truncate silently', () => {
-  const offenders: string[] = [];
-  const uses: string[] = [];
-
-  for (const rel of tsxFiles('src')) {
-    const source = fs.readFileSync(path.join(root, rel), 'utf8');
-    source.split(/\r?\n/).forEach((line, index) => {
+  const silent = (rel: string, source: string): string[] =>
+    source.split(/\r?\n/).flatMap((line, index) => {
       // A real use always applies the class, so it always carries `className` on the same
       // line. Requiring that is what separates a use from prose ABOUT the class -- the
       // docblocks explaining this rule name `cell-truncate` several times, and an earlier
       // version of this guard reported two of those comment lines as violations. Skipping
       // lines that merely LOOK like comments was not enough: both were continuation lines of
       // a multi-line {/* ... */} block, so neither began with a comment marker.
-      if (!line.includes('cell-truncate') || !line.includes('className')) return;
-      uses.push(`${rel}:${index + 1}`);
-      if (!line.includes('title=')) offenders.push(`${rel}:${index + 1}`);
+      if (!line.includes('cell-truncate') || !line.includes('className')) return [];
+      return line.includes('title=') ? [] : [`${rel}:${index + 1}`];
     });
-  }
 
   it('every cell-truncate carries a title with the full value', () => {
-    expect(offenders).toEqual([]);
+    const files = tsxFiles('src');
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.flatMap((rel) => silent(rel, fs.readFileSync(path.join(root, rel), 'utf8')))).toEqual([]);
   });
 
   /**
@@ -88,10 +84,9 @@ describe('table cells never truncate silently', () => {
     expect(bad).toEqual([]);
   });
 
-  it('finds the truncating cells at all, so the check above cannot pass vacuously', () => {
-    // A floor, not a count: adding a truncating cell must fail the assertion above with its
-    // own file:line, not this one.
-    expect(uses.length).toBeGreaterThan(0);
+  it('sees a cell that truncates in silence, so the check above cannot pass vacuously', () => {
+    const cells = '<td className="cell-truncate">{name}</td>\n<td className="cell-truncate" title={name}>{name}</td>';
+    expect(silent('planted.tsx', cells)).toEqual(['planted.tsx:1']);
   });
 });
 

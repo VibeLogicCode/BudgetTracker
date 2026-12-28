@@ -75,6 +75,8 @@ export type TransactionsLinkTarget =
    */
   | { kind: 'category'; categoryId: number | null; exact?: boolean }
   | { kind: 'merchant'; merchant: string }
+  /** Every spelling of one store, by its key (storeKey, src/lib/categorize/stores.ts). */
+  | { kind: 'store'; store: string }
   /**
    * F-03 (v1.31.0). "The rows THIS import added" -- a History row on the import screen. Unlike
    * `category`/`merchant`, an import id already fully identifies its own rows regardless of date
@@ -92,12 +94,6 @@ export type TransactionsLinkTarget =
    * docblock, src/lib/budgets.ts). The same for every viewer, so a self viewer is no special case.
    */
   | { kind: 'uncategorized-spending' }
-  /**
-   * Spec 2026-10-21 (fix from Budgets) §2.7: the same card's link when the review queue's
-   * Uncategorized tab would list exactly the rows it counts (UncategorizedSpend.queueShowsSameRows),
-   * so a pick there can teach a rule. Transfers are hidden, as the queue itself hides them.
-   */
-  | { kind: 'uncategorized-queue' }
   /**
    * Spec 2026-10-21 (fix from Budgets) §2.6: a Budgets card's own rows. Exactly that category (every
    * panel is exact), the rows that count toward a budget (TransactionFilter.spendRowsOnly), with the
@@ -146,14 +142,11 @@ export function transactionsHref(scope: TransactionsLinkScope, target: Transacti
     if (target.exact) params.set('exact', '1');
   } else if (target.kind === 'merchant') {
     params.set('q', target.merchant);
+  } else if (target.kind === 'store') {
+    params.set('store', target.store);
   } else if (target.kind === 'uncategorized-spending') {
     params.set('category', 'uncategorized');
     params.set('spending', '1');
-  } else if (target.kind === 'uncategorized-queue') {
-    params.set('review', '1');
-    params.set('queue', 'uncategorized');
-    params.set('category', 'uncategorized');
-    params.set('transfers', '0');
   } else if (target.kind === 'budget-category') {
     params.set('category', String(target.categoryId));
     params.set('exact', '1');

@@ -55,10 +55,8 @@ async function actionsOf(file: string): Promise<[string, Action][]> {
 
 /** Their own purchases, and the settings of their own sign-in and messages. */
 const ALLOWED: Record<string, string> = {
-  setCategoryAction: 'a category on their own purchase',
-  bulkCategorizeAction: 'a category on their own purchases',
-  saveNoteAction: 'a note on their own purchase',
-  bulkNoteAction: 'a note on their own purchases',
+  saveRowAction: 'a category and a note on their own purchase',
+  undoAction: 'taking back a change of their own',
 };
 
 /** One of everything a form can name, all of it the self-only member's own where it has an owner. */
@@ -122,20 +120,8 @@ function formFor(name: string, s: Seeded, viewer: Viewer): FormData {
     month: '2026-03',
   };
   const over: Record<string, Record<string, string>> = {
-    setCategoryAction: { teach: '1' },
-    bulkCategorizeAction: { createRules: 'on' },
-    bulkConfirmGroupAction: { scope: '', groupCategoryId: String(s.groceries) },
-    bulkRecategorizeGroupAction: { scope: '', groupCategoryId: String(s.groceries), createRules: 'on' },
-    bulkConfirmViewAction: { scope: '' },
-    reviewMerchantGroupAction: { scope: 'review=1', decision: 'category', createRules: 'on' },
-    renameTransactionAction: { displayName: 'Canteen', scope: 'one' },
-    createLoanFromTransactionAction: { loanName: 'Lent out', loanDirection: 'lent' },
-    unassignFromLoanAction: { transactionId: String(s.linked) },
-    acceptGuessAction: { transactionId: String(s.guessed) },
-    acceptAllGuessesAction: { ids: String(s.guessed) },
     dismissInsightAction: { key: `unusual:${s.own}` },
     unlinkLedgerTransactionAction: { txnId: String(s.linked), transactionId: String(s.linked) },
-    assignToBillAction: { itemId: String(s.bill) },
     setBillCategoryAction: { itemId: String(s.bill) },
     saveSplitsAction: {
       parts: JSON.stringify([
@@ -144,7 +130,6 @@ function formFor(name: string, s: Seeded, viewer: Viewer): FormData {
       ]),
     },
     createRulesFromRowAction: { person: '', amountMin: '', amountMax: '' },
-    setAlwaysAskAction: { pattern: 'SNACK SHACK', matchType: 'exact' },
     createGoalAction: { owner: String(viewer.id), target: '90.00', targetDate: '' },
     archiveGoalAction: { archived: '1' },
     setLimitAction: { scope: 'personal', userId: String(viewer.id) },
@@ -157,9 +142,26 @@ function formFor(name: string, s: Seeded, viewer: Viewer): FormData {
   return form;
 }
 
+/** The actions that take plain values instead of a form, with what would work for an adult. */
+const PLAIN: Record<string, (s: Seeded) => unknown> = {
+  loadPanelAction: (s) => s.own,
+  saveNextTimeAction: (s) => ({ rowId: s.own, nextTime: { mode: 'file', categoryId: s.gifts } }),
+  keepFilingAction: (s) => s.own,
+  savePartAction: (s) => ({ rowId: s.linked, to: { kind: 'unlink', itemId: s.loan } }),
+  newLoanAction: (s) => ({ rowId: s.own, name: 'Lent out', direction: 'lent' }),
+  renameRowAction: (s) => ({ rowId: s.own, name: 'Canteen', all: false }),
+  saveRowsAction: (s) => ({ rowIds: [s.own, s.guessed], categoryId: s.gifts, personId: null }),
+  fileReviewAction: (s) => ({ items: [{ rowIds: [s.guessed], categoryId: s.gifts, nextTime: 'file' }] }),
+  setReviewPersonAction: (s) => ({ rowIds: [s.own], personId: null }),
+  setReviewNextTimeAction: () => ({ storeKey: 'SNACK SHACK', nextTime: { mode: 'ask' } }),
+};
+
 /** Redirects and refusals throw or return; either way the database is the answer. */
-async function call(action: Action, form: FormData): Promise<unknown> {
+async function call(name: string, action: Action, s: Seeded, viewer: Viewer): Promise<unknown> {
   try {
+    const plain = PLAIN[name];
+    if (plain !== undefined) return await action(plain(s));
+    const form = formFor(name, s, viewer);
     return await (action.length >= 2 ? action({}, form) : action(form));
   } catch (error) {
     return error;
@@ -175,35 +177,20 @@ function as(viewer: Viewer, name: string): void {
   currentUser = { ...viewer, name, username: name.toLowerCase() };
 }
 
-/** Actions whose form above is proven to work, by running it as somebody who may. */
+/** Actions whose form or values above are proven to work, by running them as somebody who may. */
 const PROVEN = [
+  'saveNextTimeAction',
+  'savePartAction',
+  'newLoanAction',
+  'renameRowAction',
+  'saveRowsAction',
+  'fileReviewAction',
+  'setReviewPersonAction',
+  'setReviewNextTimeAction',
   'manualEntryAction',
-  'setCategoryAction',
-  'setRowTransferAction',
-  'setAttributionAction',
-  'bulkCategorizeAction',
-  'bulkTransferAction',
-  'setRecurringMarkAction',
-  'bulkRecurringMarkAction',
-  'saveNoteAction',
-  'bulkAssignToLoanAction',
-  'bulkNoteAction',
-  'bulkConfirmGroupAction',
-  'bulkRecategorizeGroupAction',
-  'bulkConfirmViewAction',
-  'reviewMerchantGroupAction',
-  'acceptGuessAction',
-  'acceptAllGuessesAction',
-  'applyToAllMatchingAction',
-  'renameTransactionAction',
-  'assignToLoanAction',
-  'createLoanFromTransactionAction',
-  'unassignFromLoanAction',
   'saveSplitsAction',
   'deleteTransactionAction',
-  'assignToBillAction',
   'createRulesFromRowAction',
-  'setAlwaysAskAction',
   'recordBillPaymentAction',
   'setBillCategoryAction',
   'dismissInsightAction',
@@ -233,50 +220,74 @@ describe('what a self-only member can write', () => {
     const before = dump(house);
     for (const [name, action] of await actionsOf(file)) {
       if (name in ALLOWED) continue;
-      await call(action, formFor(name, seeded, house.riley));
+      await call(name, action, seeded, house.riley);
       expect(dump(house), `${name} in ${file} changed something`).toEqual(before);
     }
   });
 
   it('and the same forms do work for somebody who may', { timeout: 120_000 }, async () => {
     const idle: string[] = [];
+    const ran = new Set<string>();
     for (const file of files) {
       for (const [name, action] of await actionsOf(file)) {
         if (!PROVEN.includes(name)) continue;
         const house = (h = household());
-        const form = formFor(name, seed(house), house.alex);
+        const seeded = seed(house);
         as(house.alex, 'Alex');
         const before = JSON.stringify(dump(house));
-        const result = await call(action, form);
+        const result = await call(name, action, seeded, house.alex);
+        ran.add(name);
         if (JSON.stringify(dump(house)) === before) idle.push(`${name}: ${result instanceof Error ? result.message : JSON.stringify(result)}`);
         house.t.cleanup();
         h = null;
       }
     }
     expect(idle).toEqual([]);
+    expect(PROVEN.filter((name) => !ran.has(name)), 'actions that are gone').toEqual([]);
   });
 
-  it.each(Object.keys(ALLOWED))('%s changes their own purchase only, and writes no rule', async (name) => {
-    const { [name]: action } = (await import('@/app/(app)/transactions/actions')) as unknown as Record<string, Action | undefined>;
-    if (action === undefined) return;
+  it('a category and a note on their own purchase; no rule, and nothing on anybody else’s', async () => {
+    const { saveRowAction } = await import('@/app/(app)/transactions/row-actions');
     const house = (h = household());
-    const seeded = seed(house);
+    const s = seed(house);
     as(house.riley, 'Riley');
     const before = dump(house);
-    expect(await call(action, formFor(name, seeded, house.riley))).toMatchObject({ message: expect.any(String) });
+    const filed = await saveRowAction({ rowId: s.own, categoryId: s.gifts });
+    expect(filed).toMatchObject({ ok: true });
+    expect(await saveRowAction({ rowId: s.own, note: 'from the canteen' })).toMatchObject({ ok: true });
+    expect(house.row(s.own)).toMatchObject({ categoryId: s.gifts, source: 'manual', notes: 'from the canteen' });
+
     const after = dump(house);
-    expect(house.row(seeded.own)).toMatchObject(name.includes('Note') ? { notes: 'from the canteen' } : { categoryId: seeded.gifts, source: 'manual' });
     // The purchase, what the guess learned from it, and the record that lets them undo it.
     const mine = ['transactions', 'bayes_tokens', 'bayes_category_totals', 'settings', 'changes', 'change_rows'];
     for (const table of Object.keys(before)) if (!mine.includes(table)) expect(after[table], table).toEqual(before[table]);
-    const others = (rows: unknown[]) => (rows as { id: number }[]).filter((row) => row.id !== seeded.own && row.id !== seeded.guessed);
-    expect(others(after.transactions ?? [])).toEqual(others(before.transactions ?? []));
+    const others = (rows: unknown[] = []) => (rows as { id: number }[]).filter((row) => row.id !== s.own);
+    expect(others(after.transactions)).toEqual(others(before.transactions));
 
-    // The same form on somebody else's purchase changes nothing at all.
-    const form = formFor(name, seeded, house.riley);
-    form.set('transactionId', String(seeded.theirs));
-    form.set('ids', `${seeded.own},${seeded.theirs}`);
-    await call(action, form);
-    expect(dump(house)).toEqual(after);
+    for (const edit of [{ personId: null }, { kind: 'transfer' as const }, { categoryId: s.groceries, personId: house.sam.id }]) {
+      await saveRowAction({ rowId: s.own, ...edit });
+      expect(house.row(s.own)).toMatchObject({ person: house.riley.id, isTransfer: 0 });
+    }
+    const now = dump(house);
+    await saveRowAction({ rowId: s.theirs, categoryId: s.gifts });
+    await saveRowAction({ rowId: s.theirs, note: 'mine now' });
+    expect(dump(house)).toEqual(now);
+  });
+
+  it('undoes their own change and nobody else’s', async () => {
+    const { saveRowAction, undoAction } = await import('@/app/(app)/transactions/row-actions');
+    const house = (h = household());
+    const s = seed(house);
+    as(house.alex, 'Alex');
+    const theirs = await saveRowAction({ rowId: s.theirs, categoryId: s.gifts });
+    as(house.riley, 'Riley');
+    const now = dump(house);
+    if (!theirs.ok) throw new Error(theirs.error);
+    expect(await undoAction({ changeIds: theirs.changeIds, rowId: null })).toMatchObject({ ok: false });
+    expect(dump(house)).toEqual(now);
+    const mine = await saveRowAction({ rowId: s.own, note: 'from the canteen' });
+    if (!mine.ok) throw new Error(mine.error);
+    expect(await undoAction({ changeIds: mine.changeIds, rowId: s.own })).toMatchObject({ ok: true });
+    expect(house.row(s.own).notes).toBeNull();
   });
 });

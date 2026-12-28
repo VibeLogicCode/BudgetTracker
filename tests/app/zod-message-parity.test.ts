@@ -35,7 +35,6 @@ const notifications = await import('@/app/(app)/settings/notifications/actions')
 const backups = await import('@/app/(app)/settings/backups/actions');
 const accounts = await import('@/app/(app)/settings/accounts/actions');
 const users = await import('@/app/(app)/settings/users/actions');
-const transactions = await import('@/app/(app)/transactions/actions');
 const items = await import('@/app/(app)/bills/item-actions');
 const { POST: previewRoute } = await import('@/app/api/import/preview/route');
 const { POST: commitRoute } = await import('@/app/api/import/commit/route');
@@ -160,18 +159,7 @@ describe('other settings actions', () => {
   });
 });
 
-describe('transactions and items', () => {
-  it('renameTransactionAction with a long display name', async () => {
-    const row = t.db.get<{ id: number }>(sql`
-      insert into transactions (account_id, date, raw_description, normalized_merchant, amount_cents, created_by, created_at, updated_at)
-      values (${accountId}, '2026-03-02', 'MAPLE GROCER', 'maple grocer', -4250, ${currentUser.value.id}, ${nowIso()}, ${nowIso()})
-      returning id`);
-    const entries = { transactionId: String(row.id), displayName: 'd'.repeat(201), scope: 'one' };
-    expect(await transactions.renameTransactionAction({}, form(entries))).toEqual({
-      error: 'String must contain at most 200 character(s)',
-    });
-  });
-
+describe('items', () => {
   it('createWarrantyAction with a long name', async () => {
     const entries = {
       kind: 'warranty',

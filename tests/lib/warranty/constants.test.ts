@@ -211,39 +211,39 @@ describe('loanAssignedMessage (Addendum A, ruling A8)', () => {
   it('says what came off a loan the household owes', () => {
     expect(
       loanAssignedMessage({ direction: 'owed', isRepayment: true, appliedCents: 50_000, balanceAfterCents: 150_000 }),
-    ).toBe('Assigned. $500.00 came off the balance.');
+    ).toBe('Saved. $500.00 came off the balance.');
   });
 
   it('names the zero when an owed balance lands on it', () => {
     expect(
       loanAssignedMessage({ direction: 'owed', isRepayment: true, appliedCents: 50_000, balanceAfterCents: 0 }),
-    ).toBe('Assigned. $500.00 came off; the balance is now $0.00.');
+    ).toBe('Saved. $500.00 came off; the balance is now $0.00.');
   });
 
   it('speaks in the other frame for a loan lent out (a repayment coming in)', () => {
     expect(
       loanAssignedMessage({ direction: 'lent', isRepayment: true, appliedCents: 50_000, balanceAfterCents: 50_000 }),
-    ).toBe('Assigned. $500.00 came off what they owe.');
+    ).toBe('Saved. $500.00 came off what they owe.');
   });
 
   it('reports the balance going up when money went out on an owed loan (a disbursement)', () => {
     expect(
       loanAssignedMessage({ direction: 'owed', isRepayment: false, appliedCents: 50_000, balanceAfterCents: 150_000 }),
-    ).toBe('Assigned. The balance went up $500.00 (money in).');
+    ).toBe('Saved. The balance went up $500.00 (money in).');
   });
 
   it('reports what a lent loan grows by when money goes out to them', () => {
     expect(
       loanAssignedMessage({ direction: 'lent', isRepayment: false, appliedCents: 50_000, balanceAfterCents: 50_000 }),
-    ).toBe('Assigned. $500.00 added to what they owe.');
+    ).toBe('Saved. $500.00 added to what they owe.');
   });
 
   it('is honest when nothing moved', () => {
     expect(
       loanAssignedMessage({ direction: 'owed', isRepayment: false, appliedCents: 0, balanceAfterCents: null }),
-    ).toBe('Assigned. The balance was unknown, so it did not move.');
+    ).toBe('Saved. The balance was unknown, so it did not move.');
     expect(
       loanAssignedMessage({ direction: 'owed', isRepayment: true, appliedCents: 0, balanceAfterCents: 0 }),
-    ).toBe('Assigned. The balance was already $0.00, so nothing came off.');
+    ).toBe('Saved. The balance was already $0.00, so nothing came off.');
   });
 });

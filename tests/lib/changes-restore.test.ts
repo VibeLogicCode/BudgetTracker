@@ -2,23 +2,23 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { listAudit } from '@/lib/audit';
 import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
-import {
-  BULK_UNDO_EXPIRED_ERROR,
-  BULK_UNDO_MAX_PATTERN_CHARS,
-  BULK_UNDO_MAX_ROWS,
-  BULK_UNDO_MAX_TEXT_CHARS,
-  BULK_UNDO_NOTHING_ERROR,
-  BULK_UNDO_STALE_ERROR,
-  captureBulkBefore,
-  lastBulkUndo,
-  recordBulkUndo,
-  undoLastBulkAction,
-  type BulkUndoKind,
-} from '@/lib/bulk-undo';
 import { getVocabSize, train } from '@/lib/categorize/bayes';
 import { confirmCategory, setTransferFlag } from '@/lib/categorize/engine';
 import { tokenize } from '@/lib/categorize/normalize';
 import { setRecurringMarks, setRuleDisabledFlag, upsertRuleFromCorrection } from '@/lib/categorize/rules';
+import {
+  captureBefore,
+  newestChange,
+  recentChanges,
+  recordChange,
+  undoChange,
+  UNDO_EXPIRED_ERROR,
+  UNDO_MAX_PATTERN_CHARS,
+  UNDO_MAX_ROWS,
+  UNDO_MAX_TEXT_CHARS,
+  UNDO_NOTHING_ERROR,
+  UNDO_STALE_ERROR,
+} from '@/lib/changes';
 import { saveLoanRule } from '@/lib/loans';
 import { bulkSetAttribution } from '@/lib/transactions';
 
@@ -108,13 +108,23 @@ function categorize(ids: number[], categoryId: number, userId: number, at: Date 
   }
 }
 
-function recorded(userId: number, kind: BulkUndoKind, label: string, ids: number[], change: () => void, merchants?: string[]) {
-  const before = captureBulkBefore({ ids, merchants });
+/** Makes a change and records it. False when nothing moved. */
+function recorded(userId: number, kind: string, label: string, ids: number[], change: () => void, merchants?: string[]): boolean {
+  const before = captureBefore({ rowIds: ids, merchants });
   change();
-  return recordBulkUndo({ userId, kind, label, before, at: AT });
+  return recordChange({ userId, kind, label, before, at: AT }) !== null;
 }
 
-describe('bulk undo: what an undo puts back', () => {
+/** The newest change, while it can be undone. */
+function last(userId: number, now: Date): { label: string; rows: number } | null {
+  const [change] = recentChanges({ viewer: household(userId), now, limit: 1 });
+  return change?.undoable ? { label: change.label, rows: change.rowIds.length } : null;
+}
+
+const undoLast = ({ viewer, now }: { viewer: Viewer; now: Date }) =>
+  undoChange({ viewer, now, changeId: newestChange(viewer.id)?.id ?? 0 });
+
+describe('what an undo puts back', () => {
   it('categorizing three MAPLE GROCER rows, then undoing, restores the rows, removes the new rule and leaves Bayes as it was', () => {
     const { alex, add, rows, rules, bayes, groceries } = setup();
     // Earlier hand-filing taught Groceries the merchant, which is why one row carries a guess.
@@ -130,20 +140,16 @@ describe('bulk undo: what an undo puts back', () => {
       categorize([a, b, c], groceries, alex),
     );
 
-    expect(outcome).toBe('recorded');
+    expect(outcome).toBe(true);
     expect(rules()).toHaveLength(1);
     expect(bayes()).not.toEqual(bayesBefore);
-    expect(lastBulkUndo(alex, SOON)).toEqual({
-      label: 'Categorized 3 transactions as Groceries.',
-      rows: 3,
-      expiresAt: '2026-03-10T14:32:00.000Z',
-    });
+    expect(last(alex, SOON)).toEqual({ label: 'Categorized 3 transactions as Groceries.', rows: 3 });
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 3, rulesRemoved: 1, rulesRestored: 0 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 3 });
     expect(rows()).toEqual(rowsBefore);
     expect(rules()).toEqual(rulesBefore);
     expect(bayes()).toEqual(bayesBefore);
-    expect(lastBulkUndo(alex, SOON)).toBeNull();
+    expect(last(alex, SOON)).toBeNull();
   });
 
   it('writes exactly one audit row naming the smallest restored id', () => {
@@ -152,7 +158,7 @@ describe('bulk undo: what an undo puts back', () => {
     const b = add('MAPLE GROCER', -1805);
     recorded(alex, 'categorize', 'Categorized 2 transactions as Groceries.', [b, a], () => categorize([b, a], groceries, alex));
 
-    undoLastBulkAction({ viewer: household(alex), now: SOON });
+    undoLast({ viewer: household(alex), now: SOON });
 
     expect(listAudit()).toEqual([
       {
@@ -182,7 +188,7 @@ describe('bulk undo: what an undo puts back', () => {
     });
     expect(bayes()).not.toEqual(bayesBefore);
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 1, rulesRemoved: 0 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(row(id)).toMatchObject({ categoryId: restaurants, source: 'manual' });
     expect(bayes()).toEqual(bayesBefore);
   });
@@ -214,7 +220,7 @@ describe('bulk undo: what an undo puts back', () => {
     });
     expect(rules().map((rule) => rule.rule_kind)).toEqual(['transfer']);
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 2, rulesRemoved: 1, rulesRestored: 1 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 2 });
     expect(rules()).toEqual(rulesBefore);
     expect(rows()).toEqual(rowsBefore);
     expect(listAudit()[0]?.detail).toBe('Undid: Marked 2 transactions as transfers (1 rule removed, 1 rule restored)');
@@ -240,7 +246,7 @@ describe('bulk undo: what an undo puts back', () => {
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [id], () => categorize([id], groceries, alex));
     expect(rules()).toEqual([expect.objectContaining({ id: bounded.ruleId, category_id: groceries, last_modified_by: alex })]);
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 1, rulesRemoved: 0, rulesRestored: 1 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 1 });
     expect(rules()).toEqual(rulesBefore);
     expect(row(id)).toMatchObject({ categoryId: restaurants, source: 'rule' });
   });
@@ -253,12 +259,12 @@ describe('bulk undo: what an undo puts back', () => {
 
     recorded(alex, 'person', 'Set Household on 2 transactions.', [ofAlex, ofSam], () => bulkSetAttribution([ofAlex, ofSam], null));
     expect(row(ofAlex).person).toBeNull();
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 2 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 2 });
     expect([row(ofAlex).person, row(ofSam).person]).toEqual([alex, sam]);
 
     recorded(alex, 'person', 'Set Sam on 1 transaction.', [shared], () => bulkSetAttribution([shared], sam));
     expect(row(shared).person).toBe(sam);
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 1 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(row(shared).person).toBeNull();
   });
 
@@ -286,10 +292,10 @@ describe('bulk undo: what an undo puts back', () => {
       },
       [' streambox'],
     );
-    expect(outcome).toBe('recorded');
+    expect(outcome).toBe(true);
     expect(rules().map((rule) => rule.rule_kind)).toEqual(['recurring']);
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 0, rulesRemoved: 1, rulesRestored: 1 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 0 });
     expect(rules()).toEqual(rulesBefore);
     expect(listAudit()).toEqual([
       expect.objectContaining({
@@ -319,18 +325,18 @@ describe('bulk undo: what an undo puts back', () => {
     saveLoanRule({ itemId: loan.id, merchantContains: 'MAPLE AUTO FIN', accountId: null, enabled: true, at: AT });
 
     const outcome = recorded(alex, 'categorize', 'Categorized 1 transaction as General.', [id], () => categorize([id], general, alex));
-    expect(outcome).toBe('recorded');
+    expect(outcome).toBe(true);
     expect(balance()).toBe(1955000);
-    expect(lastBulkUndo(alex, SOON)?.rows).toBe(1);
+    expect(last(alex, SOON)?.rows).toBe(1);
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 1, rulesRemoved: 0, rulesRestored: 0 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 1 });
     expect(t.sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 0 });
     expect(balance()).toBe(2000000);
     expect(row(id)).toMatchObject({ categoryId: general, source: 'manual' });
   });
 });
 
-describe('bulk undo: refusals write nothing', () => {
+describe('an undo that is refused writes nothing', () => {
   function categorized() {
     const s = setup();
     const ids = [s.add('MAPLE GROCER', -4217), s.add('MAPLE GROCER', -1805), s.add('MAPLE GROCER', -6340)];
@@ -340,14 +346,14 @@ describe('bulk undo: refusals write nothing', () => {
 
   it('can still be undone at exactly 15 minutes, and is refused at 15:01', () => {
     const { alex, rows, rules, bayes } = categorized();
-    expect(lastBulkUndo(alex, LAST_MOMENT)).not.toBeNull();
+    expect(last(alex, LAST_MOMENT)).not.toBeNull();
     const state = { rows: rows(), rules: rules(), bayes: bayes() };
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: TOO_LATE })).toEqual({ ok: false, error: BULK_UNDO_EXPIRED_ERROR });
+    expect(undoLast({ viewer: household(alex), now: TOO_LATE })).toEqual({ ok: false, error: UNDO_EXPIRED_ERROR });
     expect({ rows: rows(), rules: rules(), bayes: bayes() }).toEqual(state);
     expect(listAudit()).toEqual([]);
 
-    expect(lastBulkUndo(alex, TOO_LATE)).toBeNull();
+    expect(last(alex, TOO_LATE)).toBeNull();
   });
 
   it('is refused, with nothing changed, when a row was recategorized after the action', () => {
@@ -357,10 +363,10 @@ describe('bulk undo: refusals write nothing', () => {
     ).toBe(true);
     const state = { rows: rows(), rules: rules(), bayes: bayes() };
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_STALE_ERROR });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
     expect({ rows: rows(), rules: rules(), bayes: bayes() }).toEqual(state);
     expect(listAudit()).toEqual([]);
-    expect(lastBulkUndo(alex, SOON)).not.toBeNull();
+    expect(last(alex, SOON)).not.toBeNull();
   });
 
   it('is refused, with nothing changed, when a rule it wrote was edited after it', () => {
@@ -368,7 +374,7 @@ describe('bulk undo: refusals write nothing', () => {
     setRuleDisabledFlag(rules()[0]?.id as number, true, SOON);
     const state = { rows: rows(), rules: rules(), bayes: bayes() };
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_STALE_ERROR });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
     expect({ rows: rows(), rules: rules(), bayes: bayes() }).toEqual(state);
   });
 
@@ -377,7 +383,7 @@ describe('bulk undo: refusals write nothing', () => {
     t.sqlite.prepare('delete from transactions where id = ?').run(ids[1]);
     const state = { rows: rows(), rules: rules() };
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_STALE_ERROR });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
     expect({ rows: rows(), rules: rules() }).toEqual(state);
   });
 
@@ -397,14 +403,14 @@ describe('bulk undo: refusals write nothing', () => {
       .run(sam, SOON.toISOString());
     const state = { rows: rows(), rules: rules() };
 
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_STALE_ERROR });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
     expect({ rows: rows(), rules: rules() }).toEqual(state);
     expect(listAudit()).toEqual([]);
   });
 });
 
-describe('bulk undo: one record per person', () => {
-  it('a second action replaces the first', () => {
+describe('the newest change', () => {
+  it('is the one an undo takes back, and the one before stays', () => {
     const { alex, add, row, groceries } = setup();
     const maple = add('MAPLE GROCER', -4217);
     const fuel = add('FUEL STOP 12', -6130);
@@ -413,12 +419,12 @@ describe('bulk undo: one record per person', () => {
       setTransferFlag({ transactionId: fuel, isTransfer: true, userId: alex, actorRole: 'admin', learnRule: true, at: AT });
     });
 
-    expect(lastBulkUndo(alex, SOON)?.label).toBe('Marked 1 transaction as a transfer.');
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON }).ok).toBe(true);
+    expect(last(alex, SOON)?.label).toBe('Marked 1 transaction as a transfer.');
+    expect(undoLast({ viewer: household(alex), now: SOON }).ok).toBe(true);
     expect(row(fuel).isTransfer).toBe(0);
     expect(row(maple)).toMatchObject({ categoryId: groceries, source: 'manual' });
     // A second click (or a second tab still showing the bar): nothing is old, there is just nothing.
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_NOTHING_ERROR });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
   });
 
   it("Sam's action leaves Alex's record alone, and Sam cannot undo Alex's change", () => {
@@ -428,15 +434,15 @@ describe('bulk undo: one record per person', () => {
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [maple], () => categorize([maple], groceries, alex));
     const samViewer: Viewer = { id: sam, role: 'member', visibility: 'household' };
 
-    expect(undoLastBulkAction({ viewer: samViewer, now: SOON })).toEqual({ ok: false, error: BULK_UNDO_NOTHING_ERROR });
+    expect(undoLast({ viewer: samViewer, now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
     expect(row(maple)).toMatchObject({ categoryId: groceries, source: 'manual' });
 
     recorded(sam, 'person', 'Set Sam on 1 transaction.', [fuel], () => bulkSetAttribution([fuel], sam));
-    expect(lastBulkUndo(alex, SOON)?.label).toBe('Categorized 1 transaction as Groceries.');
-    expect(undoLastBulkAction({ viewer: samViewer, now: SOON }).ok).toBe(true);
+    expect(last(alex, SOON)?.label).toBe('Categorized 1 transaction as Groceries.');
+    expect(undoLast({ viewer: samViewer, now: SOON }).ok).toBe(true);
     expect(row(fuel).person).toBeNull();
     expect(row(maple)).toMatchObject({ categoryId: groceries, source: 'manual' });
-    expect(lastBulkUndo(alex, SOON)?.label).toBe('Categorized 1 transaction as Groceries.');
+    expect(last(alex, SOON)?.label).toBe('Categorized 1 transaction as Groceries.');
   });
 
   it('an action that changed nothing keeps the previous record', () => {
@@ -445,25 +451,25 @@ describe('bulk undo: one record per person', () => {
     const fuel = add('FUEL STOP 12', -6130, { person: alex });
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [maple], () => categorize([maple], groceries, alex));
 
-    expect(recorded(alex, 'person', 'Set Alex on 1 transaction.', [fuel], () => bulkSetAttribution([fuel], alex))).toBe('unchanged');
-    expect(lastBulkUndo(alex, SOON)?.label).toBe('Categorized 1 transaction as Groceries.');
+    expect(recorded(alex, 'person', 'Set Alex on 1 transaction.', [fuel], () => bulkSetAttribution([fuel], alex))).toBe(false);
+    expect(last(alex, SOON)?.label).toBe('Categorized 1 transaction as Groceries.');
   });
 
-  it(`${BULK_UNDO_MAX_ROWS + 1} rows are too large to record, and the previous record goes`, () => {
+  it(`${UNDO_MAX_ROWS + 1} rows are too many to undo, and nothing older is offered instead`, () => {
     const { t, alex, add, groceries } = setup();
     const maple = add('MAPLE GROCER', -4217);
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [maple], () => categorize([maple], groceries, alex));
-    const many = t.sqlite.transaction(() => Array.from({ length: BULK_UNDO_MAX_ROWS + 1 }, (_, n) => add('FUEL STOP 12', -100 - n)))();
+    const many = t.sqlite.transaction(() => Array.from({ length: UNDO_MAX_ROWS + 1 }, (_, n) => add('FUEL STOP 12', -100 - n)))();
 
-    const before = captureBulkBefore({ ids: many });
+    const before = captureBefore({ rowIds: many });
     expect(before.tooLarge).toBe(true);
     bulkSetAttribution(many, alex);
-    expect(recordBulkUndo({ userId: alex, kind: 'person', label: 'Set Alex on 2,001 transactions.', before, at: AT })).toBe('too_large');
-    expect(lastBulkUndo(alex, SOON)).toBeNull();
+    recordChange({ userId: alex, kind: 'person', label: 'Set Alex on 2,001 transactions.', before, at: AT });
+    expect(last(alex, SOON)).toBeNull();
   });
 });
 
-describe('bulk undo: a self-scoped viewer', () => {
+describe('a self-only member', () => {
   it('undoes their own transfer change, and is refused once a row was reattributed to Sam', () => {
     const { t, alex, sam, add, row } = setup();
     t.sqlite.prepare("update users set role = 'member', visibility = 'self' where id = ?").run(alex);
@@ -477,23 +483,23 @@ describe('bulk undo: a self-scoped viewer', () => {
     };
 
     recorded(alex, 'transfer', 'Marked 2 transactions as transfers.', [a, b], markBoth);
-    expect(undoLastBulkAction({ viewer: self, now: SOON })).toMatchObject({ ok: true, rows: 2, rulesRemoved: 1 });
+    expect(undoLast({ viewer: self, now: SOON })).toMatchObject({ ok: true, rows: 2 });
     expect([row(a).isTransfer, row(b).isTransfer]).toEqual([0, 0]);
 
     recorded(alex, 'transfer', 'Marked 2 transactions as transfers.', [a, b], markBoth);
     bulkSetAttribution([b], sam);
-    expect(undoLastBulkAction({ viewer: self, now: SOON })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
+    expect(undoLast({ viewer: self, now: SOON })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
     expect([row(a).isTransfer, row(b).isTransfer, row(b).person]).toEqual([1, 1, sam]);
   });
 });
 
-/** v1.64.1. A stored record is held to caps on every string and to real instants for its times. */
-describe('bulk undo: a stored record past its caps reads as no undo', () => {
+/** A stored record is held to caps on every string and to real instants for its times. */
+describe('a stored record past its caps reads as no undo', () => {
   function stored(): { alex: number; edit: (change: (record: Record<string, unknown>) => void) => void } {
     const { alex, add, groceries } = setup();
     const maple = add('MAPLE GROCER', -4217);
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [maple], () => categorize([maple], groceries, alex));
-    expect(lastBulkUndo(alex, SOON)).not.toBeNull();
+    expect(last(alex, SOON)).not.toBeNull();
     const edit = (change: (record: Record<string, unknown>) => void) => {
       const { undo } = current!.sqlite.prepare('select undo_json as undo from changes').get() as { undo: string };
       const record = JSON.parse(undo) as Record<string, unknown>;
@@ -506,30 +512,30 @@ describe('bulk undo: a stored record past its caps reads as no undo', () => {
   it('an over-long merchant or rule pattern', () => {
     const merchant = stored();
     merchant.edit((record) => {
-      (record.rows as Array<Record<string, unknown>>)[0].merchant = 'M'.repeat(BULK_UNDO_MAX_PATTERN_CHARS + 1);
+      (record.rows as Array<Record<string, unknown>>)[0].merchant = 'M'.repeat(UNDO_MAX_PATTERN_CHARS + 1);
     });
-    expect(lastBulkUndo(merchant.alex, SOON)).toBeNull();
+    expect(last(merchant.alex, SOON)).toBeNull();
     current?.cleanup();
 
     const pattern = stored();
     pattern.edit((record) => {
-      ((record.rules as { created: Array<Record<string, unknown>> }).created)[0].pattern = 'P'.repeat(BULK_UNDO_MAX_PATTERN_CHARS + 1);
+      ((record.rules as { created: Array<Record<string, unknown>> }).created)[0].pattern = 'P'.repeat(UNDO_MAX_PATTERN_CHARS + 1);
     });
-    expect(lastBulkUndo(pattern.alex, SOON)).toBeNull();
+    expect(last(pattern.alex, SOON)).toBeNull();
   });
 
   it('a time that is not an instant', () => {
     const { alex } = stored();
     current!.sqlite.prepare("update changes set at = 'later'").run();
-    expect(lastBulkUndo(alex, SOON)).toBeNull();
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_EXPIRED_ERROR });
+    expect(last(alex, SOON)).toBeNull();
+    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: UNDO_EXPIRED_ERROR });
   });
 
   it('a long label is cut to the cap when written, so the change can still be undone', () => {
     const { alex, add, groceries } = setup();
     const maple = add('MAPLE GROCER', -4217);
-    const label = `Categorized 1 transaction from ${'M'.repeat(BULK_UNDO_MAX_TEXT_CHARS)} as Groceries.`;
-    expect(recorded(alex, 'categorize', label, [maple], () => categorize([maple], groceries, alex))).toBe('recorded');
-    expect(lastBulkUndo(alex, SOON)?.label).toBe(label.slice(0, BULK_UNDO_MAX_TEXT_CHARS));
+    const label = `Categorized 1 transaction from ${'M'.repeat(UNDO_MAX_TEXT_CHARS)} as Groceries.`;
+    expect(recorded(alex, 'categorize', label, [maple], () => categorize([maple], groceries, alex))).toBe(true);
+    expect(last(alex, SOON)?.label).toBe(label.slice(0, UNDO_MAX_TEXT_CHARS));
   });
 });

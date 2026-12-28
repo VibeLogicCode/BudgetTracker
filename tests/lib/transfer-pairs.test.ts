@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { listAudit } from '@/lib/audit';
 import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
-import { captureBulkBefore, lastBulkUndo, recordBulkUndo, undoLastBulkAction } from '@/lib/bulk-undo';
+import { captureBefore, recordChange, undoChange } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { getSetting } from '@/lib/settings';
 import {
@@ -227,14 +227,13 @@ describe('confirmTransferPair', () => {
     const { t, add, chequing, savings, viewer, flag } = setup();
     const out = add(chequing, -50000);
     const inc = add(savings, 50000);
-    const before = captureBulkBefore({ ids: [out, inc] });
+    const before = captureBefore({ rowIds: [out, inc] });
     expect(confirmTransferPair({ outId: out, inId: inc, viewer, at: AT })).toEqual({ ok: true, marked: 2 });
-    recordBulkUndo({ userId: viewer.id, kind: 'transfer_pair', label: 'Marked 2 transactions as a transfer pair.', before, at: AT });
+    const changeId = recordChange({ userId: viewer.id, kind: 'transfer_pair', label: 'Marked 2 transactions as a transfer pair.', before, at: AT });
     expect([flag(out), flag(inc)]).toEqual([1, 1]);
     expect(t.sqlite.prepare('select count(*) as n from merchant_rules').get()).toEqual({ n: 0 });
     expect(listAudit()).toHaveLength(0);
-    expect(lastBulkUndo(viewer.id, AT)).not.toBeNull();
-    expect(undoLastBulkAction({ viewer, now: AT }).ok).toBe(true);
+    expect(undoChange({ viewer, changeId: changeId as number, now: AT }).ok).toBe(true);
     expect([flag(out), flag(inc)]).toEqual([0, 0]);
     expect(listAudit().map((row) => row.action)).toEqual(['undo_bulk_action']);
   });

@@ -1,0 +1,519 @@
+'use client';
+
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import Link from 'next/link';
+import { CategorySelect } from '@/components/transactions/CategorySelect';
+import { buttonClass } from '@/components/ui/Button';
+import { DisclosureSummary } from '@/components/ui/Disclosure';
+import { hintClass, inputClass, labelClass, selectClass, textareaClass } from '@/components/ui/form';
+import { centsToInput } from '@/lib/money';
+import { PLACES } from '@/lib/places';
+import { effectivePartPerson } from '@/lib/split-person';
+import { LOAN_DIRECTION_LABELS, type LoanDirection } from '@/lib/warranty/constants';
+import { previewRowRuleAction } from './actions';
+import type { PanelData, PanelStore, PartOf, StoreNextTime } from './row-types';
+import { money, SHARED, TRANSFER_HINT } from './words';
+
+/** The panel's fields. Each draws one thing and hands back what was chosen; the panel saves it. */
+
+function Labelled({ label, children }: { label: string; children: (id: string) => ReactNode }) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className={labelClass}>
+        {label}
+      </label>
+      {children(id)}
+    </div>
+  );
+}
+
+/** Two or three answers side by side, each one tap. */
+function Answers<T>({ label, options, onPick }: { label: string; options: { label: string; value: T; on: boolean }[]; onPick: (value: T) => void }) {
+  const id = useId();
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <span id={id} className={labelClass}>
+        {label}
+      </span>
+      <div role="group" aria-labelledby={id} className="flex max-w-full flex-wrap gap-0.5 rounded-md bg-surface-3 p-0.5">
+        {options.map((option) => (
+          <button
+            key={option.label}
+            type="button"
+            aria-pressed={option.on}
+            onClick={() => (option.on ? undefined : onPick(option.value))}
+            className={`min-h-11 rounded-sm px-3 py-1 text-left text-sm wrap-anywhere sm:min-h-8 ${
+              option.on ? 'bg-surface font-semibold text-ink shadow-flat' : 'font-medium text-muted hover:text-ink'
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const nameOf = (row: PanelData, categoryId: number) => row.categories.find((one) => one.id === categoryId)?.name ?? 'that category';
+
+export function NameLine({ row, onSave }: { row: PanelData; onSave: (name: string, all: boolean) => void }) {
+  const [editing, setEditing] = useState(false);
+  const button = useRef<HTMLButtonElement | null>(null);
+  const id = useId();
+  const place = (
+    <p className="text-sm text-muted">
+      {row.day}, {row.accountName}
+    </p>
+  );
+  if (row.selfOnly) return place;
+
+  function close() {
+    setEditing(false);
+    // The field that had focus is about to go.
+    requestAnimationFrame(() => button.current?.focus());
+  }
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    onSave(String(form.get('name') ?? ''), form.get('all') === 'on');
+    close();
+  }
+  if (!editing) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-x-3">
+        {place}
+        <button ref={button} type="button" onClick={() => setEditing(true)} className={buttonClass('text', 'sm', '-mr-2')}>
+          Edit name
+        </button>
+      </div>
+    );
+  }
+  return (
+    <form
+      onSubmit={save}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        close();
+      }}
+      className="flex flex-col gap-2.5"
+    >
+      <div className="flex flex-col gap-1">
+        <label htmlFor={id} className={labelClass}>
+          Name
+        </label>
+        {/* A person asked for this field, so the keyboard belongs in it. */}
+        <input id={id} name="name" autoFocus maxLength={200} defaultValue={row.name} placeholder={row.bankText} className={inputClass} />
+        {row.renamed ? <span className={hintClass}>Leave it empty to show the bank’s name again.</span> : null}
+      </div>
+      {row.store === null ? null : (
+        <label className="flex min-h-11 items-center gap-2.5 text-sm sm:min-h-0">
+          <input type="checkbox" name="all" />
+          For everything from {row.store.name}, now and later
+        </label>
+      )}
+      <div className="flex gap-2">
+        <button type="submit" className={buttonClass('secondary', 'sm')}>
+          Save name
+        </button>
+        <button type="button" onClick={close} className={buttonClass('text', 'sm')}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function SwitchedNotice({ store, onKeep }: { store: PanelStore; onKeep: () => void }) {
+  if (store.switchedFrom === null) return null;
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-md bg-warning-soft px-3.5 py-2.5 text-sm text-warning-soft-fg">
+      <p>You filed {store.name} under more than one category, so it asks from now on.</p>
+      <button type="button" onClick={onKeep} className={buttonClass('secondary', 'sm')}>
+        Keep filing as {store.switchedFrom.name}
+      </button>
+    </div>
+  );
+}
+
+export function Parts({ row, onChange }: { row: PanelData; onChange: () => void }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <h3 className={labelClass}>{row.selfOnly ? 'Your part' : 'Split into parts'}</h3>
+      <ul className="text-sm">
+        {row.parts.map((part) => {
+          const person = effectivePartPerson(part, row.personId);
+          const who = row.people.find((one) => one.id === person)?.name;
+          return (
+            <li key={part.id} className="flex items-baseline gap-3 border-t border-line py-1.5 first:border-t-0">
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {nameOf(row, part.categoryId)}
+                {part.personSet && !row.selfOnly ? <span className="text-muted"> · {who ?? SHARED}</span> : null}
+                {part.note ? <span className="block text-xs text-muted">{part.note}</span> : null}
+              </span>
+              <span className="tabnum shrink-0">{money(part.amountCents)}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {row.selfOnly ? null : (
+        <button type="button" onClick={onChange} className={buttonClass('secondary', 'sm', 'self-start')}>
+          Change the split…
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function CategoryField({ row, onPick }: { row: PanelData; onPick: (categoryId: number | null) => void }) {
+  const { waiting, categoryId } = row;
+  return (
+    <Labelled label="Category">
+      {(id) => (
+        <>
+          <CategorySelect
+            id={id}
+            categories={row.categories}
+            value={waiting ? null : categoryId}
+            empty={waiting ? 'Needs a category' : 'No category'}
+            onPick={(picked) => (waiting && picked === null ? undefined : onPick(picked))}
+            className={`field-control ${waiting ? 'field-control--need' : ''}`}
+          />
+          {waiting && categoryId !== null ? (
+            <span className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
+              Suggested: {nameOf(row, categoryId)}
+              <button type="button" onClick={() => onPick(categoryId)} className={buttonClass('text', 'sm')}>
+                Use it
+              </button>
+            </span>
+          ) : null}
+        </>
+      )}
+    </Labelled>
+  );
+}
+
+export function NextTimeField({
+  row,
+  store,
+  onPick,
+  onRemember,
+}: {
+  row: PanelData;
+  store: PanelStore;
+  onPick: (nextTime: Exclude<StoreNextTime, { mode: 'unset' }>) => void;
+  onRemember: (form: FormData) => void;
+}) {
+  const { nextTime } = store;
+  // What it files under now, then what this purchase is filed under, when that is another one.
+  const files = nextTime.mode === 'file' ? [nextTime.categoryId] : [];
+  const own = row.waiting ? undefined : row.categories.find((one) => one.id === row.categoryId && !one.isArchived);
+  if (own !== undefined && !files.includes(own.id)) files.push(own.id);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Answers
+        label={`Next time, for ${store.name}`}
+        options={[
+          ...files.map((categoryId) => ({
+            label: `File as ${nameOf(row, categoryId)}`,
+            value: { mode: 'file' as const, categoryId },
+            on: nextTime.mode === 'file' && nextTime.categoryId === categoryId,
+          })),
+          { label: 'Ask me', value: { mode: 'ask' as const }, on: nextTime.mode === 'ask' },
+        ]}
+        onPick={onPick}
+      />
+      {nextTime.mode === 'unset' ? (
+        <span className={hintClass}>{row.waiting ? 'Not decided yet. Picking a category decides it.' : 'Not decided yet.'}</span>
+      ) : null}
+      <MoreOptions row={row} store={store} onRemember={onRemember} />
+    </div>
+  );
+}
+
+/** Only about this amount, and the person: what the two answers above cannot say. */
+function MoreOptions({ row, store, onRemember }: { row: PanelData; store: PanelStore; onRemember: (form: FormData) => void }) {
+  const [open, setOpen] = useState(false);
+  const [aboutOnly, setAboutOnly] = useState(false);
+  const [person, setPerson] = useState('');
+  const [reach, setReach] = useState('');
+  const id = useId();
+  const asks = store.nextTime.mode === 'ask';
+  // A store that asks files nothing by itself, whatever the amount.
+  const categoryId = asks || row.waiting ? null : row.categoryId;
+  const { minCents, maxCents } = row.about;
+  const ready = person !== '' || (aboutOnly && categoryId !== null);
+
+  const fields = new URLSearchParams({
+    normalizedMerchant: store.merchant,
+    amountMin: aboutOnly ? centsToInput(minCents) : '',
+    amountMax: aboutOnly ? centsToInput(maxCents) : '',
+    categoryId: categoryId === null ? '' : String(categoryId),
+    person,
+  }).toString();
+
+  // It changes purchases already filed too, so it says how many before anything is pressed.
+  useEffect(() => {
+    if (!open || !ready) return;
+    let gone = false;
+    void previewRowRuleAction({}, asForm(fields)).then(
+      (read) => (gone ? undefined : setReach(read.message ?? read.error ?? '')),
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [open, ready, fields]);
+
+  return (
+    <details className="group/disclosure text-sm" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <DisclosureSummary className="min-h-11 sm:min-h-0">More options</DisclosureSummary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          onRemember(asForm(fields));
+        }}
+        className="flex flex-col gap-2.5 pt-2"
+      >
+        <label className="flex min-h-11 items-center gap-2.5 sm:min-h-0">
+          <input type="checkbox" checked={aboutOnly} onChange={(event) => setAboutOnly(event.target.checked)} />
+          <span>
+            Only when the amount is about this much
+            <span className="block text-xs text-muted">
+              {money(minCents)} to {money(maxCents)}
+            </span>
+          </span>
+        </label>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={id} className={labelClass}>
+            Also set the person to
+          </label>
+          <select id={id} value={person} onChange={(event) => setPerson(event.target.value)} className={selectClass}>
+            <option value="">Leave it as it is</option>
+            <option value="household">{SHARED}</option>
+            {row.people.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <p role="status" className={hintClass}>
+          {ready ? `${categoryId === null ? '' : `Files as ${nameOf(row, categoryId)}. `}${reach}` : ''}
+        </p>
+        <button type="submit" disabled={!ready} className={buttonClass('secondary', 'sm', 'self-start')}>
+          Remember this
+        </button>
+      </form>
+    </details>
+  );
+}
+
+function asForm(fields: string): FormData {
+  const form = new FormData();
+  for (const [key, value] of new URLSearchParams(fields)) form.set(key, value);
+  return form;
+}
+
+export function PersonField({ row, onPick }: { row: PanelData; onPick: (personId: number | null) => void }) {
+  const { personId, people } = row;
+  return (
+    <Labelled label="Person">
+      {(id) => (
+        <select
+          id={id}
+          value={personId ?? ''}
+          onChange={(event) => onPick(event.target.value === '' ? null : Number(event.target.value))}
+          className={selectClass}
+        >
+          <option value="">{SHARED}</option>
+          {/* Somebody who has left the household still owns what they bought. */}
+          {personId !== null && !people.some((one) => one.id === personId) ? <option value={personId}>{row.personName}</option> : null}
+          {people.map((one) => (
+            <option key={one.id} value={one.id}>
+              {one.name}
+            </option>
+          ))}
+        </select>
+      )}
+    </Labelled>
+  );
+}
+
+export function KindField({ row, onPick }: { row: PanelData; onPick: (kind: 'spending' | 'transfer') => void }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Answers
+        label="Kind"
+        options={[
+          { label: row.amountCents > 0 ? 'Money in' : 'Spending', value: 'spending' as const, on: !row.transfer },
+          { label: 'Transfer', value: 'transfer' as const, on: row.transfer },
+        ]}
+        onPick={onPick}
+      />
+      {row.transfer ? <span className={hintClass}>{TRANSFER_HINT}</span> : null}
+    </div>
+  );
+}
+
+export function PartOfField({ row, onPick, onNewLoan }: { row: PanelData; onPick: (to: PartOf) => void; onNewLoan: (name: string, direction: LoanDirection) => void }) {
+  const [starting, setStarting] = useState<'choose' | 'loan' | null>(null);
+  const label = 'Part of a bill or loan';
+  // Money that came in pays no bill and buys nothing, but it can be a loan.
+  const fresh = row.amountCents > 0 ? 'loan' : 'choose';
+
+  if (row.links.length > 0) {
+    return (
+      <div className="flex flex-col gap-1">
+        <h3 className={labelClass}>Part of</h3>
+        <ul>
+          {row.links.map((link) => (
+            <li key={`${link.kind}-${link.itemId}`} className="flex items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {link.name}
+                {link.detail === null ? null : <span className="text-muted">, {link.detail}</span>}
+              </span>
+              <button
+                type="button"
+                aria-label={`Unlink from ${link.name}`}
+                onClick={() => onPick({ kind: 'unlink', itemId: link.itemId })}
+                className={buttonClass('text', 'sm', '-mr-2')}
+              >
+                Unlink
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  function pick(value: string) {
+    setStarting(value === 'new' ? fresh : null);
+    const [kind, itemId, installmentId] = value.split(':');
+    if (kind === 'loan') onPick({ kind, itemId: Number(itemId) });
+    if (kind === 'bill') onPick({ kind, itemId: Number(itemId), installmentId: Number(installmentId) });
+  }
+  return (
+    <>
+      <Labelled label={label}>
+        {(id) => (
+          <select id={id} value={starting === null ? '' : 'new'} onChange={(event) => pick(event.target.value)} className={selectClass}>
+            <option value="">None</option>
+            {row.dues.length === 0 ? null : (
+              <optgroup label="Bills">
+                {row.dues.map((due) => (
+                  <option key={due.installmentId} value={`bill:${due.itemId}:${due.installmentId}`}>
+                    {due.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {row.loans.length === 0 ? null : (
+              <optgroup label="Loans">
+                {row.loans.map((loan) => (
+                  <option key={loan.id} value={`loan:${loan.id}`}>
+                    {loan.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <option value="new">{fresh === 'loan' ? 'New loan…' : 'New…'}</option>
+          </select>
+        )}
+      </Labelled>
+      {starting === 'choose' ? (
+        <div role="group" aria-label="Start a new one from this transaction" className="flex flex-wrap items-center gap-2 pl-3">
+          <Link href={newItemHref('bill', row.id)} className={buttonClass('secondary', 'sm')}>
+            Bill
+          </Link>
+          {/* Asked here: this transaction is the loan's first entry, which the page for a new loan cannot make it. */}
+          <button type="button" onClick={() => setStarting('loan')} className={buttonClass('secondary', 'sm')}>
+            Loan
+          </button>
+          <Link href={newItemHref('warranty', row.id)} className={buttonClass('secondary', 'sm')}>
+            Warranty
+          </Link>
+        </div>
+      ) : null}
+      {starting === 'loan' ? <NewLoan row={row} onCancel={() => setStarting(null)} onSave={onNewLoan} /> : null}
+    </>
+  );
+}
+
+const newItemHref = (kind: 'bill' | 'warranty', rowId: number) => `${PLACES.bills.href}/new?kind=${kind}&transactionId=${rowId}`;
+
+function NewLoan({ row, onCancel, onSave }: { row: PanelData; onCancel: () => void; onSave: (name: string, direction: LoanDirection) => void }) {
+  // Money that came in cannot be the first thing we lent.
+  const directions: LoanDirection[] = row.amountCents > 0 ? ['owed'] : ['lent', 'owed'];
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        onSave(String(form.get('name') ?? ''), form.get('direction') as LoanDirection);
+      }}
+      className="flex flex-col gap-2.5 pl-3"
+    >
+      <Labelled label="Name of the loan">
+        {(id) => <input id={id} name="name" required maxLength={80} autoFocus className={inputClass} />}
+      </Labelled>
+      <Labelled label="Which way">
+        {(id) => (
+          <select id={id} name="direction" className={selectClass}>
+            {directions.map((direction) => (
+              <option key={direction} value={direction}>
+                {LOAN_DIRECTION_LABELS[direction]}
+              </option>
+            ))}
+          </select>
+        )}
+      </Labelled>
+      <div className="flex gap-2">
+        <button type="submit" className={buttonClass('secondary', 'sm')}>
+          Start this loan
+        </button>
+        <button type="button" onClick={onCancel} className={buttonClass('text', 'sm')}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Saves on leaving the field, and when the panel goes away with words still in it. */
+export function NoteField({ note, onSave, onLeave }: { note: string; onSave: (note: string) => void; onLeave: (note: string) => void }) {
+  const [draft, setDraft] = useState(note);
+  const [known, setKnown] = useState(note);
+  if (known !== note) {
+    // Saved, or undone: follow it, unless more was typed since.
+    setKnown(note);
+    if (draft.trim() === known.trim()) setDraft(note);
+  }
+  const changed = draft.trim() !== note.trim();
+  const leave = useRef<() => void>(() => {});
+  useEffect(() => {
+    leave.current = () => {
+      if (changed) onLeave(draft);
+    };
+  });
+  useEffect(() => () => leave.current(), []);
+
+  return (
+    <Labelled label="Note">
+      {(id) => (
+        <textarea
+          id={id}
+          rows={2}
+          maxLength={500}
+          value={draft}
+          placeholder="Add a note"
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => (changed ? onSave(draft) : undefined)}
+          className={textareaClass}
+        />
+      )}
+    </Labelled>
+  );
+}

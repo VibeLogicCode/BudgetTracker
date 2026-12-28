@@ -114,7 +114,7 @@ describe('saveSplitsAction', () => {
     );
     expect(result.error).toBeUndefined();
     expect(vi.mocked(revalidatePath).mock.calls.map((call) => call[0])).toEqual(
-      expect.arrayContaining(['/budgets', '/transactions', '/dashboard', '/reports', '/review']),
+      expect.arrayContaining(['/budgets', '/transactions', '/dashboard', '/reports']),
     );
   });
 
@@ -348,32 +348,6 @@ describe('saveSplitsAction: a part belongs to a person (v1.63.0)', () => {
     expect(refused.error).toBe(UNKNOWN_SPLIT_PERSON_ERROR);
     expect(getSplits(f.maple).every((p) => p.personSet === false)).toBe(true);
   });
-});
-
-// v1.63.0 fix round: an editor that does not offer a person posts `keep` for a stored part, and the
-// part keeps the person it has instead of being reset to follow.
-describe('saveSplitsAction: keep (v1.63.0 fix round)', () => {
-  function as(f: SplitPersonFixture, id: number, name: string, role: 'admin' | 'member', visibility: 'household' | 'self') {
-    current = f.t;
-    currentUser = { id, name, username: name.toLowerCase(), role, visibility };
-  }
-
-  it("keep holds a household viewer's stored people too, and an id that is not this charge's part reads as follow", async () => {
-    const f = buildSplitPersonFixture();
-    as(f, f.alex, 'Alex', 'admin', 'household');
-    const result = await saveSplitsAction({}, formData({ txnId: String(f.maple), parts: JSON.stringify([
-      { categoryId: f.groceries, amountCents: -8000, person: 'keep', splitId: f.parts.groceries },
-      { categoryId: f.dining, amountCents: -4000, person: 'keep', splitId: f.parts.dining },
-      { categoryId: f.supplies, amountCents: -3000, person: 'keep', splitId: 999999 },
-    ]) }));
-    expect(result.error).toBeUndefined();
-    expect(getSplits(f.maple).map((p) => [p.personSet, p.attributedUserId])).toEqual([
-      [false, null],
-      [true, f.sam],
-      [false, null],
-    ]);
-  });
-
 });
 
 describe('saveSplitsAction: part count and note length (v1.64.1)', () => {

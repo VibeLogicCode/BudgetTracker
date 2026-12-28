@@ -1,0 +1,106 @@
+import type { CategoryLike } from '@/lib/category-order';
+import type { SplitRow } from '@/lib/splits';
+
+/** What the transaction screens and their server actions say to each other. Types only, safe in the browser. */
+
+export interface Named {
+  id: number;
+  name: string;
+}
+
+export type StoreNextTime = { mode: 'file'; categoryId: number } | { mode: 'ask' } | { mode: 'unset' };
+
+export interface PanelStore {
+  key: string;
+  name: string;
+  /** This purchase's own bank text, which the amount option matches on. */
+  merchant: string;
+  nextTime: StoreNextTime;
+  /** What the store filed under before the app made it ask, while that can still be brought back. */
+  switchedFrom: Named | null;
+}
+
+export interface PanelLink {
+  kind: 'loan' | 'bill';
+  itemId: number;
+  name: string;
+  /** Which payment of a bill it is, `due Mar 3`. */
+  detail: string | null;
+}
+
+export interface PanelDue {
+  installmentId: number;
+  itemId: number;
+  label: string;
+}
+
+/** Everything the panel shows about one transaction, read for one viewer. */
+export interface PanelData {
+  id: number;
+  name: string;
+  bankText: string;
+  renamed: boolean;
+  /** `Mar 9`, with the year when it is not this one. */
+  day: string;
+  accountName: string;
+  /** The viewer's own part of it, for a self-only member. */
+  amountCents: number;
+  transfer: boolean;
+  /** Still in Review: `categoryId` is then only a suggestion, or null. */
+  waiting: boolean;
+  categoryId: number | null;
+  filedBy: string | null;
+  personId: number | null;
+  personName: string | null;
+  note: string;
+  parts: SplitRow[];
+  store: PanelStore | null;
+  /** The amounts "about this much" means for this purchase. */
+  about: { minCents: number; maxCents: number };
+  links: PanelLink[];
+  loans: Named[];
+  dues: PanelDue[];
+  categories: CategoryLike[];
+  people: Named[];
+  /** A category and a note are all this viewer may set. */
+  selfOnly: boolean;
+  canDelete: boolean;
+  imported: boolean;
+}
+
+export type RowSaved =
+  | {
+      ok: true;
+      message: string;
+      /** What Undo takes back; empty when nothing changed or it cannot be undone. */
+      changeIds: number[];
+      row: PanelData | null;
+    }
+  | { ok: false; error: string };
+
+export type RowsSaved = { ok: true; message: string; changeIds: number[] } | { ok: false; error: string };
+
+export interface RowEditInput {
+  rowId: number;
+  categoryId?: number | null;
+  /** Null is Shared. */
+  personId?: number | null;
+  kind?: 'spending' | 'transfer';
+  note?: string;
+}
+
+/** What a transaction pays, or `unlink` to take that away again. */
+export type PartOf =
+  | { kind: 'loan'; itemId: number }
+  | { kind: 'bill'; itemId: number; installmentId: number }
+  | { kind: 'unlink'; itemId: number };
+
+export interface RowsEditInput {
+  rowIds: number[];
+  categoryId?: number;
+  personId?: number | null;
+  nextTime?: 'file' | 'ask';
+  kind?: 'spending' | 'transfer';
+  note?: string;
+  loanId?: number;
+}
