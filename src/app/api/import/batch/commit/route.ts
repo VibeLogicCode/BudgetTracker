@@ -31,10 +31,12 @@ const entrySchema = z.object({
   stagingId: z.guid(),
   filename: z.string().min(1).max(255),
   accountId: z.number().int().positive(),
-  // Fix round: optional only for an OFX/QFX file, which names its own fields -- checked per file
-  // below, against the staged bytes.
+  // Without a profile, `mapping` holds the columns to save as a new one. Neither is needed for an
+  // OFX/QFX file, which names its own fields -- checked per file below, against the staged bytes.
   profileId: z.number().int().positive().optional(),
   mapping: importMappingSchema.optional(),
+  /** The bank to save new columns under, when somebody typed one. */
+  bank: z.string().trim().max(80).optional(),
   // v1.61.0. The preview's Leave out choices. The list of files posts none: nobody looked at these rows, so each possible duplicate is held in Needs review rather
   // than counted.
   rowDecisions: rowDecisionsSchema.optional(),
@@ -107,8 +109,8 @@ export async function POST(request: Request): Promise<Response> {
       results.push({ ...base, ok: false, error: 'That account only holds a balance you type in.' });
       continue;
     }
-    if (entry.profileId === undefined) {
-      // No profile is acceptable only when the staged file itself reads as OFX/QFX; a CSV is refused.
+    if (entry.profileId === undefined && entry.mapping === undefined) {
+      // No columns at all is acceptable only when the staged file itself reads as OFX/QFX; a CSV is refused.
       let isOfx: boolean;
       try {
         isOfx = looksLikeOfx(entry.filename, readStagedFile(entry.stagingId, user.id));
@@ -120,7 +122,7 @@ export async function POST(request: Request): Promise<Response> {
         results.push({ ...base, ok: false, error: 'Choose a format for this file.' });
         continue;
       }
-    } else if (!getProfile(entry.profileId) || entry.mapping === undefined) {
+    } else if (entry.profileId !== undefined && (!getProfile(entry.profileId) || entry.mapping === undefined)) {
       results.push({ ...base, ok: false, error: 'That format no longer exists.' });
       continue;
     }
@@ -131,6 +133,7 @@ export async function POST(request: Request): Promise<Response> {
         accountId: entry.accountId,
         profileId: entry.profileId ?? null,
         mapping: entry.mapping ?? null,
+        newFormatFor: entry.mapping === undefined ? undefined : entry.bank || account.institution || account.name,
         userId: user.id,
         rowDecisions: entry.rowDecisions,
       });

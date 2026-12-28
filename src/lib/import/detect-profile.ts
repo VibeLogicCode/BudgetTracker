@@ -78,6 +78,14 @@ const MINIMUM_CLEAN_RATE = 0.6;
  * genuinely similar layouts the preview (and the household) can tell them apart and this cannot.
  */
 const MARGIN = 0.15;
+
+/** The profiles that read a file well enough to be worth offering, and whether they read all of it. */
+export function readersOf(detection: ProfileDetection): { id: number; all: boolean }[] {
+  return detection.scores
+    .filter((score) => score.parsedRows > 0 && score.cleanRate >= MINIMUM_CLEAN_RATE)
+    .map((score) => ({ id: score.profileId, all: score.cleanRate >= CERTAIN_CLEAN_RATE }));
+}
+
 /**
  * Parsing every row of a large statement five times over, to choose a picker's default, is work
  * nobody asked for. The first 200 data rows separate any two real bank layouts many times over.

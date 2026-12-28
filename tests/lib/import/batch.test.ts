@@ -38,6 +38,7 @@ const detection = (over: Partial<FileDetection> = {}): FileDetection => ({
   rowCount: 40,
   account: account(),
   profile: profile(),
+  guess: null,
   ...over,
 });
 

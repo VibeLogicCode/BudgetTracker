@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { accounts, importProfiles, imports } from '@/db/schema';
 import { nowIso } from '@/lib/clock';
@@ -446,9 +446,10 @@ export function mappingsEqual(a: ImportMapping, b: ImportMapping): boolean {
 /**
  * Copy-on-write (spec section 3): the first time a user adjusts a built-in profile's
  * mapping at preview, fork it into a new profile named after the account.
- * Non-built-in profiles are edited in place.
+ * Non-built-in profiles are edited in place, unless another account reads its files with the same
+ * one: a card corrected to show purchases as plus must not turn the chequing account's round.
  */
-export function forkProfileIfBuiltin(input: { profileId: number; accountName: string; mapping: ImportMapping }): number {
+export function forkProfileIfBuiltin(input: { profileId: number; accountId?: number; accountName: string; mapping: ImportMapping }): number {
   const existing = getProfile(input.profileId);
   if (!existing) throw new Error(`No import profile ${input.profileId}`);
   // existing.mapping is only null for a row whose stored JSON is unreadable (see
@@ -457,18 +458,39 @@ export function forkProfileIfBuiltin(input: { profileId: number; accountName: st
   // rather than crashing on a null comparison.
   if (existing.mapping !== null && mappingsEqual(existing.mapping, input.mapping)) return existing.id;
 
-  if (!existing.isBuiltin) {
+  if (!existing.isBuiltin && !usedByAnother(existing.id, input.accountId)) {
     updateProfileMapping(existing.id, input.mapping);
     return existing.id;
   }
 
-  let name = `${existing.name} (${input.accountName})`;
-  let suffix = 1;
-  while (getProfileByName(name) !== null) {
-    suffix += 1;
-    name = `${existing.name} (${input.accountName}) ${suffix}`;
-  }
+  const name = firstFreeName(`${existing.name} (${input.accountName})`);
   return createProfile({ name, institution: existing.institution, mapping: input.mapping });
+}
+
+function usedByAnother(profileId: number, accountId: number | undefined): boolean {
+  if (accountId === undefined) return false;
+  const others = and(eq(accounts.importProfileId, profileId), ne(accounts.id, accountId));
+  return getDb().select({ id: accounts.id }).from(accounts).where(others).get() !== undefined;
+}
+
+function firstFreeName(name: string): string {
+  let free = name;
+  for (let suffix = 2; getProfileByName(free) !== null; suffix += 1) free = `${name} ${suffix}`;
+  return free;
+}
+
+/**
+ * Columns nobody saved yet, kept under the bank's name. The same columns under the same bank are the
+ * same format, so ten statements from one bank save one.
+ */
+export function saveBankFormat(input: { bank: string; accountName: string; mapping: ImportMapping }): number {
+  const { bank, mapping } = input;
+  const same = listProfiles().find(
+    (profile) => !profile.isBuiltin && profile.isActive && profile.institution === bank && profile.mapping !== null && mappingsEqual(profile.mapping, mapping),
+  );
+  if (same !== undefined) return same.id;
+  const name = getProfileByName(bank) === null ? bank : firstFreeName(`${bank} (${input.accountName})`);
+  return createProfile({ name, institution: bank, mapping });
 }
 
 export function setAccountProfile(accountId: number, profileId: number): void {

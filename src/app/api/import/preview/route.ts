@@ -15,8 +15,8 @@ const bodySchema = z.object({
   stagingId: z.guid(),
   filename: z.string().min(1).max(255),
   accountId: z.coerce.number().int().positive(),
-  // Optional only so an OFX/QFX file can be previewed without one; the check below refuses a
-  // missing profile unless the staged bytes read as OFX.
+  // Not needed with `mapping` alone (columns no profile holds yet), nor for an OFX/QFX file; the
+  // check below refuses a request with neither unless the staged bytes read as OFX.
   profileId: z.coerce.number().int().positive().optional(),
   mapping: importMappingSchema.optional(),
 });
@@ -128,8 +128,10 @@ export async function POST(request: Request): Promise<Response> {
   }
   let profileId: number | null = null;
   let mapping: ImportMapping | null;
-  if (parsed.data.profileId === undefined) {
-    // No profile is acceptable only for a file that reads as OFX/QFX; a CSV without one is refused.
+  if (parsed.data.profileId === undefined && parsed.data.mapping !== undefined) {
+    mapping = parsed.data.mapping;
+  } else if (parsed.data.profileId === undefined) {
+    // No columns at all is acceptable only for a file that reads as OFX/QFX; a CSV is refused.
     try {
       if (!looksLikeOfx(parsed.data.filename, readStagedFile(parsed.data.stagingId, user.id))) {
         return Response.json({ error: 'Choose a format for this file.' }, { status: 400 });

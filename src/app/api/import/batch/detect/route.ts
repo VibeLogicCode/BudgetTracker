@@ -8,9 +8,11 @@ import {
   classifyDetection,
   detectStagedFile,
   fileCounts,
+  type ColumnGuesses,
   type FileCounts,
   type FileStatus,
 } from '@/lib/import/batch';
+import { readersOf } from '@/lib/import/detect-profile';
 import { buildPreview } from '@/lib/import/preview';
 import type { ImportMapping } from '@/lib/import/mapping';
 import { ImportLimitError, MAX_FILE_BYTES } from '@/lib/import/parse';
@@ -52,6 +54,10 @@ export interface BatchDetectRow {
    * person. See fileCounts() in src/lib/import/batch.ts for why these come from buildPreview.
    */
   counts: FileCounts | null;
+  /** Every offered profile that reads the file, and whether it read all of it. */
+  readBy: { id: number; all: boolean }[];
+  /** The columns worked out from the file itself, for a file no profile reads. */
+  guess: ColumnGuesses | null;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -144,6 +150,8 @@ export async function POST(request: Request): Promise<Response> {
         profileConfidence: detection.profile.confidence,
         source: detection.profile.source,
         counts: countsFor(detection, profiles, user.id),
+        readBy: readersOf(detection.profile),
+        guess: detection.guess,
       });
     } catch (error) {
       if (error instanceof ImportLimitError || error instanceof StagingError) {
@@ -267,5 +275,7 @@ function unsupported(filename: string, reason: string): BatchDetectRow {
     profileConfidence: null,
     source: null,
     counts: null,
+    readBy: [],
+    guess: null,
   };
 }

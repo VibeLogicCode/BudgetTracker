@@ -44,6 +44,8 @@ const row = (over: Partial<BatchDetectRow> = {}): BatchDetectRow => ({
   profileConfidence: 'certain',
   source: 'csv',
   counts: counts(),
+  readBy: [{ id: 1, all: true }],
+  guess: null,
   ...over,
 });
 const file = (over: Partial<BatchDetectRow> = {}, more: Partial<ImportFile> = {}): ImportFile => ({

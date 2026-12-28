@@ -7,10 +7,10 @@ import { POST as previewRoute } from '@/app/api/import/preview/route';
 import { POST as batchCommitRoute, type BatchCommitAnswer } from '@/app/api/import/batch/commit/route';
 import { POST as undoRoute } from '@/app/api/import/undo/route';
 import { createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
-import { createAccount } from '@/lib/accounts';
+import { createAccount, getAccount } from '@/lib/accounts';
 import { setUserVisibility } from '@/lib/auth/users';
 import { listAudit } from '@/lib/audit';
-import { getBuiltinPreset, getProfileByName } from '@/lib/import/presets';
+import { getBuiltinPreset, getProfileByName, listProfiles } from '@/lib/import/presets';
 import { MAX_FILE_BYTES, MAX_ROWS } from '@/lib/import/parse';
 import { MAX_STAGED_IMPORT_BYTES, stagedFilePath, writeStagedFile } from '@/lib/import/staging';
 
@@ -623,6 +623,60 @@ describe('import routes - OFX without a profile', () => {
       expect.objectContaining({ ok: false, error: 'Choose a format for this file.' }),
     ]);
     expect((current!.sqlite.prepare('select count(*) as c from imports').get() as { c: number }).c).toBe(0);
+  });
+});
+
+describe('import routes - columns worked out from the file, with no format saved yet', () => {
+  const PLAIN = ['Date,Description,Amount', '2026-12-28,LANTERN BOOKS,-34.10', '2026-12-27,NORTHSIDE GROCER,-88.15'].join('\n');
+  const OTHER = ['Date,Description,Amount', '2026-11-28,LANTERN BOOKS,-14.10', '2026-11-27,NORTHSIDE GROCER,-18.15'].join('\n');
+  const mapping = { ...getBuiltinPreset('Scotiabank Chequing/Debit'), hasHeader: true, headerRows: 1, dateFormat: 'YYYY-MM-DD', descCols: [1], amountCol: 2 };
+  const stage = (text: string) => writeStagedFile(Buffer.from(text), aliceId);
+  const commit = async (files: object[]) => {
+    const response = await batchCommitRoute(jsonRequest('http://nas.local:3000/api/import/batch/commit', { files }));
+    expect(response.status).toBe(200);
+    return ((await response.json()) as BatchCommitAnswer).results;
+  };
+
+  it('previews with the columns alone, and saves nothing by looking', async () => {
+    const before = listProfiles().length;
+    const response = await previewRoute(
+      jsonRequest('http://nas.local:3000/api/import/preview', { stagingId: stage(PLAIN), filename: 'dec.csv', accountId, mapping }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ profileId: null, totalRows: 2, errorCount: 0 });
+    expect(listProfiles()).toHaveLength(before);
+  });
+
+  it("saves them once, under the account's bank, for every file of the same shape", async () => {
+    const before = listProfiles().length;
+    const results = await commit([
+      { stagingId: stage(PLAIN), filename: 'dec.csv', accountId, mapping },
+      { stagingId: stage(OTHER), filename: 'nov.csv', accountId, mapping },
+    ]);
+    expect(results).toEqual([expect.objectContaining({ ok: true, rowsAdded: 2 }), expect.objectContaining({ ok: true, rowsAdded: 2 })]);
+
+    const saved = getProfileByName('TD Canada Trust')!;
+    expect(saved).toMatchObject({ institution: 'TD Canada Trust', isBuiltin: false, mapping });
+    expect(listProfiles()).toHaveLength(before + 1);
+    expect(getAccount(accountId)?.importProfileId).toBe(saved.id);
+  });
+
+  it('uses the name somebody typed, and the account when nobody knows the bank', async () => {
+    const cash = createAccount({ name: 'Cottage fund', institution: '', type: 'savings', ownerUserId: null });
+    await commit([
+      { stagingId: stage(PLAIN), filename: 'dec.csv', accountId, mapping, bank: ' Harbour Credit Union ' },
+      { stagingId: stage(PLAIN), filename: 'dec.csv', accountId: cash, mapping },
+    ]);
+    expect(getAccount(accountId)?.importProfileId).toBe(getProfileByName('Harbour Credit Union')!.id);
+    expect(getAccount(cash)?.importProfileId).toBe(getProfileByName('Cottage fund')!.id);
+  });
+
+  it('saves no format for a file that cannot be read at all', async () => {
+    const before = listProfiles().length;
+    const [result] = await commit([{ stagingId: '3f0e8a52-6f0d-4c7a-9a43-1f6a3c1f2b77', filename: 'gone.csv', accountId, mapping }]);
+    expect(result.ok).toBe(false);
+    expect(listProfiles()).toHaveLength(before);
+    expect(getAccount(accountId)?.importProfileId ?? null).toBeNull();
   });
 });
 

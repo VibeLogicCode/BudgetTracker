@@ -84,6 +84,8 @@ const detected = (over: Partial<BatchDetectRow> = {}): BatchDetectRow => ({
   profileConfidence: 'certain',
   source: 'csv',
   counts: counts(62, { totalRows: 65, duplicateCount: 3 }),
+  readBy: [{ id: 1, all: true }],
+  guess: null,
   ...over,
 });
 const previewRow = (over: Partial<PreviewRow> = {}): PreviewRow => ({

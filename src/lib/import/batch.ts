@@ -1,7 +1,9 @@
+import { completeMapping, MAX_LINES_ABOVE } from './columns';
 import { detectImportAccount, type AccountDetection, type AccountCandidate } from './detect-account';
 import { detectImportProfile, type ProfileDetection, type ProfileCandidate } from './detect-profile';
+import { guessMapping, type MappingGuess } from './guess-mapping';
 import { looksLikeOfx, parseOfx } from './ofx';
-import { parseCsv } from './parse';
+import { MAX_ROWS, parseCsv, previewRawRows } from './parse';
 import { deleteStagedFile, writeStagedFile } from './staging';
 
 export { fileCounts, type FileCounts } from './file-counts';
@@ -36,6 +38,17 @@ export interface FileDetection {
   rowCount: number;
   account: AccountDetection;
   profile: ProfileDetection;
+  /** The columns worked out from the file itself. Null for an OFX file, which names its own. */
+  guess: ColumnGuesses | null;
+}
+
+/**
+ * For a card and for any other account: a card may show purchases as plus, and the account may not be
+ * known until somebody chooses it.
+ */
+export interface ColumnGuesses {
+  card: MappingGuess;
+  other: MappingGuess;
 }
 
 /**
@@ -154,10 +167,13 @@ function detectBytes(input: {
 
   // The rows the account scorer needs, read the way this file is actually going to be read: an
   // OFX file by its own parser (it names its own fields and has no mapping), a CSV by whichever
-  // mapping just won. With no profile detected there is nothing to parse the file WITH, so the
+  // mapping just won, or by its own headings. With neither there is nothing to parse the file WITH, so the
   // account scorer falls back to its filename and profile-pin signals over an empty row list.
-  const mapping = input.profiles.find((candidate) => candidate.id === profile.profile?.id)?.mapping ?? null;
-  const rows = looksLikeOfx(input.filename, input.buf)
+  const isOfx = looksLikeOfx(input.filename, input.buf);
+  const guess = isOfx ? null : guessColumns(input.buf);
+  const sure = [guess?.other, guess?.card].find((one) => one?.sure);
+  const mapping = input.profiles.find((candidate) => candidate.id === profile.profile?.id)?.mapping ?? (sure ? completeMapping(sure.mapping) : null);
+  const rows = isOfx
     ? parseOfx(input.buf).rows
     : mapping === null
       ? []
@@ -170,5 +186,10 @@ function detectBytes(input: {
     accounts: input.accounts,
   });
 
-  return { stagingId, filename: input.filename, rowCount: rows.length, account, profile };
+  return { stagingId, filename: input.filename, rowCount: rows.length, account, profile, guess };
+}
+
+function guessColumns(buf: Buffer): ColumnGuesses {
+  const { rows } = previewRawRows(buf, 'auto', MAX_ROWS + MAX_LINES_ABOVE);
+  return { card: guessMapping(rows, { card: true }), other: guessMapping(rows) };
 }

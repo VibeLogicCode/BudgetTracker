@@ -9,7 +9,7 @@ import { computeRowHashes } from './dedup';
 import type { ImportMapping } from './mapping';
 import { looksLikeOfx, parseOfx } from './ofx';
 import { closingBalancesByDate, MAX_ROWS, parseCsv } from './parse';
-import { forkProfileIfBuiltin, setAccountProfile } from './presets';
+import { forkProfileIfBuiltin, saveBankFormat, setAccountProfile } from './presets';
 import { deleteStagedFile, readStagedFile } from './staging';
 import { getDb } from '@/db/client';
 import { transactions } from '@/db/schema';
@@ -86,9 +86,11 @@ export function commitStagedImport(input: {
   stagingId: string;
   filename: string;
   accountId: number;
-  /** Required for a CSV; an OFX/QFX file takes none and is recorded with a NULL profile. */
+  /** An OFX/QFX file takes none and is recorded with a NULL profile. A CSV needs one, or `newFormatFor`. */
   profileId: number | null;
   mapping: ImportMapping | null;
+  /** The bank to save `mapping` under, for a CSV whose columns no profile holds yet. */
+  newFormatFor?: string;
   userId: number;
   /**
    * v1.61.0. The preview's Leave out choices. A possible duplicate with no entry is held in Needs
@@ -128,9 +130,10 @@ export function commitStagedImport(input: {
   // externalId, commit.ts:196-198), commitImport is the same call, and undoImport partitions
   // by transaction_imports and has never looked at how a row was deduped.
   const ofx = looksLikeOfx(input.filename, buf) ? parseOfx(buf) : null;
-  // A missing profile is only acceptable when the staged bytes themselves read as OFX; a CSV
-  // posted without one is refused here, so the route's relaxed check cannot let one through.
-  if (!ofx && (input.profileId === null || input.mapping === null)) {
+  // A missing profile is only acceptable when the staged bytes themselves read as OFX, or when the
+  // columns are to be saved as a new one; any other CSV posted without one is refused here, so the
+  // route's relaxed check cannot let one through.
+  if (!ofx && (input.mapping === null || (input.profileId === null && input.newFormatFor === undefined))) {
     throw new Error('Choose an import profile for this file.');
   }
   const parsed = ofx ?? parseCsv(buf, input.mapping as ImportMapping);
@@ -139,13 +142,12 @@ export function commitStagedImport(input: {
   // The fork/repoint pair is skipped for an OFX file -- an OFX import has no mapping to fork,
   // so pointing the account at a profile it did not use would be a lie, and the import row
   // records NULL rather than a profile the file never touched.
+  const columns = { accountName: account.name, mapping: input.mapping as ImportMapping };
   const profileId = ofx
     ? null
-    : forkProfileIfBuiltin({
-        profileId: input.profileId as number,
-        accountName: account.name,
-        mapping: input.mapping as ImportMapping,
-      });
+    : input.profileId === null
+      ? saveBankFormat({ bank: input.newFormatFor as string, ...columns })
+      : forkProfileIfBuiltin({ profileId: input.profileId, accountId: input.accountId, ...columns });
   if (!ofx && profileId !== null) setAccountProfile(input.accountId, profileId);
 
   const committed = commitImport({

@@ -307,6 +307,7 @@ describe('detectImportAccount: a row deleted since the import (v1.61.0)', () => 
       rowCount: rows.length,
       account,
       profile: { profile: { id: 1, name: 'TD Chequing/Debit' }, confidence: 'certain', reason: 'Read every row.', source: 'csv', scores: [] },
+      guess: null,
     });
     expect(verdict.status).toBe('already-imported');
   });

@@ -154,6 +154,17 @@ describe('POST /api/import/raw-preview with a staged file (JSON { stagingId })',
     expect(fs.readdirSync(path.join(tempDir, 'tmp'))).toHaveLength(before);
   });
 
+  it('answers with as many lines as were asked for, up to 500', async () => {
+    const stagingId = writeStagedFile(Buffer.from(Array.from({ length: 600 }, (_, n) => `2026-12-01,LINE ${n},-1.00`).join('\n')), aliceId);
+    const lines = async (limit?: number) => {
+      const response = await rawPreviewRoute(stagedRequest({ stagingId, ...(limit === undefined ? {} : { limit }) }));
+      return response.status === 200 ? ((await response.json()) as { rows: string[][] }).rows.length : response.status;
+    };
+    expect(await lines()).toBe(10);
+    expect(await lines(500)).toBe(500);
+    expect(await lines(501)).toBe(400);
+  });
+
   it('honours an explicit encoding the same way the multipart path does', async () => {
     const stagingId = writeStagedFile(fixture('td-chequing-win1252.csv'), aliceId);
     const response = await rawPreviewRoute(stagedRequest({ stagingId, encoding: 'windows-1252' }));

@@ -18,6 +18,8 @@ const encodingSchema = z.enum(['auto', 'utf-8', 'windows-1252']).default('auto')
 const stagedBodySchema = z.object({
   stagingId: z.guid(),
   encoding: encodingSchema,
+  /** How many lines to answer with: enough of them to tell a day from a month. */
+  limit: z.number().int().min(1).max(500).default(10),
 });
 
 function tooLarge(): Response {
@@ -53,7 +55,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, { status: 400 });
     try {
       // previewRawRows applies the same MAX_FILE_BYTES cap to these bytes as to an upload's.
-      const { rows, encoding: detected } = previewRawRows(readStagedFile(parsed.data.stagingId, user.id), parsed.data.encoding, 10);
+      const { rows, encoding: detected } = previewRawRows(readStagedFile(parsed.data.stagingId, user.id), parsed.data.encoding, parsed.data.limit);
       return Response.json({ stagingId: parsed.data.stagingId, encoding: detected, rows });
     } catch (error) {
       if (error instanceof ImportLimitError) return Response.json({ error: error.message, code: error.code }, { status: 413 });

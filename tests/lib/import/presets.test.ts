@@ -18,6 +18,7 @@ import {
   hasReadableMapping,
   listProfiles,
   mappingsEqual,
+  saveBankFormat,
   setAccountPinnedProfile,
   setAccountProfile,
   setProfileActive,
@@ -28,6 +29,35 @@ let current: TestDb | null = null;
 afterEach(() => {
   current?.cleanup();
   current = null;
+});
+
+describe('saveBankFormat: columns nobody saved yet', () => {
+  const mapping = getBuiltinPreset('Scotiabank Chequing/Debit');
+  const other = { ...mapping, signConvention: 'positive_is_spend' as const };
+
+  it('names the format after the bank, and keeps the same columns under that bank once', () => {
+    current = createSeededTestDb();
+    const id = saveBankFormat({ bank: 'Harbour Bank', accountName: 'Everyday', mapping });
+    expect(getProfile(id)).toMatchObject({ name: 'Harbour Bank', institution: 'Harbour Bank', isBuiltin: false, mapping });
+    expect(saveBankFormat({ bank: 'Harbour Bank', accountName: 'Visa', mapping })).toBe(id);
+  });
+
+  it('names the account beside the bank when the bank has other columns already', () => {
+    current = createSeededTestDb();
+    const first = saveBankFormat({ bank: 'Harbour Bank', accountName: 'Everyday', mapping });
+    const second = saveBankFormat({ bank: 'Harbour Bank', accountName: 'Visa', mapping: other });
+    expect(getProfile(second)?.name).toBe('Harbour Bank (Visa)');
+    expect(getProfile(saveBankFormat({ bank: 'Harbour Bank', accountName: 'Visa', mapping: { ...other, dateFormat: 'YYYY-MM-DD' } }))?.name).toBe('Harbour Bank (Visa) 2');
+    expect(getProfile(first)?.mapping).toEqual(mapping);
+  });
+
+  it('never hands back a format that is turned off, or one that came with the app', () => {
+    current = createSeededTestDb();
+    const id = saveBankFormat({ bank: 'Harbour Bank', accountName: 'Everyday', mapping });
+    setProfileActive(id, false);
+    expect(saveBankFormat({ bank: 'Harbour Bank', accountName: 'Everyday', mapping })).not.toBe(id);
+    expect(getProfile(saveBankFormat({ bank: 'Scotiabank', accountName: 'Everyday', mapping }))).toMatchObject({ name: 'Scotiabank', isBuiltin: false });
+  });
 });
 
 describe('profile store', () => {
@@ -94,6 +124,22 @@ describe('copy-on-write built-ins', () => {
     // built-in untouched
     expect(getProfile(builtin.id)?.mapping?.dateFormat).toBe('MM/DD/YYYY');
     expect(listProfiles()).toHaveLength(8);
+  });
+
+  it("leaves another account's columns alone when one of two that share a format is corrected", () => {
+    current = createSeededTestDb();
+    const mapping = getBuiltinPreset('Scotiabank Chequing/Debit');
+    const shared = createProfile({ name: 'Harbour Bank', institution: 'Harbour Bank', mapping });
+    const chequing = insertTestAccount(current.db, { name: 'Everyday', importProfileId: shared });
+    const visa = insertTestAccount(current.db, { name: 'Visa', importProfileId: shared });
+    const corrected = { ...mapping, signConvention: 'positive_is_spend' as const };
+
+    const own = forkProfileIfBuiltin({ profileId: shared, accountId: visa, accountName: 'Visa', mapping: corrected });
+    expect(getProfile(own)).toMatchObject({ name: 'Harbour Bank (Visa)', mapping: corrected });
+    expect(getProfile(shared)?.mapping).toEqual(mapping);
+
+    setAccountProfile(visa, own);
+    expect(forkProfileIfBuiltin({ profileId: shared, accountId: chequing, accountName: 'Everyday', mapping: { ...mapping, dateFormat: 'YYYY-MM-DD' } })).toBe(shared);
   });
 
   it('does not collide when two accounts fork the same built-in', () => {

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
-import { POST as batchRoute, MAX_BATCH_FILES } from '@/app/api/import/batch/detect/route';
+import { POST as batchRoute, MAX_BATCH_FILES, type BatchDetectRow } from '@/app/api/import/batch/detect/route';
 import { createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import { setUserVisibility } from '@/lib/auth/users';
 import { getProfileByName } from '@/lib/import/presets';
@@ -146,6 +146,39 @@ describe('POST /api/import/batch/detect: a row per file', () => {
     insertTestAccount(current!.db, { name: 'TD Chequing' });
     const rows = await rowsOf(await batchRoute(upload([{ name: 'jan.csv', body: fixture('td-chequing.csv') }])));
     expect(['ready', 'already-imported', 'needs-you', 'unsupported']).toContain(rows[0]!.status);
+  });
+});
+
+describe('POST /api/import/batch/detect: what the columns seem to be', () => {
+  const text = (lines: string[]) => new TextEncoder().encode(lines.join('\n')) as Uint8Array<ArrayBuffer>;
+  const detect = async (lines: string[], name = 'dec.csv') =>
+    ((await (await batchRoute(upload([{ name, body: text(lines) }]))).json()) as { rows: BatchDetectRow[] }).rows[0]!;
+
+  it('reads a plain file by its own headings, over every line of it', async () => {
+    insertTestAccount(current!.db, { name: 'Everyday' });
+    const early = Array.from({ length: 30 }, (_, n) => `0${(n % 9) + 1}/12/2026,LANTERN BOOKS,-${n + 1}.10`);
+    const row = await detect(['Date,Description,Amount', ...early, '28/12/2026,NORTHSIDE GROCER,-88.15']);
+    expect(row.guess?.other).toMatchObject({ sure: true, mapping: { dateFormat: 'DD/MM/YYYY', amountCol: 2 } });
+  });
+
+  it('answers for a card and for any other account, because the account may still be unknown', async () => {
+    insertTestAccount(current!.db, { name: 'Everyday' });
+    const row = await detect(['Date,Description,Amount', '2026-12-28,BLUE DOOR CAFE,12.40', '2026-12-27,PINE HARDWARE,51.20', '2026-12-20,PAYMENT THANK YOU,-300.00']);
+    expect(row.guess?.card).toMatchObject({ sure: true, mapping: { signConvention: 'positive_is_spend' } });
+    expect(row.guess?.other.sure).toBe(false);
+  });
+
+  it('names every saved format that reads the file, and which of them read all of it', async () => {
+    insertTestAccount(current!.db, { name: 'TD Chequing' });
+    const row = ((await (await batchRoute(upload([{ name: 'jan.csv', body: fixture('td-chequing.csv') }]))).json()) as { rows: BatchDetectRow[] }).rows[0]!;
+    expect(row.profile).not.toBeNull();
+    expect(row.readBy).toContainEqual({ id: row.profile!.id, all: true });
+  });
+
+  it('has nothing to work out for an OFX file', async () => {
+    insertTestAccount(current!.db, { name: 'Everyday' });
+    const row = await detect(['OFXHEADER:100', '<OFX>', '<STMTTRN><DTPOSTED>20261228<TRNAMT>-42.10<FITID>F1<NAME>MAPLE GROCER</STMTTRN>', '</OFX>'], 'dec.ofx');
+    expect(row).toMatchObject({ source: 'ofx', guess: null, readBy: [] });
   });
 });
 
