@@ -775,7 +775,7 @@ describe('INSTALL.md', () => {
     const prebuilt = install.indexOf('## Updating a prebuilt-image install');
     expect(prebuilt).toBeGreaterThan(-1);
     expect(prebuilt).toBeLessThan(install.indexOf('## Updating a build-from-source install'));
-    expect(install.slice(prebuilt)).toMatch(/Settings -> About/);
+    expect(install.slice(prebuilt)).toMatch(/Settings -> Advanced -> Updates/);
     expect(install.slice(prebuilt)).toMatch(/off until|opt-in/i);
   });
 

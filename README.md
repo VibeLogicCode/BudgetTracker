@@ -1,9 +1,9 @@
 # Budget Tracker
 
 A self-hosted household budget tracker that replaces Mint. Family members import bank CSV
-exports (TD debit and Visa, Scotiabank, Amex Canada, or any other lender through a one-time
-column-mapping wizard), the app categorizes spending and learns from corrections, and it tracks
-monthly budgets per category and savings goals.
+exports (TD debit and Visa, Scotiabank, Amex Canada, or any other lender, whose columns it works
+out from the file), the app categorizes spending and learns from corrections, and it tracks
+monthly budgets per category, savings goals, bills and loans.
 
 It runs as a single Docker container on a Synology NAS (or any Docker host), stays on your LAN,
 stores everything in one SQLite file, and makes **no network calls at runtime** beyond four
@@ -29,14 +29,15 @@ run time to read a receipt.
 > irm https://raw.githubusercontent.com/VibeLogicCode/BudgetTracker/main/install/windows-quickstart.ps1 | iex
 > ```
 
-- **CSV import from Canadian banks** — column-mapping wizard with built-in profiles, validated
-  against real TD and Amex exports; any other bank works through the same wizard. A joint
+- **CSV import from Canadian banks** — built-in bank file formats, validated against real TD
+  and Amex exports; for any other bank the columns are worked out from the file. A joint
   card's statement can name a cardholder column so each row attributes to the right person
-  instead of whoever owns the account, and any mapping, built-in included, can be deactivated
+  instead of whoever owns the account, and any format, built-in included, can be turned off
   without deleting it once you stop using that bank.
-- **Learning categorizer** — accept or correct a guess and it remembers the merchant next time.
-- **Household and per-person budgets** — set a monthly limit per category at the household level
-  or for one person; it carries forward until you change it.
+- **Learning categorizer** — file a purchase once and choose whether the store is filed that
+  way next time or asks you.
+- **Shared and per-person budgets** — set a monthly amount per category for everyone or for
+  one person; it carries forward until you change it.
 - **Savings goals** — log money set aside and see a pace projection.
 - **Warranties** — record what you bought and how long it is covered, attach the receipt as a
   photo or a PDF, and search every word printed on it. Receipts are read by an OCR engine
@@ -51,10 +52,10 @@ run time to read a receipt.
 - **SimpleFIN (optional)** — link accounts for automatic balance/transaction sync if you want it;
   CSV import always works without it.
 - **Sharing packs** — export your *setup*, not your data: a rules pack carries categories and the
-  merchant rules the categorizer has learned, and a profiles pack carries import column mappings.
+  rules the app remembers, and a formats pack carries bank file formats.
   Neither contains a transaction, an amount, a balance, a receipt or a person, so a pack is safe to
   hand to anyone — it gives another household a working categorizer without revealing a cent. To
-  share actual figures with an accountant, use Reports → export CSV instead.
+  share actual figures with an accountant, use Reports → Export instead.
 - **Multi-user with TOTP two-factor auth** — one admin-managed household, per-user passwords and
   optional authenticator-app 2FA.
 
@@ -90,7 +91,7 @@ TRUST_PROXY=0
 encryption keys are derived from it with HKDF-SHA256. If you lose or rotate it, every stored TOTP
 secret becomes undecryptable and each user with two-factor authentication has to **re-enroll**
 their authenticator app; the same goes for the SMTP password and every Telegram bot token stored
-under Settings → Notifications, which likewise become unreadable and must be re-entered. Nothing
+under Settings → Email and Telegram, which likewise become unreadable and must be re-entered. Nothing
 else is affected and no notification is lost, because the outbox rows themselves are plaintext.
 `data/secret.key` is deliberately excluded from backup archives. Back it up separately once (a
 password manager entry works well), keep it readable only by its owner, and do not store it next to
@@ -153,42 +154,39 @@ Open `http://<nas-address>:3000`. The setup page asks for a **setup token**, whi
 once in its log when it starts with no accounts yet (`docker logs budget-tracker`, or the
 container's Log in Synology Container Manager); each restart before setup prints a new one. To
 choose your own instead, set `SETUP_TOKEN` (16 characters or more). The setup wizard then creates
-the first account as the administrator and seeds the category list plus the four built-in bank import profiles.
+the first account as the administrator and seeds the category list plus the seven built-in bank file formats.
 Registration is closed after that: the admin creates the other family members under
-**Settings → Users** and hands out a temporary password. Because the admin knows that password,
+**Settings → People** and hands out a temporary password. Because the admin knows that password,
 the app **requires the new person to replace it** — their first sign-in lands on a
 "choose your own password" screen, and nothing else in the app opens until they do. Changing it
 signs them out of any other browser and leaves them signed in where they are. The same applies
-after an admin uses **Reset password**. Two-factor authentication stays optional, from
-**Settings → Profile**.
+after an admin changes somebody's password. Two-step sign-in stays optional, under
+**Settings → Two-step sign-in**.
 
 ---
 
 ## 3. Use it
 
-1. **Settings → Users**, add the rest of the household.
-2. **Settings → Bank accounts**, add one account per bank account you import from (name,
-   institution, type, and whether it is joint or belongs to one person). The first-run wizard
-   offers this too. Accounts are deactivated, never deleted. The page also shows which import
-   mapping the account is pinned to, and lets you set or clear it directly.
-3. **Import**, pick an account, upload a CSV, check the preview, adjust the column
-   mapping if the bank's layout differs, then commit. Editing a built-in profile automatically
-   saves a private copy for that account; the shared preset is never modified. If the mapping
-   names a cardholder column, the preview lists each card number found in the file so you can
-   assign it to a person before committing; an unassigned card falls back to the account owner.
-4. **Review**, accept or fix the app's guesses. Every confirmation teaches it: it creates a rule
-   for that merchant and updates the classifier.
-5. **Budgets**, set monthly limits per category, at household level and per person. A limit you
-   set in March applies to March and every month after it until you change it again. Categories
-   with three or more full months of history also show a suggested amount you can apply with one
-   press, and from the seventh of the month each budgeted category shows where the month is
-   heading. A row filed in the wrong category can be fixed from the card itself, and the card says
-   which rule filed it.
-6. **Goals**, log money you set aside and watch the pace projection.
-7. **Reports**, category breakdowns, month-over-month trends, who-spent-what, category
-   baselines, CSV export. Pick a date range from the presets or set your own.
-8. **Insights**, the merchants that bill you on a rhythm — a full list you can filter by card, sort,
-   and narrow to the ones that went quiet — plus every charge that stands out.
+1. **Settings → People**, add the rest of the household.
+2. **Settings → Accounts**, add one account per bank account you import from (name, institution,
+   type, and whether it is shared or belongs to one person). The first-run wizard offers this too.
+   Accounts are hidden, never deleted.
+3. **Transactions → Add transactions**, drop in one or more statement files, check what was read
+   from each, then import. A bank the app has not seen has its columns worked out from the file;
+   say so if they look wrong. The saved layout is a bank file format, listed under
+   **Settings → Advanced → Bank file formats**. Editing a format that came with the app saves your
+   own copy. If a format names a cardholder column, give each card a person before importing; a
+   card with no person counts for the account owner.
+4. **Transactions → Review**, answer what the app could not file on its own: choose a category, or
+   accept a suggestion. For each store you decide what happens next time: file it the same way, or
+   ask.
+5. **Budget**, set monthly amounts per category, shared or per person. An amount you set in March
+   applies to March and every month after it until you change it again. Categories with enough
+   history also show a suggested amount. **Goals** is its second tab: log money you set aside and
+   watch the pace.
+6. **Bills & loans**, bills that come back each month, loans, and warranties with their receipts.
+7. **Home** shows what is left to spend this month and what needs doing.
+8. **Reports**, where the money went, month by month, net worth and debt, the year, and CSV export.
 
 Re-importing an overlapping date range is safe: duplicate rows are detected and skipped, and
 undoing an import only deletes the transactions that no other import also covers.
@@ -308,7 +306,7 @@ install.** `install/synology-compose-pull.yml` sets both of these for you; a bui
 install (this `docker-compose.yml`) never needs them and leaves them unset. The token has no default: put a long random value (for
 example `openssl rand -hex 32`) in a `.env` file next to the compose file, using
 `install/synology-pull.env.example` as the starting point. They let the app ask
-its Watchtower companion to update on your say-so from Settings → About, instead of Watchtower
+its Watchtower companion to update on your say-so from Settings → Advanced → Updates, instead of Watchtower
 polling on a timer. The Watchtower endpoint lives on the compose project's private network and is
 never published to the host, so it is not a further egress destination — see the note above.
 
@@ -332,13 +330,13 @@ built for a different architecture. Rebuild the image on (or for) the target pla
 you already imported. The counts in the summary tell you what happened; nothing was inserted
 twice.
 
-**The dates in an import look wrong (March 4 vs April 3).** The profile's date format does not
-match the bank's. Change it in the preview's mapping editor and re-preview. Duplicate detection
+**The dates in an import look wrong (March 4 vs April 3).** The format's date style does not
+match the bank's. Say the columns look wrong on Add transactions and correct it. Duplicate detection
 is unaffected — it hashes the raw date string from the file, not the parsed date.
 
 **Accented merchant names look like `MÃ‰TRO`.** The file is windows-1252 but was decoded as
-UTF-8, or the reverse. Set the profile's encoding explicitly in the preview mapping editor
-instead of leaving it on automatic.
+UTF-8, or the reverse. Set the encoding of that bank file format under
+**Settings → Advanced → Bank file formats** instead of leaving it on automatic.
 
 **Every form fails with "Cross-origin request rejected".** The CSRF check compares `Origin`
 against `Host`, and a reverse proxy that rewrites `Host` to the container's own name breaks the
@@ -354,12 +352,12 @@ signed in before keeps its own allowance (ten failures in 15 minutes, counted se
 signed cookie that never signs anyone in; signing in there does not lift a lock other browsers
 earned. Separately, once 100 sign-ins from browsers that have not signed in before have failed
 within 15 minutes, across every username together, all such browsers wait until that count drops;
-browsers that have signed in before are not held up. Either wait it out, or reset the password: an admin's
-**Reset password** under **Settings → Users**, or `npm run reset-password` on the host (see
+browsers that have signed in before are not held up. Either wait it out, or reset the password: an admin
+changing their password under **Settings → People**, or `npm run reset-password` on the host (see
 INSTALL.md for the `docker exec` form). Both clear the recorded attempts. The reset clears that person's own counts; while the household-wide limit for browsers that have not signed in before is reached, only a browser that has signed in before gets in until it eases (15 minutes).
 
 **Someone lost their phone and their recovery codes.** An admin can clear their two-factor
-enrollment with **Reset MFA** under **Settings → Users**.
+enrollment with **Turn off two-step sign-in** under **Settings → People**.
 
 ---
 

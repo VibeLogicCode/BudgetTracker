@@ -34,7 +34,7 @@ Next.js build. Docker pulls a ready-to-run multi-arch image (linux/amd64 + linux
 
 **Updates are driven from inside the app with this path, and start off.** `install/synology-compose-pull.yml`
 includes a Watchtower companion container the app can ask to update — but until an admin opens
-**Settings -> About** and presses **Enable update checks**, this install receives no updates at
+**Settings -> Advanced -> Updates** and presses **Enable update checks**, this install receives no updates at
 all. See "Updating a prebuilt-image install" below for what turning it on does and the
 pinned-version alternative.
 
@@ -91,7 +91,7 @@ taken verbatim, so stray leading/trailing whitespace in `.env` is significant th
 **`WATCHTOWER_URL` and `WATCHTOWER_TOKEN` are optional, and only for the prebuilt-image install.**
 `install/synology-compose-pull.yml` sets both for you; a build-from-source install does not need
 them and leaves them unset. The token has no default: put your own long random value in a `.env`
-file next to the compose file (see `install/synology-pull.env.example`). They are what lets Settings → About ask Watchtower to update on
+file next to the compose file (see `install/synology-pull.env.example`). They are what lets Settings → Advanced → Updates ask Watchtower to update on
 request instead of Watchtower polling on its own timer. The Watchtower endpoint sits on the
 compose project's private network and is never published to the host, so it is not a further
 egress destination beyond the four named above.
@@ -289,21 +289,21 @@ something valid on your system, and start it — no SECRET_KEY to set.
    (`docker logs budget-tracker`, or the container's Log in Synology Container Manager). Setting
    `SETUP_TOKEN` (16 characters or more) in `.env` or the compose file replaces the random one.
 2. The account you create there is the **administrator**. Creating it also seeds the category
-   list and the seven built-in bank import profiles.
+   list and the seven built-in bank file formats.
 3. The wizard then offers an optional **"add your bank accounts"** step. Skip it if you like —
-   **Settings → Bank accounts** does the same thing later — but every CSV import has to land in
+   **Settings → Accounts** does the same thing later — but every CSV import has to land in
    an account, so this is the one thing worth doing straight away.
-4. **Settings → Users** — add the rest of the household with temporary passwords. The app forces
+4. **Settings → People** — add the rest of the household with temporary passwords. The app forces
    each of them to pick their own password at first sign-in; until they do, the only pages they
-   can reach are that screen and sign-out. An admin **Reset password** re-arms the same prompt.
-5. **Import** — upload a bank CSV, check the preview, commit.
+   can reach are that screen and sign-out. An admin changing their password re-arms the same prompt.
+5. **Transactions → Add transactions** — drop in a bank CSV, check what was read, import.
 6. **Recommended:** put HTTPS in front of it (reverse proxy or Tailscale) and set `TRUST_PROXY=1`
    in `.env`. See the README's transport-security section for why this matters on shared Wi-Fi.
-7. **One family per instance.** Budget Tracker is built for a single household: categories, merchant
+7. **One family per instance.** Budget Tracker is built for a single household: categories, remembered
    rules and the classifier are shared by everyone with an account here, and there is no tenant
    boundary in the database. If friends or extended family want to use it, run them a second container
    with its own `/data` volume and its own `SECRET_KEY` — a compose-file change and no code. Inside one
-   household, Settings → Users can limit a member to **only their own records**, which is the right
+   household, Settings → People can limit a member to **only their own records**, which is the right
    control for a child's account, not for another family.
 
 ---
@@ -312,14 +312,14 @@ something valid on your system, and start it — no SECRET_KEY to set.
 
 If you installed with the **prebuilt-image quick start** above (`install/synology-compose-pull.yml`),
 updates are driven from inside the app, not from a script — and, starting in 1.3.1, **they are off until an admin turns them on.**
-Open **Settings -> About** and press **Enable update checks**. Once that is on, the app asks
+Open **Settings -> Advanced -> Updates** and press **Enable update checks**. Once that is on, the app asks
 GitHub once a day whether a newer version has been published: bug-fix and feature releases
 install themselves, and a major version always asks first, showing exactly what changed before
 you approve it.
 
 **If your compose file predates 1.3.1,** it still has Watchtower's old daily poll and needs no
 action to keep updating — but moving to the new file is worth doing anyway, since only the new
-file lets you see and control updates from Settings → About. See "Moving to in-app updates
+file lets you see and control updates from Settings → Advanced → Updates. See "Moving to in-app updates
 (1.3.1)" in [docs/INSTALL-SYNOLOGY.md](docs/INSTALL-SYNOLOGY.md#updating) for the three-step
 migration; the same replace-the-compose-file approach works on any Docker host, not just
 Synology.
@@ -597,8 +597,8 @@ characters), reactivates the account if it was deactivated and says so, signs ou
 that user's sessions, clears the recorded failed sign-ins (the per-username backoff and any
 per-browser counts) so the lockout lifts immediately, and records the reset in the audit log. The reset clears that person's own counts; while the household-wide limit for browsers that have not signed in before is reached, only a browser that has signed in before gets in until it eases (15 minutes). The
 password you set works for one sign-in: the person then chooses their own before anything else. A
-person whose sign-in an admin withdrew still needs an admin to allow sign-in under **Settings →
-Users** first. Run it with no arguments to see the usage text, or with an unknown name to see the
+person whose sign-in an admin withdrew still needs an admin to choose **Activate again** under **Settings →
+People** first. Run it with no arguments to see the usage text, or with an unknown name to see the
 list of known usernames.
 
 **It does not touch two-factor authentication.** If that account has an authenticator enrolled,
@@ -619,8 +619,8 @@ it asks for the new password the same way:
 node --experimental-strip-types scripts/reset-admin-password.ts alice
 ```
 
-If another admin is still able to sign in, the easier route is **Settings → Users → Reset
-password**.
+If another admin is still able to sign in, the easier route is to change the password under **Settings →
+People**.
 
 ### I forgot / lost my SECRET_KEY
 
@@ -631,7 +631,7 @@ transactions, budgets, goals, passwords — is unaffected.
 Each user's TOTP secret, the SMTP password and every Telegram bot token are encrypted with a key
 derived from it. Once that key is gone, those secrets can never be decrypted again, so
 **no authenticator app can ever produce a code the app will accept** for those accounts, and
-`Settings → Notifications` reports "Stored credential could not be read. Re-enter it." for both
+`Settings → Email and Telegram` reports "Stored credential could not be read. Re-enter it." for both
 channels until they are set up again. A new password alone does not help — the sign-in still
 asks for the second factor, and no notification already in the outbox is lost, because those
 rows are stored as plaintext.
@@ -641,8 +641,9 @@ rows are stored as plaintext.
 3. **Recovery codes still work.** They are stored as plain SHA-256 hashes and are *not* derived
    from `SECRET_KEY`, so they survive its loss. If anyone still has an unused recovery code from
    their enrollment, they can sign in with it right now — that is the quickest way back in.
-4. Once *any* admin is signed in, clear each stale enrollment from the UI with **Settings → Users
-   → Reset MFA**, and each user re-enrolls from **Settings → Profile**.
+4. Once *any* admin is signed in, clear each stale enrollment from the UI with **Settings → People**
+   → **Turn off two-step sign-in**, and each user sets it up again from **Settings → Two-step
+   sign-in**.
 5. **If every admin is locked out and nobody has a recovery code,** use the rescue script with
    `--clear-mfa`. This is the only path that clears two-factor from outside the app:
 
@@ -653,8 +654,8 @@ rows are stored as plaintext.
 
    It sets the new password, turns `totp_enabled` off, deletes the undecryptable TOTP secret, and
    deletes that user's recovery codes — for **that one user only**. It prints exactly what it
-   cleared. Everyone else's enrollment is untouched, so clear those from **Settings → Users →
-   Reset MFA** after signing in. Without `--clear-mfa` the script only resets the password and
+   cleared. Everyone else's enrollment is untouched, so clear those from **Settings → People →
+   Turn off two-step sign-in** after signing in. Without `--clear-mfa` the script only resets the password and
    says so: two-factor stays on and the account stays unreachable.
 
 ### "Cross-origin request rejected" on every form
@@ -739,7 +740,7 @@ end-to-end install is verified by hand. Walk this list on each platform you supp
 
 - [ ] Fresh install on an empty folder finishes and prints a URL.
 - [ ] That URL loads and redirects to `/setup`.
-- [ ] Creating the first account lands on the dashboard; `/setup` afterwards redirects to `/login`.
+- [ ] Creating the first account lands on the account step, then Home or Add transactions; `/setup` afterwards redirects to `/login`.
 - [ ] `docker compose ps` shows the container as `healthy` within a minute.
 - [ ] Importing a bank CSV works end to end and the transactions appear.
 - [ ] Restarting the host brings the container back automatically (`restart: unless-stopped`).

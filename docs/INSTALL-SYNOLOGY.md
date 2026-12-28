@@ -39,7 +39,7 @@ to fill in before starting.
 **Already running an older compose file from Option A?** If it predates 1.3.1, it still has
 Watchtower's old daily poll and needs no action to keep updating — but moving to the current
 file is worth doing anyway, since only the new file lets you see and control updates from
-Settings → About. See "Moving to in-app updates (1.3.1)" under "Updating" below for the
+Settings → Advanced → Updates. See "Moving to in-app updates (1.3.1)" under "Updating" below for the
 three-step migration.
 
 Prefer to build from source instead (for example, to audit the code yourself first)? Continue
@@ -136,11 +136,11 @@ with the walkthrough below.
 8. **Create the first account.** The setup wizard appears automatically and asks for a setup
    token. The app prints it once in its log: Container Manager → **Container** → `budget-tracker`
    → **Log**, or `docker logs budget-tracker`. The account you create
-   here is the administrator. It also seeds the category list and the four built-in bank import
-   profiles, then offers an optional step to add your bank accounts (you can skip it and do it
-   later under **Settings → Bank accounts**).
+   here is the administrator. It also seeds the category list and the seven built-in bank file
+   formats, then offers an optional step to add your bank accounts (you can skip it and do it
+   later under **Settings → Accounts**).
 
-9. **Add the household.** Settings → Users → add each family member with a temporary password.
+9. **Add the household.** Settings → People → add each family member with a temporary password.
    They change it at first sign-in.
 
 10. **Turn on HTTPS (recommended).** Control Panel → Login Portal → Advanced → **Reverse Proxy**
@@ -164,7 +164,7 @@ under **Hyper Backup** (and enable its client-side encryption) for offsite copie
 ## Updating
 
 **If you installed with Option A (the prebuilt GHCR image): updates are driven from inside the
-app, and — new in 1.3.1 — they are off until an admin turns them on.** Open **Settings → About**
+app, and — new in 1.3.1 — they are off until an admin turns them on.** Open **Settings → Advanced → Updates**
 and press **Enable update checks**. Once that is on, the app asks GitHub once a day whether a
 newer version has been published: bug-fix and feature releases install themselves, and a major
 version always asks first, showing exactly what changed before you approve it. Database
@@ -204,7 +204,7 @@ this Watchtower companion existed, add it once:
 1. Container Manager → **Project** → `budget-tracker` → **Stop**.
 2. **YAML Configurations** → replace the whole YAML with the current contents of
    `install/synology-compose-pull.yml`.
-3. **Save** / **Build**, then start the project again — then open **Settings → About** and
+3. **Save** / **Build**, then start the project again — then open **Settings → Advanced → Updates** and
    press **Enable update checks**.
 
 Step 3's second half is not optional garnish. The new compose file no longer polls on a timer,
