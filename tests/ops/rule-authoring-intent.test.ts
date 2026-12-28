@@ -420,6 +420,11 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
         'shows the pattern and the outcome, is making a statement about a merchant by definition.',
     ],
     [
+      'src/app/(app)/settings/merchant-rules/store-actions.ts',
+      'The same page, on a line that is one store: the person picks what that store does next time. It reaches ' +
+        'setNextTime only, and is admin-only like the rest of the page.',
+    ],
+    [
       'src/app/(app)/transactions/actions.ts',
       'Spec 2026-10-05 §2.2 and 2026-10-21 §2.1. setRecurringMarkAction and bulkRecurringMarkAction reach ' +
         'setRecurringMarks only, and setAlwaysAskAction reaches setAlwaysAskRule only. "Mark recurring", "Not recurring" ' +
