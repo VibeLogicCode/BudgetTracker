@@ -32,13 +32,13 @@ export default function GlobalError({
         dangerouslySetInnerHTML={{
           __html: `
             :root { color-scheme: light dark; }
-            .bt-crash { background: #f5f5fa; color: #16162b; }
-            .bt-crash .bt-ref { color: #5a5a72; }
-            .bt-crash .bt-retry { background: #16162b; color: #ffffff; border-color: #16162b; }
+            .bt-crash { background: #ffffff; color: #14171f; }
+            .bt-crash .bt-ref { color: #555b6a; }
+            .bt-crash .bt-retry { background: #2b57d0; color: #ffffff; border-color: #2b57d0; }
             @media (prefers-color-scheme: dark) {
-              .bt-crash { background: #0e0f17; color: #ededf5; }
-              .bt-crash .bt-ref { color: #a9adc4; }
-              .bt-crash .bt-retry { background: #ededf5; color: #0e0f17; border-color: #ededf5; }
+              .bt-crash { background: #11131a; color: #eceef4; }
+              .bt-crash .bt-ref { color: #a6acbb; }
+              .bt-crash .bt-retry { background: #3d67e0; color: #ffffff; border-color: #3d67e0; }
             }
           `,
         }}

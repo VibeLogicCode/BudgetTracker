@@ -491,7 +491,7 @@ function outranks(candidate: MerchantRuleRecord, incumbent: MerchantRuleRecord):
  * v1.13.0 ruling R4 (item AH / SEC-6). Until now this upsert put `createdBy` in its `set` object, so
  * a member correcting a category silently rewrote an admin's household-global rule AND the row then
  * claimed the member authored it -- a privilege asymmetry pointing the wrong way, since only an admin
- * can reach the delete control on /settings/managers.
+ * can reach the delete control on /settings/categories.
  *
  * Now: a member-level write needs the rule to be ABSENT or to be their own. `createdBy` is never in
  * the `set` object again; `lastModifiedBy` records the change instead, so an overwrite by an admin is

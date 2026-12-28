@@ -21,7 +21,7 @@ const outDir = path.join(root, 'public', 'icons');
 // colors here. --accent is the fill; --accent-fg is the color already paired with it
 // everywhere else in the app for content sitting on an accent-filled surface (e.g.
 // `.btn--primary { color: var(--accent-fg) }`), so it is the correct glyph color too.
-const ACCENT = '#4b49d6';
+const ACCENT = '#2b57d0';
 const ACCENT_FG = '#ffffff';
 
 /**
