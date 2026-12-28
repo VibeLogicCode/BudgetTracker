@@ -13,7 +13,7 @@
  * both bundles. networth.ts imports STALE_SNAPSHOT_DAYS from here and re-exports it, so every
  * existing server-side importer of '@/lib/networth' keeps working unchanged (same shape as
  * @/lib/env re-exporting DEFAULT_TZ from @/lib/env-tz) -- there is exactly one definition.
- * reports-client.tsx (a 'use client' component) imports it from HERE directly, not from
+ * A client component imports it from HERE directly, not from
  * '@/lib/networth', because re-exporting through networth.ts would not change what webpack has
  * to resolve for that specifier -- the whole point of this split.
  */

@@ -339,7 +339,7 @@ export function trimLeadingEmptyMonths(rows: MonthTrendRow[]): MonthTrendRow[] {
 
 // Re-exported so every existing importer of savingsRate/SavingsRate from '@/lib/reports' keeps
 // working unchanged -- the actual implementation lives in @/lib/savings-rate (client-bundle fix,
-// 2026-08-23): a 'use client' component (reports-client.tsx) needs this function, and importing
+// 2026-08-23): a client component needs this function, and importing
 // it from THIS file would still drag @/db/client's better-sqlite3/node:fs graph into the browser
 // bundle even though the function itself never touches the database. See that module's docblock.
 export { savingsRate, type SavingsRate };

@@ -240,7 +240,7 @@ export interface NetWorthPoint {
    * current -- accountsMissing: 0 -- every month through 2026-08, because accountsMissing only
    * ever checked "does a snapshot exist", never "is it still trustworthy". The balance still
    * carries forward into assetsCents/debtsCents at full value here; this field is disclosure
-   * only, not exclusion -- see netWorthHint below and reports-client.tsx's accountsNote for
+   * only, not exclusion -- see the note on the net worth card (reports/worth.tsx) for
    * where that disclosure surfaces.
    */
   accountsStale: number;
@@ -248,7 +248,7 @@ export interface NetWorthPoint {
 
 // Re-exported so every existing importer of STALE_SNAPSHOT_DAYS from '@/lib/networth' keeps
 // working unchanged -- the actual constant lives in @/lib/networth-constants (client-bundle fix,
-// 2026-08-23): a 'use client' component (reports-client.tsx) needs this number, and importing it
+// 2026-08-23): a client component needs this number, and importing it
 // from THIS file would still drag @/db/client's better-sqlite3/node:fs graph into the browser
 // bundle even though the number itself never touches the database. See that module's docblock.
 export { STALE_SNAPSHOT_DAYS };

@@ -1,8 +1,8 @@
 import type { TaxYearRow } from '@/lib/tax';
 
 /**
- * v1.63.0 (plan 2026-11-12, B7). How the tax rows are ordered and totalled on screen, moved out of
- * reports-client.tsx so the Tax year card and the Year in review card share one definition and
+ * v1.63.0 (plan 2026-11-12, B7). How the tax rows are ordered and totalled on screen, kept here
+ * so every card that totals tax rows shares one definition and
  * cannot total differently. Pure: a type-only import from tax.ts and nothing else, so a client
  * component can import it without reaching @/db (tests/ops/client-bundle.test.ts).
  */
