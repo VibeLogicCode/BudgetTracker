@@ -96,7 +96,6 @@ export async function markBillPaidAction(_prev: PayState, formData: FormData): P
   if (!result.ok) {
     if (result.reason === 'gone') return { error: GONE };
     if (result.reason === 'no_account') return { error: 'Choose the account it was paid from.' };
-    if (result.reason === 'rule_owned') return { error: result.error };
     if (result.reason === 'linked_elsewhere') {
       return { error: 'A loan takes payments that look like this one, so nothing was added. Mark it paid without a transaction.' };
     }

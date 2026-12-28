@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { createTestDb, insertTestAccount, insertTestUser, type TestDb } from '../../helpers/db';
 import type { Viewer } from '@/lib/auth/viewer';
 import { archiveCategory } from '@/lib/categories';
+import { listRules, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { getTransaction } from '@/lib/transactions';
 import { INSTALLMENT_KIND_ERROR } from '@/lib/warranty/constants';
 import { setBudgetCategory } from '@/lib/warranty/items';
@@ -353,6 +354,19 @@ describe('recordInstallmentPayment (ruling R8)', () => {
     const row = listInstallments(itemId, '2026-08-27', 30).find((r) => r.id === installmentId);
     expect(row?.paidAt).not.toBeNull();
     expect(row?.paidTxnId).toBe((result as { transactionId: number }).transactionId);
+  });
+
+  it("is never refused because of somebody's rule, and leaves that rule alone", () => {
+    const { installmentId, accountId, propertyTaxCategoryId } = setupBillForPayment();
+    const member = insertTestUser(current!.db, { name: 'Sam', username: 'sam-pays', role: 'member' });
+    const owner = insertTestUser(current!.db, { name: 'Alex', username: 'alex-decides', role: 'admin' });
+    upsertRuleFromCorrection({ pattern: 'PROPERTY TAX', matchType: 'exact', ruleKind: 'always_ask', categoryId: null, createdBy: owner, actorRole: 'admin' });
+    const rules = listRules();
+
+    const result = recordInstallmentPayment({ installmentId, accountId, userId: member, today: '2026-08-27', actorRole: 'member', asTransfer: false });
+    expect(result).toEqual({ ok: true, transactionId: expect.any(Number), installmentId });
+    expect(getTransaction((result as { transactionId: number }).transactionId, HOUSEHOLD)?.categoryId).toBe(propertyTaxCategoryId);
+    expect(listRules()).toEqual(rules);
   });
 
   it('does not file the payment into an archived budget category', () => {

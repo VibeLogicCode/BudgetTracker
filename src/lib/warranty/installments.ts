@@ -6,7 +6,7 @@ import { addDaysIso, isIsoDate } from '@/lib/dates';
 import { isCategoryArchived } from '@/lib/categories';
 import { setTransferFlag } from '@/lib/categorize/engine';
 import { paymentLinksForTransaction } from '@/lib/loans';
-import { createManualTransaction, RuleOwnedRefusal } from '@/lib/transactions';
+import { createManualTransaction } from '@/lib/transactions';
 import { MIN_PURCHASE_DATE } from '@/lib/warranty/items';
 import {
   INSTALLMENT_KIND_ERROR,
@@ -391,12 +391,7 @@ export function unpaidInstallments(input: {
 
 export type RecordPaymentResult =
   | { ok: true; transactionId: number; installmentId: number; categoryLeftForReview?: true }
-  | { ok: false; reason: 'gone' | 'already_paid' | 'no_account' | 'linked_elsewhere' }
-  // v1.13.0 ruling R4 (item I4): createManualTransaction (below) can refuse when this bill's
-  // budgetCategoryId's merchant rule is owned by someone else in the household and the actor is
-  // a member -- carries the ready-to-show sentence rather than a bare reason, since (unlike the
-  // other refusals above) there is no fixed one-liner the action could supply on its own.
-  | { ok: false; reason: 'rule_owned'; error: string };
+  | { ok: false; reason: 'gone' | 'already_paid' | 'no_account' | 'linked_elsewhere' };
 
 /** Appended to the Record-payment message when the bill's budget category is archived (decision 25).
  *  Lives here, not in the 'use server' actions file, which may export only async functions. */
@@ -472,8 +467,7 @@ export function recordInstallmentPayment(input: {
   accountId: number;
   userId: number;
   today: string;
-  /** v1.13.0 ruling R4 (item I4): the ACTOR's role, threaded to createManualTransaction below --
-   *  see that function's own doc comment. */
+  /** The ACTOR's role, as createManualTransaction takes it. */
   actorRole: 'admin' | 'member';
   /** The bill is paid by moving money between accounts, a card's own bill for one, so nothing is spent. */
   asTransfer: boolean;
@@ -563,7 +557,6 @@ export function recordInstallmentPayment(input: {
     });
   } catch (error) {
     if (error instanceof LinkedElsewhereRollback) return { ok: false, reason: 'linked_elsewhere' };
-    if (error instanceof RuleOwnedRefusal) return { ok: false, reason: 'rule_owned', error: error.message };
     throw error;
   }
 }

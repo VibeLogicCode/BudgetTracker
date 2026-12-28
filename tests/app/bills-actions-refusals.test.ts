@@ -11,9 +11,9 @@ import { addInstallment, BILL_ARCHIVED_CATEGORY_NOTE, listInstallments } from '@
 import { createItemType } from '@/lib/warranty/types';
 
 /**
- * Item BN. recordInstallmentPayment's linked_elsewhere refusal and the rule_owned refusal are
- * both exercised at the library level; neither goes through the ACTION, which is the layer a
- * future refactor could silently stop forwarding. Reproducing linked_elsewhere end-to-end would
+ * Item BN. recordInstallmentPayment's linked_elsewhere refusal is exercised at the library level,
+ * which does not go through the ACTION, the layer a future refactor could silently stop
+ * forwarding. Reproducing linked_elsewhere end-to-end would
  * re-test the library (it is raised deep inside the payment's own db.transaction by a loan rule
  * claiming the transaction), so this file forces each result and asserts the sentence the person
  * is shown. Partial mock: findInstallmentItem and everything else stay real.
@@ -114,12 +114,6 @@ describe('markBillPaidAction forwards the library\'s refusals (item BN)', () => 
   it('turns linked_elsewhere into a sentence about the loan', async () => {
     recordInstallmentPayment.mockReturnValue({ ok: false, reason: 'linked_elsewhere' });
     expect((await pay()).error).toBe('A loan takes payments that look like this one, so nothing was added. Mark it paid without a transaction.');
-    expect(unpaidCount(itemId)).toBe(1);
-  });
-
-  it('passes a rule_owned refusal through in the library\'s own words', async () => {
-    recordInstallmentPayment.mockReturnValue({ ok: false, reason: 'rule_owned', error: 'Alex set up this rule. Ask an admin to change it.' });
-    expect((await pay()).error).toBe('Alex set up this rule. Ask an admin to change it.');
     expect(unpaidCount(itemId)).toBe(1);
   });
 

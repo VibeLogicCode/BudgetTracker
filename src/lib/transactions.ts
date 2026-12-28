@@ -3,6 +3,7 @@ import { z } from '@/lib/zod';
 import { getDb } from '@/db/client';
 import { accounts, categories, imports, loanPayments, transactions, transactionSplits, users, warrantyItems } from '@/db/schema';
 import { getAccount } from '@/lib/accounts';
+import { viewerFor } from '@/lib/auth/users';
 import { canActOnOwner, NOT_YOURS_ERROR, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { recordSetAside, reopenSetAsideFor } from '@/lib/import/set-aside';
 import {
@@ -15,8 +16,8 @@ import {
   runEngine,
 } from '@/lib/categorize/engine';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
-import { ruleOwnedError } from '@/lib/categorize/rules';
-import { storeKey } from '@/lib/categorize/stores';
+import { setNextTime, storeMemory } from '@/lib/categorize/next-time';
+import { rulesOfStore, storeKey } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import { isIsoDate } from '@/lib/dates';
 import {
@@ -42,21 +43,6 @@ import {
   type SplitPersonScope,
 } from '@/lib/splits';
 import { SPEND_ROW_WHERE, SPENDING_OUT_WHERE } from '@/lib/spend-where';
-
-/**
- * v1.13.0 ruling R4 (item I4). Thrown by createManualTransaction when the row's own category
- * would silently overwrite a merchant rule someone else in the household owns -- confirmCategory
- * refuses (`owned_by_another`) rather than write it. A plain thrown Error is enough for the
- * common caller (manualEntryAction already turns any thrown Error's `.message` into `{ error }`),
- * but a typed subclass lets a caller that needs to tell this refusal apart from any other failure
- * (recordInstallmentPayment, src/lib/warranty/installments.ts) catch it by type instead of
- * matching message text.
- */
-export class RuleOwnedRefusal extends Error {
-  constructor(readonly ownerName: string) {
-    super(ruleOwnedError(ownerName));
-  }
-}
 
 export interface TransactionFilter {
   accountId?: number | null;
@@ -881,6 +867,31 @@ export function merchantsOfTransactions(ids: number[]): string[] {
     .map((row) => row.merchant);
 }
 
+/**
+ * A store nobody has decided anything about files its next purchase like the one typed in, as
+ * Review's "File as" does, in a change of its own that can be undone. A store that has a memory
+ * keeps it, whoever typed and whoever decided: a rule on or off, a broad one, or asking.
+ */
+function teachNewStore(input: { rowId: number; categoryId: number; userId: number; actorRole: 'admin' | 'member' }): void {
+  const row = getDb()
+    .select({ merchant: transactions.normalizedMerchant, isTransfer: transactions.isTransfer })
+    .from(transactions)
+    .where(eq(transactions.id, input.rowId))
+    .get();
+  const viewer = viewerFor(input.userId);
+  if (row === undefined || row.isTransfer || row.merchant === '' || viewer === null) return;
+  const ctx = buildContext();
+  const memory = storeMemory([row.merchant], ctx).get(row.merchant);
+  if (memory?.nextTime.mode !== 'unset' || rulesOfStore(memory.key, ctx).length > 0) return;
+  // Its refusals (a self-only member, an archived category) mean the store learns nothing.
+  setNextTime({
+    viewer: { ...viewer, role: input.actorRole },
+    normalizedMerchant: row.merchant,
+    nextTime: { mode: 'file', categoryId: input.categoryId },
+    at: new Date(),
+  });
+}
+
 export function createManualTransaction(input: {
   accountId: number;
   date: string;
@@ -890,13 +901,7 @@ export function createManualTransaction(input: {
   attributedUserId: number | null;
   notes?: string | null;
   userId: number;
-  /**
-   * v1.13.0 ruling R4 (item I4). The ACTOR's role, threaded to confirmCategory below exactly
-   * the way transactions/actions.ts already threads it for setCategoryAction/bulkCategorizeAction
-   * -- without this, a member's quick-add (createRule defaults ON here) could silently overwrite
-   * a merchant rule someone else in the household owns. Required, not optional, so a forgotten
-   * call site fails to compile instead of silently defaulting to admin.
-   */
+  /** The ACTOR's role. Required, so a forgotten call site fails to compile. */
   actorRole: 'admin' | 'member';
 }): number {
   const parsed = manualTransactionSchema.parse({
@@ -914,11 +919,7 @@ export function createManualTransaction(input: {
   const timestamp = nowIso();
   const db = getDb();
 
-  // v1.13.0 ruling R4 (item I4): the insert, the engine run and the category confirm are all
-  // one db.transaction() so a rule-ownership refusal below can roll the ROW ITSELF back, not
-  // just skip setting its category -- "no row" is what a refused quick-add must leave behind,
-  // not an uncategorized one. Same pattern recordInstallmentPayment
-  // (src/lib/warranty/installments.ts) already uses for the same reason.
+  // One transaction, so a row never stays behind without its category.
   return db.transaction(() => {
     const row = db
       .insert(transactions)
@@ -957,25 +958,17 @@ export function createManualTransaction(input: {
     // display columns, so the manual category survives and the transfer flag sticks.
     runEngine([row.id]);
     if (parsed.categoryId !== null) {
-      // v1.27.0 item 1: `createRule` spelled out rather than left to confirmCategory's `!== false`
-      // default. Behaviour is identical -- hand-typing a transaction with a category has always
-      // taught that merchant's rule -- but tests/ops/rule-authoring-intent.test.ts requires every
-      // call site that can author a merchant rule to say so at the call, and an omitted optional
-      // flag is exactly the silence that made the v1.27.0 loan bug invisible.
+      // One purchase, not a statement about its store: what the store does is teachNewStore's.
       const result = confirmCategory({
         transactionId: row.id,
         categoryId: parsed.categoryId,
         userId: input.userId,
-        createRule: true,
+        createRule: false,
         actorRole: input.actorRole,
       });
-      if (!result.ok) {
-        if (result.reason === 'owned_by_another') throw new RuleOwnedRefusal(result.ownerName);
-        // 'has_splits' is unreachable for a row this function just inserted (it has no splits
-        // yet) -- handled rather than silently ignored, so a future change to confirmCategory's
-        // guard cannot silently drop this branch on the floor.
-        throw new Error('Could not set the category.');
-      }
+      // Unreachable for a row this function just inserted, which has no splits and writes no rule.
+      if (!result.ok) throw new Error('Could not set the category.');
+      teachNewStore({ rowId: row.id, categoryId: parsed.categoryId, userId: input.userId, actorRole: input.actorRole });
     }
     // MUST-13.7: a hand-typed loan payment is a loan payment. Runs after confirmCategory so
     // the row is in its final state, and is cheap when no loan rules exist.

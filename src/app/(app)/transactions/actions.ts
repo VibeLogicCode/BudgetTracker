@@ -31,7 +31,6 @@ import {
   getTransaction,
   MAX_SPLIT_PARTS,
   merchantRowIds,
-  RuleOwnedRefusal,
   TRANSACTION_NOTE_MAX_CHARS,
 } from '@/lib/transactions';
 import { errorText, z } from '@/lib/zod';
@@ -84,11 +83,9 @@ export async function manualEntryAction(_prev: ActionState, formData: FormData):
       attributedUserId: attributedRaw === '' ? null : Number(attributedRaw),
       notes: rawNote.length === 0 ? null : rawNote,
       userId: user.id,
-      // So a member's entry never overwrites a rule somebody else in the household owns.
       actorRole: user.role,
     });
   } catch (error) {
-    if (error instanceof RuleOwnedRefusal) return { error: ruleOwnedError(error.ownerName, user) };
     return { error: errorText(error, 'Could not save the transaction.') };
   }
   // The next one typed in starts on this account.

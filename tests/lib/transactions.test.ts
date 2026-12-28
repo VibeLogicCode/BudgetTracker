@@ -16,8 +16,9 @@ import {
   type TransactionFilter,
 } from '@/lib/transactions';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
-import { listRules, upsertRuleFromCorrection } from '@/lib/categorize/rules';
+import { listRules, setRuleDisabledFlag, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { setTransactionDisplayName, upsertRenameRule } from '@/lib/categorize/engine';
+import { recentChanges, undoChange } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { setTransactionSplits } from '@/lib/splits';
 import { buildSplitPersonFixture } from '../helpers/split-person-fixture';
@@ -455,75 +456,70 @@ describe('createManualTransaction', () => {
     expect(manualTransactionSchema.safeParse({ accountId: 1, date: '2026-03-02', description: 'x', amountCents: 0, categoryId: null, attributedUserId: null }).success).toBe(true);
   });
 
-  // v1.13.0 whole-branch review, item I4. confirmCategory was previously called with
-  // actorRole: 'admin' hardcoded and createRule defaulting on, so ANY caller's quick-add --
-  // including a member's -- would silently overwrite a merchant rule someone else in the
-  // household owns, bypassing ruling R4 entirely for this one write path.
-  describe('ruling R4 (item I4): actorRole threaded through, so a member cannot silently overwrite a foreign-owned rule', () => {
-    it("refuses a member's quick-add over a foreign-owned rule, and inserts no row at all", () => {
-      const { db, sqlite, alice, joint } = setup();
-      const charlie = insertTestUser(db, { name: 'Charlie', username: 'charlie', role: 'member' });
-      const coffee = categoryIdByName(db, 'Coffee');
-      const groceries = categoryIdByName(db, 'Groceries');
-      // Alice (admin) owns the TIM HORTONS -> Coffee rule.
-      upsertRuleFromCorrection({
-        pattern: normalizeMerchant('TIM HORTONS'),
-        matchType: 'exact',
-        ruleKind: 'category',
-        categoryId: coffee,
-        createdBy: alice,
-        actorRole: 'admin',
-      });
-      const before = (sqlite.prepare('select count(*) as c from transactions').get() as { c: number }).c;
-
-      expect(() =>
-        createManualTransaction({
-          accountId: joint,
+  describe('what a typed purchase says about its store', () => {
+    /** Alice is an admin, Charlie a member; `type` is Charlie typing in one purchase. */
+    function stores() {
+      const s = setup();
+      const charlie = insertTestUser(s.db, { name: 'Charlie', username: 'charlie', role: 'member' });
+      const category = (name: string) => categoryIdByName(s.db, name);
+      const type = (description: string, name: string, over: { userId?: number; actorRole?: 'admin' | 'member' } = {}) => {
+        const id = createManualTransaction({
+          accountId: s.joint,
           date: '2026-03-02',
-          description: 'Tim Hortons',
+          description,
           amountCents: -485,
-          categoryId: groceries,
+          categoryId: category(name),
           attributedUserId: charlie,
-          userId: charlie,
-          actorRole: 'member',
-        }),
-      ).toThrow('Alice set up this rule. Ask an admin to change it under Settings → Remembered rules.');
+          userId: over.userId ?? charlie,
+          actorRole: over.actorRole ?? 'member',
+        });
+        return s.sqlite.prepare('select category_id as categoryId, categorization_source as source from transactions where id = ?').get(id);
+      };
+      const decide = (pattern: string, ruleKind: 'category' | 'always_ask', name?: string) =>
+        upsertRuleFromCorrection({ pattern, matchType: 'exact', ruleKind, categoryId: name === undefined ? null : category(name), createdBy: s.alice, actorRole: 'admin' });
+      const labels = (userId: number) => recentChanges({ viewer: { id: userId, role: 'member', visibility: 'household' }, now: new Date() }).map((one) => one.label);
+      return { ...s, charlie, category, type, decide, labels };
+    }
 
-      // No row inserted -- the whole write rolled back, not merely left uncategorized.
-      const after = (sqlite.prepare('select count(*) as c from transactions').get() as { c: number }).c;
-      expect(after).toBe(before);
-      // The rule itself is untouched.
-      expect(listRules('category').find((r) => r.pattern === normalizeMerchant('TIM HORTONS'))?.categoryId).toBe(coffee);
+    it('teaches a store nobody decided about, in a change that can be undone', () => {
+      const { charlie, category, type, labels } = stores();
+      type('Tim Hortons', 'Coffee');
+      expect(listRules()).toEqual([expect.objectContaining({ pattern: 'TIM HORTONS', categoryId: category('Coffee'), createdBy: charlie })]);
+      expect(labels(charlie)).toEqual(['TIM HORTONS: files as Coffee from now on']);
+
+      const viewer = { id: charlie, role: 'member', visibility: 'household' } as const;
+      const changeId = recentChanges({ viewer, now: new Date() })[0]?.id as number;
+      expect(undoChange({ viewer, changeId, now: new Date() })).toMatchObject({ ok: true });
+      expect(listRules()).toEqual([]);
     });
 
-    it('an admin CAN overwrite the same rule via quick-add', () => {
-      const { db, sqlite, alice, joint } = setup();
-      const charlie = insertTestUser(db, { name: 'Charlie', username: 'charlie', role: 'member' });
-      const coffee = categoryIdByName(db, 'Coffee');
-      const groceries = categoryIdByName(db, 'Groceries');
-      upsertRuleFromCorrection({
-        pattern: normalizeMerchant('TIM HORTONS'),
-        matchType: 'exact',
-        ruleKind: 'category',
-        categoryId: coffee,
-        createdBy: alice,
-        actorRole: 'admin',
-      });
+    it.each([
+      ["somebody else's rule", 'category'],
+      ['a store that asks', 'always_ask'],
+    ] as const)('is saved and leaves %s alone, whoever types it', (_what, kind) => {
+      const { alice, charlie, category, type, decide, labels } = stores();
+      decide('TIM HORTONS', kind, kind === 'category' ? 'Coffee' : undefined);
+      const before = listRules();
+      expect(type('Tim Hortons', 'Groceries')).toEqual({ categoryId: category('Groceries'), source: 'manual' });
+      expect(type('Tim Hortons', 'Groceries', { userId: alice, actorRole: 'admin' })).toEqual({ categoryId: category('Groceries'), source: 'manual' });
+      expect(listRules().map(({ hitCount: _hits, lastUsedAt: _used, ...rule }) => rule)).toEqual(
+        before.map(({ hitCount: _hits, lastUsedAt: _used, ...rule }) => rule),
+      );
+      expect([...labels(alice), ...labels(charlie)]).toEqual([]);
+    });
 
-      const id = createManualTransaction({
-        accountId: joint,
-        date: '2026-03-02',
-        description: 'Tim Hortons',
-        amountCents: -485,
-        categoryId: groceries,
-        attributedUserId: charlie,
-        userId: charlie,
-        actorRole: 'admin',
-      });
-
-      const row = sqlite.prepare('select category_id as c from transactions where id = ?').get(id) as { c: number | null };
-      expect(row.c).toBe(groceries);
-      expect(listRules('category').find((r) => r.pattern === normalizeMerchant('TIM HORTONS'))?.categoryId).toBe(groceries);
+    it('leaves a rule that is off, a broad rule and a transfer as they are', () => {
+      const { alice, category, type, decide } = stores();
+      const off = decide('CORNER BISTRO', 'category', 'Coffee');
+      if (off.ok) setRuleDisabledFlag(off.ruleId, true);
+      upsertRuleFromCorrection({ pattern: 'OAKRIDGE', matchType: 'contains', ruleKind: 'category', categoryId: category('Coffee'), createdBy: alice, actorRole: 'admin' });
+      type('Corner Bistro', 'Groceries');
+      type('Oakridge Books', 'Groceries');
+      type('TD VISA PAYMENT', 'Groceries');
+      expect(listRules().map((rule) => [rule.pattern, rule.categoryId])).toEqual([
+        ['CORNER BISTRO', category('Coffee')],
+        ['OAKRIDGE', category('Coffee')],
+      ]);
     });
   });
 });

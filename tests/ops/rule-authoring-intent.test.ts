@@ -448,6 +448,12 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
         'writes it, for every caller, with the ownership refusal and the clean-up of other spellings beside it.',
     ],
     [
+      'src/lib/transactions.ts',
+      'A purchase typed in by hand, or added with a bill\'s payment, at a store nobody in the household has decided ' +
+        'about: the store starts to file there, as Review\'s "File as" does. It reaches setNextTime only, which ' +
+        'records a change that can be undone, and never touches a store that has a memory of its own.',
+    ],
+    [
       'src/lib/categorize/store-moves.ts',
       'What a store does next time, moved to the name the store has now. It runs only behind a rename a person or ' +
         'a pack wrote, through rekeyExactRules, and changes what no rule says: where two stores become one, one of ' +
