@@ -37,7 +37,8 @@ export const NO_ROWS_ERROR = 'Pick at least one transaction.';
 export const NO_EDIT_ERROR = 'Nothing was changed.';
 export const NOTE_TOO_LONG_ERROR = `A note can be up to ${TRANSACTION_NOTE_MAX_CHARS} characters.`;
 
-interface Row {
+/** A transaction as an edit finds it. */
+export interface EditedRow {
   id: number;
   merchant: string;
   amountCents: number;
@@ -48,8 +49,8 @@ interface Row {
 
 const ID_CHUNK = 400;
 
-function readRows(ids: readonly number[]): Row[] {
-  const out: Row[] = [];
+export function rowsToEdit(ids: readonly number[]): EditedRow[] {
+  const out: EditedRow[] = [];
   for (let offset = 0; offset < ids.length; offset += ID_CHUNK) {
     out.push(
       ...getDb()
@@ -96,84 +97,107 @@ export function waitingAmong(ids: readonly number[]): Set<number> {
  */
 export function editRows(input: { viewer: Viewer; rowIds: number[]; edit: RowEdit; at: Date }): EditRowsResult {
   const { viewer, edit, at } = input;
-  const own = isSelfScoped(viewer);
   const ids = [...new Set(input.rowIds.filter((id) => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return { ok: false, error: NO_ROWS_ERROR };
-  if (own && (edit.personId !== undefined || edit.kind !== undefined)) return { ok: false, error: SELF_ONLY_ERROR };
-  if (edit.categoryId === undefined && edit.personId === undefined && edit.kind === undefined && edit.note === undefined) {
-    return { ok: false, error: NO_EDIT_ERROR };
-  }
-  const note = edit.note === undefined ? undefined : edit.note?.trim() || null;
-  if (typeof note === 'string' && note.length > TRANSACTION_NOTE_MAX_CHARS) return { ok: false, error: NOTE_TOO_LONG_ERROR };
-  if (edit.categoryId !== undefined && edit.categoryId !== null) {
-    const problem = categoryProblem(edit.categoryId);
-    if (problem !== null) return { ok: false, error: problem };
-  }
-  const person = edit.personId;
-  if (person !== undefined && person !== null && !listAttributablePeople().some((one) => one.id === person)) {
-    return { ok: false, error: UNKNOWN_SPLIT_PERSON_ERROR };
-  }
+  const problem = editProblem(viewer, edit);
+  if (problem !== null) return { ok: false, error: problem };
 
   return getDb().transaction(() => {
-    const rows = readRows(ids);
-    if (own && rows.some((row) => row.personId !== viewer.id)) return { ok: false as const, error: NOT_YOURS_ERROR };
-    const known = rows.map((row) => row.id);
-    const skipped = new Set(ids.filter((id) => !known.includes(id)));
+    const rows = rowsToEdit(ids);
+    if (isSelfScoped(viewer) && rows.some((row) => row.personId !== viewer.id)) return { ok: false as const, error: NOT_YOURS_ERROR };
     const ctx = buildContext();
-    const waiting = waitingAmong(known);
-    const before = captureBefore({ rowIds: known }, ctx);
-    const wasTransfer = new Set(rows.filter((row) => row.isTransfer).map((row) => row.id));
-
-    if (edit.kind !== undefined) {
-      const isTransfer = edit.kind === 'transfer';
-      for (const row of rows) {
-        if (row.isTransfer === isTransfer) continue;
-        const flagged = setTransferFlag({ transactionId: row.id, isTransfer, userId: viewer.id, actorRole: viewer.role, learnRule: false, at });
-        if (!flagged.ok) skipped.add(row.id);
-      }
-    }
-    if (person !== undefined) bulkSetAttribution(known, person, at);
-    if (note !== undefined) bulkSetNotes(known, note, at);
-
-    let switched: SwitchedStore[] = [];
-    if (edit.categoryId !== undefined) {
-      const { categoryId } = edit;
-      const done = fileRowsByHand({ rowIds: known, categoryId, matchPayments: !own, selfOnly: own, at }, ctx);
-      for (const id of done.skipped) skipped.add(id);
-      if (!own && categoryId !== null) {
-        const moved = new Set(done.filed);
-        switched = noteCorrections(
-          {
-            moved: rows
-              .filter((row) => moved.has(row.id) && !waiting.has(row.id) && !wasTransfer.has(row.id))
-              .map((row) => ({ merchant: row.merchant, amountCents: row.amountCents, fromCategoryId: row.categoryId })),
-            toCategoryId: categoryId,
-            at,
-          },
-          ctx,
-        );
-      }
-    }
-
+    const waiting = waitingAmong(rows.map((row) => row.id));
+    const before = captureBefore({ rowIds: rows.map((row) => row.id) }, ctx);
+    const { skipped, switched } = applyEdit({ viewer, rows, waiting, edit, countCorrections: true, at }, ctx);
     const changeId = recordChange(
-      {
-        userId: viewer.id,
-        kind: 'edit',
-        label: editLabel(rows, { ...edit, note }, waiting, ctx),
-        detail: switched.map((store) => `${store.name} asks from now on`).join('. '),
-        before,
-        at,
-      },
+      { userId: viewer.id, kind: 'edit', label: editLabel(rows, edit, waiting, ctx), detail: switchedDetail(switched).join('. '), before, at },
       ctx,
     );
-    return { ok: true as const, changeId, skipped: skipped.size, switched };
+    return { ok: true as const, changeId, skipped: ids.length - rows.length + skipped.size, switched };
   });
 }
 
-/** `Corner Bistro: General to Restaurants`, `12 transactions: Groceries, person set to Sam`. */
-function editLabel(rows: readonly Row[], edit: RowEdit, waiting: ReadonlySet<number>, ctx: CategorizeContext): string {
+/** What the app itself changed because of an edit, for the change's own line. */
+export function switchedDetail(switched: readonly SwitchedStore[]): string[] {
+  return switched.map((store) => `${store.name} asks from now on`);
+}
+
+/** Why this edit cannot be made, or null. */
+export function editProblem(viewer: Viewer, edit: RowEdit): string | null {
+  if (isSelfScoped(viewer) && (edit.personId !== undefined || edit.kind !== undefined)) return SELF_ONLY_ERROR;
+  if (edit.categoryId === undefined && edit.personId === undefined && edit.kind === undefined && edit.note === undefined) return NO_EDIT_ERROR;
+  if (typeof edit.note === 'string' && edit.note.trim().length > TRANSACTION_NOTE_MAX_CHARS) return NOTE_TOO_LONG_ERROR;
+  if (edit.categoryId !== undefined && edit.categoryId !== null) {
+    const problem = categoryProblem(edit.categoryId);
+    if (problem !== null) return problem;
+  }
+  const person = edit.personId;
+  if (person !== undefined && person !== null && !listAttributablePeople().some((one) => one.id === person)) return UNKNOWN_SPLIT_PERSON_ERROR;
+  return null;
+}
+
+/**
+ * Makes an edit editProblem found nothing wrong with, inside the caller's transaction and without a
+ * record of its own. Returns the rows it could not be made on and the stores it made ask.
+ */
+export function applyEdit(
+  input: {
+    viewer: Viewer;
+    rows: readonly EditedRow[];
+    /** Of these rows, the ones that waited in Review: filing them corrects nothing. */
+    waiting: ReadonlySet<number>;
+    edit: RowEdit;
+    /** Off when the person says in the same press what the stores do next time. */
+    countCorrections: boolean;
+    at: Date;
+  },
+  ctx: CategorizeContext,
+): { skipped: Set<number>; switched: SwitchedStore[] } {
+  const { viewer, rows, waiting, edit, at } = input;
+  const own = isSelfScoped(viewer);
+  const ids = rows.map((row) => row.id);
+  const skipped = new Set<number>();
+  if (edit.kind !== undefined) {
+    const isTransfer = edit.kind === 'transfer';
+    for (const row of rows) {
+      if (row.isTransfer === isTransfer) continue;
+      const flagged = setTransferFlag({ transactionId: row.id, isTransfer, userId: viewer.id, actorRole: viewer.role, learnRule: false, at });
+      if (!flagged.ok) skipped.add(row.id);
+    }
+  }
+  if (edit.personId !== undefined) bulkSetAttribution(ids, edit.personId, at);
+  if (edit.note !== undefined) bulkSetNotes(ids, noteOf(edit), at);
+  if (edit.categoryId === undefined) return { skipped, switched: [] };
+
+  const { categoryId } = edit;
+  const done = fileRowsByHand({ rowIds: ids, categoryId, matchPayments: !own, selfOnly: own, at }, ctx);
+  for (const id of done.skipped) skipped.add(id);
+  if (own || categoryId === null || !input.countCorrections) return { skipped, switched: [] };
+  const filed = new Set(done.filed);
+  const moved = rows
+    .filter((row) => filed.has(row.id) && !waiting.has(row.id) && !row.isTransfer)
+    .map((row) => ({ merchant: row.merchant, amountCents: row.amountCents, fromCategoryId: row.categoryId }));
+  return { skipped, switched: noteCorrections({ moved, toCategoryId: categoryId, at }, ctx) };
+}
+
+/** An empty note is no note. */
+function noteOf(edit: RowEdit): string | null {
+  return edit.note?.trim() || null;
+}
+
+/** What one press said about these rows: an edit, their stores' next time, a loan they are part of. */
+export interface Press extends RowEdit {
+  nextTime?: 'file' | 'ask';
+  loanName?: string;
+}
+
+/**
+ * `Corner Bistro: General to Restaurants`, `12 transactions: filed as Groceries, person set to Sam`.
+ * What stores do next time is only said here when nothing else was; a filing has it in its detail.
+ */
+export function editLabel(rows: readonly EditedRow[], edit: Press, waiting: ReadonlySet<number>, ctx: CategorizeContext): string {
   const all = new Map(listCategories({ includeArchived: true }).map((category) => [category.id, category.name]));
-  const only = rows.length === 1 ? (rows[0] as Row) : null;
+  const only = rows.length === 1 ? (rows[0] as EditedRow) : null;
   const keys = new Set(rows.map((row) => (row.merchant === '' ? `row:${row.id}` : storeKey(row.merchant, ctx))));
   const name = rows[0] !== undefined && rows[0].merchant !== '' ? storeName(rows[0].merchant, ctx) : 'No name';
   const what = only !== null ? name : keys.size === 1 ? `${name}, ${rows.length} purchases` : `${rows.length} transactions`;
@@ -190,8 +214,11 @@ function editLabel(rows: readonly Row[], edit: RowEdit, waiting: ReadonlySet<num
     parts.push(`person set to ${to}`);
   }
   if (edit.note !== undefined) {
-    if (only === null && parts.length === 0) return edit.note === null ? `Note removed from ${rows.length}` : `Note added to ${rows.length}`;
-    parts.push(edit.note === null ? 'note removed' : 'note changed');
+    const note = noteOf(edit);
+    if (only === null && parts.length === 0 && edit.loanName === undefined) return `Note ${note === null ? 'removed from' : 'added to'} ${rows.length}`;
+    parts.push(note === null ? 'note removed' : 'note changed');
   }
+  if (edit.loanName !== undefined) parts.push(`part of ${edit.loanName}`);
+  if (parts.length === 0) return keys.size === 1 ? `${name}: asks from now on` : `${keys.size} stores: ask from now on`;
   return `${what}: ${parts.join(', ')}`;
 }

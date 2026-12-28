@@ -315,6 +315,18 @@ describe('many at once', () => {
     expect(await saveRowsAction({ rowIds: ids, note: 'trip' })).toMatchObject({ ok: false });
   });
 
+  it('is one change and one Undo for more than a hundred stores', async () => {
+    const { add, rules, category } = h;
+    const ids = Array.from({ length: 120 }, (_, i) => add(`STORE A${i}`, -900, { categoryId: category('Shopping'), source: 'manual' }));
+    const before = [h.rows(), rules()];
+    const done = await saveRowsAction({ rowIds: ids, categoryId: category('Gifts'), nextTime: 'file', note: 'trip' });
+    if (!done.ok) throw new Error(done.error);
+    expect(done).toMatchObject({ message: '120 transactions changed', changeIds: [expect.any(Number)] });
+    expect(rules()).toHaveLength(120);
+    expect(await undoAction({ changeIds: done.changeIds, rowId: null })).toMatchObject({ ok: true });
+    expect([h.rows(), rules()]).toEqual(before);
+  });
+
   it('ties them to a loan, or says why it could not', async () => {
     const loan = addItem('loan', 'Car loan', { currentBalanceCents: 500_000 });
     const ids = [h.add('MAPLE AUTO FIN', -10_000), h.add('MAPLE AUTO FIN', -10_000)];

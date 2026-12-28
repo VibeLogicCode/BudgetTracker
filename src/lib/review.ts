@@ -181,6 +181,8 @@ export type FileReviewResult =
       skipped: number;
       /** Always empty: filing a purchase for the first time corrects nothing. Moving it later does. */
       switched: SwitchedStore[];
+      /** Did any store's answer for next time change? */
+      taught: boolean;
     }
   | { ok: false; error: string };
 
@@ -193,9 +195,10 @@ class Refused extends Error {}
 /**
  * Files purchases from Review: the rows, the person, and what each store does next time, as one
  * operation. Either all of it happens or none does. Each item is its own change with a shared
- * batch, so one store can be undone alone or everything at once.
+ * batch, so one store can be undone alone or everything at once. With `record: false` nothing is
+ * recorded, for a caller that records the whole press as one change.
  */
-export function fileReview(input: { viewer: Viewer; items: FileItem[]; at: Date }): FileReviewResult {
+export function fileReview(input: { viewer: Viewer; items: FileItem[]; at: Date; record?: boolean }): FileReviewResult {
   const { viewer, items, at } = input;
   if (isSelfScoped(viewer)) return { ok: false, error: SELF_ONLY_ERROR };
   if (items.every((item) => item.rowIds.length === 0)) return { ok: false, error: NOTHING_TO_FILE_ERROR };
@@ -219,6 +222,7 @@ export function fileReview(input: { viewer: Viewer; items: FileItem[]; at: Date 
       const stores = new Set<string>();
       let filed = 0;
       let skipped = 0;
+      let taughtAny = false;
 
       for (const item of items) {
         const wanted = [...new Set(item.rowIds)];
@@ -242,7 +246,7 @@ export function fileReview(input: { viewer: Viewer; items: FileItem[]; at: Date 
           rewritten.clear();
         }
 
-        const before = captureBefore({ rowIds: ids }, ctx);
+        const before = input.record === false ? null : captureBefore({ rowIds: ids }, ctx);
         const category = names.get(item.categoryId) as string;
         const [name, ...others] = [...textsByKey.values()].map((texts) => storeName([...texts][0] as string, ctx));
         let taught = false;
@@ -277,6 +281,8 @@ export function fileReview(input: { viewer: Viewer; items: FileItem[]; at: Date 
         if (item.personId !== undefined) bulkSetAttribution(ids, item.personId, at);
         fileRowsByHand({ rowIds: ids, categoryId: item.categoryId, matchPayments: true, at }, ctx);
         filed += ids.length;
+        taughtAny ||= taught;
+        if (before === null) continue;
 
         const who = name === undefined ? 'No name' : others.length > 0 ? `${name} and ${others.length} more` : name;
         const changeId = recordChange(
@@ -293,7 +299,7 @@ export function fileReview(input: { viewer: Viewer; items: FileItem[]; at: Date 
         );
         if (changeId !== null) changeIds.push(changeId);
       }
-      return { ok: true as const, batchId, changeIds, filed, stores: stores.size, skipped, switched: [] };
+      return { ok: true as const, batchId, changeIds, filed, stores: stores.size, skipped, switched: [], taught: taughtAny };
     });
   } catch (error) {
     if (error instanceof Refused) return { ok: false, error: error.message };

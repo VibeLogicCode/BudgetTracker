@@ -18,7 +18,7 @@ import {
 } from '@/lib/loans';
 import { pickForRows } from '@/lib/pick-rows';
 import { editRows, NO_EDIT_ERROR } from '@/lib/row-edits';
-import { bulkAssignToLoan, displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
+import { displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
 import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
 import { errorText, z } from '@/lib/zod';
@@ -281,49 +281,22 @@ export async function saveRowsAction(input: RowsEditInput): Promise<RowsSaved> {
   if ('error' in user) return no(user.error);
   const parsed = rowsEdit.safeParse(input);
   if (!parsed.success) return no(parsed.error.issues[0]?.message ?? INVALID_ERROR);
-  const { rowIds: asked, kind, note, loanId, ...pick } = parsed.data;
+  const { rowIds: asked, ...pick } = parsed.data;
   // Ids come from a list that may be out of date: what is gone is left out and said.
   const known = transactionOwners([...new Set(asked)]);
   const rowIds = [...new Set(asked)].filter((one) => known.has(one));
-  const at = new Date();
 
-  const done = together(() => {
-    const changeIds: (number | null)[] = [];
-    let skipped = 0;
-    if (Object.values(pick).some((value) => value !== undefined)) {
-      const picked = pickForRows({ viewer: user, rowIds, pick, at });
-      if (!picked.ok) throw new Refused(picked.error);
-      changeIds.push(...picked.changeIds);
-      skipped = Math.max(skipped, picked.skipped);
-    }
-    if (kind !== undefined || note !== undefined) {
-      const edited = editRows({ viewer: user, rowIds, edit: { kind, note }, at });
-      if (!edited.ok) throw new Refused(edited.error);
-      changeIds.push(edited.changeId);
-      skipped = Math.max(skipped, edited.skipped);
-    }
-    if (loanId !== undefined) {
-      const loan = getWarrantyItem(loanId, user);
-      if (loan === null) throw new Refused('That loan no longer exists.');
-      const before = captureBefore({ rowIds });
-      const tied = bulkAssignToLoan(rowIds, loanId, user, at);
-      if (tied.changed === 0) throw new Refused(`None of these could be tied to ${loan.name}. They may be part of it or of a bill already.`);
-      const label = `${count(tied.changed)}: part of ${loan.name}`;
-      changeIds.push(recordChange({ userId: user.id, kind: 'part_of', label, before, at }));
-      skipped = Math.max(skipped, tied.skipped);
-    }
-    return { changeIds: changeIds.filter((one) => one !== null), skipped };
-  }, 'Could not save that.');
+  const done = together(() => pickForRows({ viewer: user, rowIds, pick, at: new Date() }), 'Could not save that.');
   if ('error' in done) return no(done.error);
   if (done.changeIds.length === 0) return no(NO_EDIT_ERROR);
 
   revalidateTransactionPages();
-  const { skipped } = done;
+  const { changed, skipped, changeIds } = done;
   if (Object.keys(parsed.data).every((key) => key === 'rowIds' || key === 'nextTime')) {
-    return { ok: true, message: 'Their stores ask from now on', changeIds: done.changeIds };
+    return { ok: true, message: 'Their stores ask from now on', changeIds };
   }
-  const changed = `${count(rowIds.length - skipped)} changed`;
-  return { ok: true, message: skipped === 0 ? changed : `${changed}, ${skipped} left as ${skipped === 1 ? 'it was' : 'they were'}`, changeIds: done.changeIds };
+  const message = `${count(changed)} changed`;
+  return { ok: true, message: skipped === 0 ? message : `${message}, ${skipped} left as ${skipped === 1 ? 'it was' : 'they were'}`, changeIds };
 }
 
 function count(many: number): string {

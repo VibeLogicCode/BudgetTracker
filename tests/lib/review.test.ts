@@ -138,6 +138,7 @@ describe('fileReview', () => {
       stores: 1,
       skipped: 0,
       switched: [],
+      taught: true,
     });
     for (const id of ids) expect(row(id)).toMatchObject({ categoryId: restaurants, source: 'manual', newStore: 0, person: sam.id });
     expect(memories()).toEqual([expect.objectContaining({ pattern: 'CORNER BISTRO', kind: 'category', categoryId: restaurants, by: alex.id })]);

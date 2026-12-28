@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { household, type Household } from '../helpers/ledger';
 import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { setNextTime } from '@/lib/categorize/next-time';
-import { undoChanges } from '@/lib/changes';
+import { recentChanges, undoChanges } from '@/lib/changes';
 import { NEXT_TIME_NEEDS_CATEGORY_ERROR, pickForRows, type RowPick } from '@/lib/pick-rows';
+import { createWarrantyItem } from '@/lib/warranty/items';
+import { createItemType } from '@/lib/warranty/types';
 
 let h: Household | null = null;
 afterEach(() => {
@@ -77,6 +79,67 @@ describe('one answer for purchases, waiting or filed', () => {
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('Alex') });
     expect(state()).toEqual(before);
     expect(pickForRows({ viewer: alex, rowIds: [filed], pick: { nextTime: 'file' }, at: AT })).toEqual({ ok: false, error: NEXT_TIME_NEEDS_CATEGORY_ERROR });
+  });
+
+  it('is one change however many stores it names, and says what it did', () => {
+    const { alex, add, state, rules, category } = start();
+    const stores = Array.from({ length: 150 }, (_, i) => `STORE ${String.fromCharCode(65 + (i % 26))}${i}`);
+    const ids = stores.map((name, i) => add(name, -900, i % 2 === 0 ? { categoryId: category('Shopping'), source: 'manual' } : {}));
+    pick(ids.slice(0, 2), { categoryId: category('Gifts') });
+    const before = state();
+    const news = () => recentChanges({ viewer: alex, now: AT })[0];
+
+    const filed = pick(ids, { categoryId: category('Gifts'), nextTime: 'file' });
+    expect(filed.changeIds).toHaveLength(1);
+    expect(rules()).toHaveLength(150);
+    expect(news()).toMatchObject({ label: '150 transactions: filed as Gifts', detail: 'Next time: File as Gifts' });
+    expect(undoChanges({ viewer: alex, changeIds: filed.changeIds, now: SOON })).toMatchObject({ ok: true });
+    expect(state()).toEqual(before);
+
+    const asked = pick(ids, { nextTime: 'ask' });
+    expect(asked.changeIds).toHaveLength(1);
+    expect(news()).toMatchObject({ label: '150 stores: ask from now on', detail: '' });
+    expect(undoChanges({ viewer: alex, changeIds: asked.changeIds, now: SOON })).toMatchObject({ ok: true });
+    expect(state()).toEqual(before);
+  });
+
+  it('puts the person, the kind, the note and the loan in the same change', () => {
+    const { t, alex, sam, add, rows, category } = start();
+    const ids = [add('CORNER BISTRO'), add('LAKE OUTFITTERS', -4200, { categoryId: category('Shopping'), source: 'manual' })];
+    const before = rows();
+    const all = pick(ids, { categoryId: category('Gifts'), personId: sam.id, note: 'trip' });
+    expect(all.changeIds).toHaveLength(1);
+    expect(recentChanges({ viewer: alex, now: AT })[0]).toMatchObject({
+      label: '2 transactions: filed as Gifts, person set to Sam, note changed',
+      detail: 'Next time: File as Gifts',
+    });
+    expect(undoChanges({ viewer: alex, changeIds: all.changeIds, now: SOON })).toMatchObject({ ok: true });
+    expect(rows()).toEqual(before);
+
+    const loan = createWarrantyItem({
+      name: 'Car loan', vendor: null, model: null, serial: null, purchaseDate: '2026-01-05', warrantyMonths: null, isLifetime: false, priceCents: null,
+      transactionId: null, typeId: createItemType('Loan of ours', 'loan').id, notes: null, ownerUserId: alex.id, currentBalanceCents: 500_000,
+    });
+    const tied = pick(ids, { kind: 'spending', note: 'car', loanId: loan });
+    expect(tied.changeIds).toHaveLength(1);
+    expect(t.sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 2 });
+    expect(undoChanges({ viewer: alex, changeIds: tied.changeIds, now: SOON })).toMatchObject({ ok: true });
+    expect(t.sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 0 });
+    expect(rows()).toEqual(before);
+  });
+
+  it('one purchase reads as Review says it, and one store by its name', () => {
+    const { alex, add, category } = start();
+    const [a, b] = [add('CORNER BISTRO'), add('CORNER BISTRO')];
+    const news = () => recentChanges({ viewer: alex, now: AT }).map((one) => [one.label, one.detail])[0];
+    pick([a], { categoryId: category('Restaurants') });
+    expect(news()).toEqual(['CORNER BISTRO: filed as Restaurants', 'Next time: File as Restaurants']);
+    pick([a], { categoryId: category('Gifts'), nextTime: 'ask' });
+    expect(news()).toEqual(['CORNER BISTRO: Restaurants to Gifts', 'Next time: Ask me']);
+    pick([a, b], { nextTime: 'file', categoryId: category('Gifts') });
+    expect(news()).toEqual(['CORNER BISTRO, 2 purchases: filed as Gifts', 'Next time: File as Gifts']);
+    pick([a, b], { nextTime: 'ask' });
+    expect(news()).toEqual(['CORNER BISTRO: asks from now on', '']);
   });
 
   it('a self-only member files their own purchase and teaches no store', () => {

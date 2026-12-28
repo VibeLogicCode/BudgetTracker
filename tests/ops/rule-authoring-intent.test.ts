@@ -118,6 +118,7 @@ const RULE_AUTHORING_HELPERS: readonly string[] = [
   'setStoreRuleState',
   'switchToAsk',
   'setNextTime',
+  'decideStores',
 ];
 
 /** `input.deleteRule` (a FLAG read) must never read as `deleteRule(...)` (a helper CALL) -- the
@@ -423,7 +424,7 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
     ],
     [
       'src/lib/pick-rows.ts',
-      'One answer for ticked transactions. It reaches setNextTime only when the person also picked Next time in the ' +
+      'One answer for ticked transactions. It reaches decideStores only when the person also picked Next time in the ' +
         'bar; without it a filed purchase changes nothing about its store.',
     ],
     [

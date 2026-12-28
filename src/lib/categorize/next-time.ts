@@ -151,34 +151,54 @@ function categoryName(categoryId: number): string {
   return listCategories({ includeArchived: true }).find((row) => row.id === categoryId)?.name ?? 'Uncategorized';
 }
 
+type Decided = { mode: 'file'; categoryId: number } | { mode: 'ask' };
+
+/**
+ * A person says what the stores of these bank texts do from now on. For a press that is recorded as
+ * one change: the caller holds the transaction, records it, and takes it all back when refused.
+ */
+export function decideStores(
+  input: { viewer: Viewer; normalizedMerchants: readonly string[]; nextTime: Decided; at: Date },
+  ctx: CategorizeContext,
+): { ok: true } | { ok: false; error: string } {
+  const { viewer, nextTime, at } = input;
+  if (isSelfScoped(viewer)) return { ok: false, error: SELF_ONLY_ERROR };
+  if (nextTime.mode === 'file') {
+    const problem = categoryProblem(nextTime.categoryId);
+    if (problem !== null) return { ok: false, error: problem };
+  }
+  const decision: StoreDecision = nextTime.mode === 'file' ? { kind: 'category', categoryId: nextTime.categoryId } : { kind: 'always_ask' };
+  const textsByKey = new Map<string, string[]>();
+  for (const text of new Set(input.normalizedMerchants)) {
+    if (text !== '') textsByKey.set(storeKey(text, ctx), [...(textsByKey.get(storeKey(text, ctx)) ?? []), text]);
+  }
+  for (const [key, texts] of textsByKey) {
+    const written = writeStoreRule({ key, texts, decision, userId: viewer.id, actorRole: viewer.role, enableDisabled: true, at }, ctx);
+    if (!written.ok) return { ok: false, error: ruleOwnedError(written.ownerName, viewer) };
+    // Said anew, so an earlier "Keep filing as" no longer holds the app back, and the count restarts.
+    if (!written.changed) setStoreRuleState(written.ruleId, { corrections: 0, switchedFrom: null });
+  }
+  return { ok: true };
+}
+
 /** A person says what a store does from now on. Rows already filed stay as they are. */
 export function setNextTime(input: {
   viewer: Viewer;
   normalizedMerchant: string;
-  nextTime: { mode: 'file'; categoryId: number } | { mode: 'ask' };
+  nextTime: Decided;
   at: Date;
 }): { ok: true; changeId: number | null } | { ok: false; error: string } {
   const { viewer, nextTime, at } = input;
   if (isSelfScoped(viewer)) return { ok: false, error: SELF_ONLY_ERROR };
   const text = input.normalizedMerchant.trim().toUpperCase();
   if (text === '') return { ok: false, error: NO_STORE_ERROR };
-  if (nextTime.mode === 'file') {
-    const problem = categoryProblem(nextTime.categoryId);
-    if (problem !== null) return { ok: false, error: problem };
-  }
 
   return getDb().transaction(() => {
     const ctx = buildContext();
-    const key = storeKey(text, ctx);
     const before = captureBefore({ rowIds: [], merchants: [text] }, ctx);
-    const decision: StoreDecision = nextTime.mode === 'file' ? { kind: 'category', categoryId: nextTime.categoryId } : { kind: 'always_ask' };
-    const written = writeStoreRule(
-      { key, texts: [text], decision, userId: viewer.id, actorRole: viewer.role, enableDisabled: true, at },
-      ctx,
-    );
-    if (!written.ok) return { ok: false as const, error: ruleOwnedError(written.ownerName, viewer) };
-    // Said anew, so an earlier "Keep filing as" no longer holds the app back, and the count restarts.
-    if (!written.changed) setStoreRuleState(written.ruleId, { corrections: 0, switchedFrom: null });
+    // Refused for one store, it has written nothing.
+    const decided = decideStores({ viewer, normalizedMerchants: [text], nextTime, at }, ctx);
+    if (!decided.ok) return decided;
     const name = storeName(text, ctx);
     const label = nextTime.mode === 'file' ? `${name}: files as ${categoryName(nextTime.categoryId)} from now on` : `${name}: asks from now on`;
     return { ok: true as const, changeId: recordChange({ userId: viewer.id, kind: 'next_time', label, before, at }) };
