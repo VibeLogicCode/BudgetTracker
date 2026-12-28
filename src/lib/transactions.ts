@@ -16,7 +16,7 @@ import {
 } from '@/lib/categorize/engine';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { ruleOwnedError } from '@/lib/categorize/rules';
-import { purchaseAsks, storeKey } from '@/lib/categorize/stores';
+import { storeKey } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import { isIsoDate } from '@/lib/dates';
 import {
@@ -39,7 +39,6 @@ import {
   hasPartOutsideSql,
   personRowClause,
   scopedAmountSql,
-  transactionHasSplits,
   type SplitPersonScope,
 } from '@/lib/splits';
 import { SPEND_ROW_WHERE, SPENDING_OUT_WHERE } from '@/lib/spend-where';
@@ -1170,8 +1169,7 @@ export function deleteTransaction(input: {
       rawDescription: transactions.rawDescription,
       displayDescription: transactions.displayDescription,
       normalizedMerchant: transactions.normalizedMerchant,
-      categoryId: transactions.categoryId,
-      categorizationSource: transactions.categorizationSource,
+      trainedCategoryId: transactions.trainedCategoryId,
       attributedUserId: transactions.attributedUserId,
       dedupHash: transactions.dedupHash,
       externalId: transactions.externalId,
@@ -1240,20 +1238,10 @@ export function deleteTransaction(input: {
       });
     }
     /*
-      E3 (review). The same guard clearCategory carries, and for the reason its docblock gives: a
-      split row's own category_id is a placeholder -- its PARTS are where the money went -- so
-      unlearning the parent's tokens against it teaches Bayes something that never happened.
-      clearCategory refuses outright on a split row; a delete cannot refuse, so it skips the
-      untrain and removes the row. A store that asks trained nothing, so it is skipped too.
+      What this purchase taught the guess goes with it, and only that. The row says what it was: a
+      purchase from a store that asks taught nothing, and neither did being split into parts.
     */
-    if (
-      row.categorizationSource === 'manual' &&
-      row.categoryId !== null &&
-      !transactionHasSplits(input.txnId) &&
-      !purchaseAsks(row.normalizedMerchant, row.amountCents, buildContext())
-    ) {
-      untrain(tokenize(row.normalizedMerchant), row.categoryId);
-    }
+    if (row.trainedCategoryId !== null) untrain(tokenize(row.normalizedMerchant), row.trainedCategoryId);
     touchedLoans.push(...reverseLoanLinksForTransactions([input.txnId]).itemIds);
     reverseInstallmentLinksForTransactions([input.txnId]);
     db.delete(transactions).where(eq(transactions.id, input.txnId)).run();

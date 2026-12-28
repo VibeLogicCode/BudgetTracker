@@ -26,7 +26,7 @@ const EXPECTED_TABLES = [
   'notification_household_prefs', 'notification_outbox',
   'notification_prefs', 'notification_smtp',
   'notification_targets', 'notification_user_settings', 'savings_targets', 'sessions', 'set_aside_rows', 'settings',
-  'simplefin_account_links', 'simplefin_connections', 'totp_recovery_codes',
+  'simplefin_account_links', 'simplefin_connections', 'store_corrections', 'totp_recovery_codes',
   'transaction_imports', 'transaction_splits', 'transactions', 'users', 'warranty_item_types',
   'warranty_items', 'warranty_receipts', 'warranty_search',
 ];
@@ -83,6 +83,7 @@ const EXPECTED_INDEXES = [
   'ai_suggestions_merchant_uq',
   'changes_user_at_idx',
   'change_rows_txn_idx',
+  'store_corrections_store_idx',
 ];
 
 describe('database schema', () => {

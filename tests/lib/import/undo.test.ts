@@ -150,7 +150,7 @@ describe('undoImport with overlapping imports — the sole-association rule', ()
 });
 
 describe('Bayes reversal on undo', () => {
-  it('untrains only the deleted rows that had reached source = manual', () => {
+  it('untrains only the deleted rows that taught something', () => {
     const { db, sqlite, userId, accountId, hashed } = setup();
     const untrain = vi.fn();
     setImportHooks({ untrain, tokenize: (value) => value.split(' ') });
@@ -160,7 +160,7 @@ describe('Bayes reversal on undo', () => {
     const coffee = categoryIdByName(db, 'Coffee');
 
     const ids = (sqlite.prepare('select id from transactions order by id').all() as { id: number }[]).map((r) => r.id);
-    db.run(sql`update transactions set category_id = ${groceries}, categorization_source = 'manual', normalized_merchant = 'METRO PLUS' where id = ${ids[0]}`);
+    db.run(sql`update transactions set category_id = ${groceries}, trained_category_id = ${groceries}, categorization_source = 'manual', normalized_merchant = 'METRO PLUS' where id = ${ids[0]}`);
     db.run(sql`update transactions set category_id = ${coffee}, categorization_source = 'bayes', normalized_merchant = 'TIM HORTONS' where id = ${ids[1]}`);
     db.run(sql`update transactions set category_id = ${coffee}, categorization_source = 'rule', normalized_merchant = 'STARBUCKS' where id = ${ids[2]}`);
 
@@ -181,8 +181,8 @@ describe('Bayes reversal on undo', () => {
     const groceries = categoryIdByName(db, 'Groceries');
     const ids = (sqlite.prepare('select id from transactions order by id').all() as { id: number }[]).map((r) => r.id);
     // ids[4] is shared between the two imports; ids[0] is exclusive to the first.
-    db.run(sql`update transactions set category_id = ${groceries}, categorization_source = 'manual', normalized_merchant = 'SHARED ROW' where id = ${ids[4]}`);
-    db.run(sql`update transactions set category_id = ${groceries}, categorization_source = 'manual', normalized_merchant = 'EXCLUSIVE ROW' where id = ${ids[0]}`);
+    db.run(sql`update transactions set category_id = ${groceries}, trained_category_id = ${groceries}, categorization_source = 'manual', normalized_merchant = 'SHARED ROW' where id = ${ids[4]}`);
+    db.run(sql`update transactions set category_id = ${groceries}, trained_category_id = ${groceries}, categorization_source = 'manual', normalized_merchant = 'EXCLUSIVE ROW' where id = ${ids[0]}`);
 
     undoImport(first.importId);
 

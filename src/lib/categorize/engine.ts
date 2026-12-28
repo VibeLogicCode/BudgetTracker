@@ -283,6 +283,10 @@ function selectRowsByIds(ids: number[]) {
      *  fetched row -- every path that re-simulates a match (runEngine, previewRerun,
      *  eligibleForRuleReapply) reads it from here. */
     amountCents: number;
+    newStore: boolean;
+    selfFiled: boolean;
+    /** What this purchase taught the guess (schema.ts). */
+    trainedCategoryId: number | null;
     /**
      * v1.12.1 (item BC / MON-6). ELIGIBLE (above) carries the splits half of the predicate and its
      * docblock explains at length why. runEngine re-derived eligibility in JavaScript and
@@ -308,6 +312,9 @@ function selectRowsByIds(ids: number[]) {
         source: transactions.categorizationSource,
         isTransfer: transactions.isTransfer,
         amountCents: transactions.amountCents,
+        newStore: transactions.newStore,
+        selfFiled: transactions.selfFiled,
+        trainedCategoryId: transactions.trainedCategoryId,
       })
       .from(transactions)
       .where(inArray(transactions.id, chunk))
@@ -337,13 +344,14 @@ function selectRowsByIds(ids: number[]) {
 
 /**
  * The stores the household already has a filed purchase from. A purchase still waiting in Review
- * does not count (nobody has looked at it), nor does a transfer (nobody gave it a category).
+ * does not count (nobody has looked at it), nor does a transfer (nobody gave it a category), nor
+ * one a self-only member took out of Review (no adult has seen it).
  */
 function storesAlreadyFiled(ctx: CategorizeContext): Set<string> {
   const rows = getDb()
     .selectDistinct({ normalizedMerchant: transactions.normalizedMerchant })
     .from(transactions)
-    .where(and(eq(transactions.isTransfer, false), not(REVIEW_WHERE as SQL)))
+    .where(and(eq(transactions.isTransfer, false), eq(transactions.selfFiled, false), not(REVIEW_WHERE as SQL)))
     .all();
   return new Set(rows.map((row) => storeKey(row.normalizedMerchant, ctx)));
 }
@@ -1395,6 +1403,18 @@ function mayLearnCategoryRule(categoryId: number): boolean {
   return !isCategoryArchived(categoryId);
 }
 
+/**
+ * Takes back what a purchase taught the guess and teaches it `categoryId` instead, or nothing.
+ * The caller stores the same category in trained_category_id: what the purchase taught is read from
+ * there, never worked out from what its store does now.
+ */
+function retrain(row: { normalizedMerchant: string; trainedCategoryId: number | null }, categoryId: number | null): void {
+  if (row.trainedCategoryId === categoryId) return;
+  const tokens = tokenize(row.normalizedMerchant);
+  if (row.trainedCategoryId !== null) untrain(tokens, row.trainedCategoryId);
+  if (categoryId !== null) train(tokens, categoryId);
+}
+
 export function confirmCategory(input: {
   transactionId: number;
   categoryId: number;
@@ -1418,6 +1438,7 @@ export function confirmCategory(input: {
       normalizedMerchant: transactions.normalizedMerchant,
       categoryId: transactions.categoryId,
       source: transactions.categorizationSource,
+      trainedCategoryId: transactions.trainedCategoryId,
       // 2026-09-15 (T10): the teach path has to know which rule actually decides this row, and
       // that question is about the amount as much as the merchant.
       amountCents: transactions.amountCents,
@@ -1438,9 +1459,7 @@ export function confirmCategory(input: {
     row.normalizedMerchant.length > 0 &&
     mayLearnCategoryRule(input.categoryId) &&
     (!asks || (input.enableDisabledRule === true && askRuleFor(row.normalizedMerchant, row.amountCents, ctx) === null));
-  const trains = !asks || teaches;
-
-  const tokens = tokenize(row.normalizedMerchant);
+  const trainedCategoryId = !asks || teaches ? input.categoryId : null;
 
   if (row.source === 'manual' && row.categoryId !== null && row.categoryId === input.categoryId) {
     // Already confirmed to the same category: nothing to retrain, and nothing about the rule
@@ -1499,22 +1518,20 @@ export function confirmCategory(input: {
     }
   }
 
-  if (trains && row.source === 'manual' && row.categoryId !== null) {
-    untrain(tokens, row.categoryId);
-  }
-
+  retrain(row, trainedCategoryId);
   db.update(transactions)
     .set({
       categoryId: input.categoryId,
       categorizationSource: 'manual',
       confidence: null,
       newStore: false,
+      selfFiled: false,
+      trainedCategoryId,
       updatedAt: nowIso(at),
     })
     .where(eq(transactions.id, input.transactionId))
     .run();
 
-  if (trains) train(tokens, input.categoryId);
   applyPaymentMatchers([input.transactionId], at);
   return ruleEnabledAgain ? { ok: true, ruleEnabledAgain: true } : { ok: true };
 }
@@ -1570,9 +1587,7 @@ export function clearCategory(input: {
   const row = db
     .select({
       normalizedMerchant: transactions.normalizedMerchant,
-      amountCents: transactions.amountCents,
-      categoryId: transactions.categoryId,
-      source: transactions.categorizationSource,
+      trainedCategoryId: transactions.trainedCategoryId,
     })
     .from(transactions)
     .where(eq(transactions.id, input.transactionId))
@@ -1580,10 +1595,7 @@ export function clearCategory(input: {
   if (!row) throw new Error(`No transaction ${input.transactionId}`);
   if (transactionHasSplits(input.transactionId)) return false;
 
-  // A store that asks trained nothing, so there is nothing of its own to take back.
-  if (row.source === 'manual' && row.categoryId !== null && !purchaseAsks(row.normalizedMerchant, row.amountCents, buildContext())) {
-    untrain(tokenize(row.normalizedMerchant), row.categoryId);
-  }
+  retrain(row, null);
   if (input.deleteRule) deleteExactRule(row.normalizedMerchant, 'category');
 
   db.update(transactions)
@@ -1592,6 +1604,8 @@ export function clearCategory(input: {
       categorizationSource: 'none',
       confidence: null,
       newStore: false,
+      selfFiled: false,
+      trainedCategoryId: null,
       updatedAt: nowIso(input.at ?? new Date()),
     })
     .where(eq(transactions.id, input.transactionId))
@@ -1605,10 +1619,18 @@ export function clearCategory(input: {
  * is why the caller settles what the store does next time first and passes a context read after it.
  *
  * Split rows and transfers have no category of their own to set, so they are skipped and returned.
- * A purchase from a store that asks teaches the guess nothing, on the way in and on the way out.
+ * A purchase from a store that asks teaches the guess nothing.
  */
 export function fileRowsByHand(
-  input: { rowIds: readonly number[]; categoryId: number | null; /** Let loan and bill rules look at them. */ matchPayments: boolean; at: Date },
+  input: {
+    rowIds: readonly number[];
+    categoryId: number | null;
+    /** Let loan and bill rules look at them. */
+    matchPayments: boolean;
+    /** A member who sees only their own files these: the household has still not seen their stores. */
+    selfOnly?: boolean;
+    at: Date;
+  },
   ctx: CategorizeContext = buildContext(),
 ): { filed: number[]; skipped: number[] } {
   const { categoryId } = input;
@@ -1616,6 +1638,7 @@ export function fileRowsByHand(
   const rows = new Map(selectRowsByIds(ids).map((row) => [row.id, row]));
   const filed: number[] = [];
   const skipped: number[] = [];
+  const groups = new Map<string, { selfFiled: boolean; trainedCategoryId: number | null; ids: number[] }>();
   getDb().transaction((tx) => {
     for (const id of ids) {
       const row = rows.get(id);
@@ -1624,23 +1647,31 @@ export function fileRowsByHand(
         continue;
       }
       filed.push(id);
-      const trained = row.source === 'manual' ? row.categoryId : null;
-      if (trained === categoryId || purchaseAsks(row.normalizedMerchant, row.amountCents, ctx)) continue;
-      const tokens = tokenize(row.normalizedMerchant);
-      if (trained !== null) untrain(tokens, trained);
-      if (categoryId !== null) train(tokens, categoryId);
+      // The same answer again teaches nothing more.
+      const same = row.source === 'manual' && row.categoryId === categoryId;
+      const trainedCategoryId = same ? row.trainedCategoryId : purchaseAsks(row.normalizedMerchant, row.amountCents, ctx) ? null : categoryId;
+      retrain(row, trainedCategoryId);
+      const waited = row.categoryId === null || row.source === 'bayes' || row.newStore;
+      const selfFiled = input.selfOnly === true && categoryId !== null && (row.selfFiled || waited);
+      const group = groups.get(`${selfFiled}:${trainedCategoryId}`) ?? { selfFiled, trainedCategoryId, ids: [] };
+      group.ids.push(id);
+      groups.set(`${selfFiled}:${trainedCategoryId}`, group);
     }
-    for (let offset = 0; offset < filed.length; offset += ID_CHUNK) {
-      tx.update(transactions)
-        .set({
-          categoryId,
-          categorizationSource: categoryId === null ? 'none' : 'manual',
-          confidence: null,
-          newStore: false,
-          updatedAt: nowIso(input.at),
-        })
-        .where(inArray(transactions.id, filed.slice(offset, offset + ID_CHUNK)))
-        .run();
+    for (const { selfFiled, trainedCategoryId, ids: same } of groups.values()) {
+      for (let offset = 0; offset < same.length; offset += ID_CHUNK) {
+        tx.update(transactions)
+          .set({
+            categoryId,
+            categorizationSource: categoryId === null ? 'none' : 'manual',
+            confidence: null,
+            newStore: false,
+            selfFiled,
+            trainedCategoryId,
+            updatedAt: nowIso(input.at),
+          })
+          .where(inArray(transactions.id, same.slice(offset, offset + ID_CHUNK)))
+          .run();
+      }
     }
   });
   if (input.matchPayments && categoryId !== null) applyPaymentMatchers(filed, input.at);

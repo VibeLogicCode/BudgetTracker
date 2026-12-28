@@ -69,6 +69,8 @@ const rowColumnsSchema = z.object({
   confidence: z.number().nullable(),
   isTransfer: z.boolean(),
   newStore: z.boolean(),
+  selfFiled: z.boolean(),
+  trainedCategoryId: z.number().int().nullable(),
   attributedUserId: z.number().int().nullable(),
   notes: z.string().max(UNDO_MAX_TEXT_CHARS).nullable(),
   displayDescription: z.string().max(UNDO_MAX_TEXT_CHARS).nullable(),
@@ -107,6 +109,7 @@ const ruleRowSchema: z.ZodType<ExactRuleRow> = z.object({
   attributedUserId: z.number().int().nullable(),
   corrections: z.number().int(),
   switchedFrom: z.number().int().nullable(),
+  decidedAt: z.string().max(UNDO_MAX_TIME_CHARS).nullable(),
 });
 
 const splitPartSchema = z.object({
@@ -210,6 +213,8 @@ function readRows(ids: readonly number[]): RowState[] {
         confidence: transactions.confidence,
         isTransfer: transactions.isTransfer,
         newStore: transactions.newStore,
+        selfFiled: transactions.selfFiled,
+        trainedCategoryId: transactions.trainedCategoryId,
         attributedUserId: transactions.attributedUserId,
         notes: transactions.notes,
         displayDescription: transactions.displayDescription,
@@ -608,6 +613,8 @@ function revert(change: ChangeRecord, viewer: Viewer, now: Date): { record: Undo
         confidence: before.confidence,
         isTransfer: before.isTransfer,
         newStore: before.newStore,
+        selfFiled: before.selfFiled,
+        trainedCategoryId: before.trainedCategoryId,
         attributedUserId: before.attributedUserId,
         ...(before.notes === after.notes ? {} : { notes: before.notes }),
         ...(renamed ? { displayDescription: before.displayDescription, displaySource: before.displaySource } : {}),

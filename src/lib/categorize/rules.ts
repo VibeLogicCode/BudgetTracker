@@ -235,6 +235,8 @@ export interface MerchantRuleRecord {
   corrections: number;
   /** v2.0.0 (migration 0035). On an always_ask rule the app wrote itself: the category before. */
   switchedFrom: number | null;
+  /** Same migration. When a person last said what this rule does; null falls back to createdAt. */
+  decidedAt: string | null;
   /**
    * NOT A COLUMN. True when categoryId names an archived category (archivedCategoryIds, the one
    * definition), filled in by listRules on every read. matchRule skips a category rule that
@@ -756,6 +758,7 @@ export function upsertRuleFromCorrection(input: {
         // Written anew, so the count of purchases moved away starts over (next-time.ts).
         corrections: 0,
         switchedFrom: null,
+        decidedAt: input.createdBy === null ? null : nowIso(input.at ?? new Date()),
       })
       .where(eq(merchantRules.id, existing.id))
       .run();
@@ -782,6 +785,7 @@ export function upsertRuleFromCorrection(input: {
       hitCount: 0,
       lastUsedAt: null,
       createdAt: nowIso(input.at ?? new Date()),
+      decidedAt: input.createdBy === null ? null : nowIso(input.at ?? new Date()),
       packSource,
       packVersion,
       installedAt,

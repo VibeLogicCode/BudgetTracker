@@ -279,6 +279,17 @@ export const transactions = sqliteTable(
      * person's answer (a category, a transfer, a split) clears it.
      */
     newStore: integer('new_store', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * Same migration. This purchase waited until a self-only member filed it. It does not make its
+     * store known to the household, so the adults' next purchase there still shows once.
+     */
+    selfFiled: integer('self_filed', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * Same migration. The category this purchase taught the guess, null when it taught nothing.
+     * Every writer that trains or untrains sets it in the same write; nothing else says what a
+     * purchase taught, because what its store does can change afterwards.
+     */
+    trainedCategoryId: integer('trained_category_id').references(() => categories.id, { onDelete: 'set null' }),
   },
   (t) => [
     uniqueIndex('transactions_dedup_uq')
@@ -499,6 +510,8 @@ export const merchantRules = sqliteTable(
     corrections: integer('corrections').notNull().default(0),
     /** Same migration. On an always_ask rule the app wrote itself: the category it replaced. */
     switchedFrom: integer('switched_from').references(() => categories.id, { onDelete: 'set null' }),
+    /** Same migration. When a person last said what this rule does; null falls back to createdAt. */
+    decidedAt: text('decided_at'),
   },
   // NO uniqueIndex() declaration for merchant_rules_pattern_uq, deliberately. The real index is an
   // EXPRESSION index -- (pattern, match_type, rule_kind, coalesce(amount_min_cents, -1),
@@ -1695,6 +1708,22 @@ export const changes = sqliteTable(
     undoneAt: text('undone_at'),
   },
   (t) => [index('changes_user_at_idx').on(t.userId, t.at)],
+);
+
+/**
+ * v2.0.0, same migration. How many purchases a person has moved away from the category a broader
+ * rule files their store under. A store with a rule of its own keeps the count there instead.
+ */
+export const storeCorrections = sqliteTable(
+  'store_corrections',
+  {
+    ruleId: integer('rule_id').notNull().references(() => merchantRules.id, { onDelete: 'cascade' }),
+    storeKey: text('store_key').notNull(),
+    /** The category that was moved away from. Once the rule files elsewhere, the count is over. */
+    categoryId: integer('category_id').notNull().references(() => categories.id, { onDelete: 'cascade' }),
+    corrections: integer('corrections').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.ruleId, t.storeKey] }), index('store_corrections_store_idx').on(t.storeKey)],
 );
 
 /** v2.0.0, same migration. The transactions a change touched. */

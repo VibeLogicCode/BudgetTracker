@@ -138,7 +138,7 @@ export function editRows(input: { viewer: Viewer; rowIds: number[]; edit: RowEdi
     let switched: SwitchedStore[] = [];
     if (edit.categoryId !== undefined) {
       const { categoryId } = edit;
-      const done = fileRowsByHand({ rowIds: known, categoryId, matchPayments: !own, at }, ctx);
+      const done = fileRowsByHand({ rowIds: known, categoryId, matchPayments: !own, selfOnly: own, at }, ctx);
       for (const id of done.skipped) skipped.add(id);
       if (!own && categoryId !== null) {
         const moved = new Set(done.filed);

@@ -206,12 +206,11 @@ describe('deleteTransaction: what a delete has to undo first', () => {
 });
 
 /**
- * Review E3. clearCategory refuses to untrain a split parent, and its docblock says why: a split
- * row's category is not what the parts say it is, so unlearning the parent's tokens teaches Bayes
- * the opposite of what happened. The delete path ran the same untrain with no such guard.
+ * Review E3. Splitting a purchase teaches the guess nothing, so deleting it takes nothing back,
+ * except what filing it by hand before the split had taught.
  */
-describe('E3: deleting a split parent does not untrain Bayes', () => {
-  function splitParent(): { txnId: number; userId: number; groceries: number } {
+describe('E3: deleting a split parent takes back only what it taught itself', () => {
+  function splitParent(filedByHand: boolean): { txnId: number; userId: number; groceries: number } {
     current = createSeededTestDb();
     const userId = admin();
     const accountId = insertTestAccount(current.db);
@@ -226,10 +225,19 @@ describe('E3: deleting a split parent does not untrain Bayes', () => {
       userId,
       actorRole: 'admin',
     });
-    // Confirming is what TRAINS Bayes and stamps the row 'manual' -- the two conditions the
-    // delete path's untrain reads. Splitting afterwards is the ordinary order: a person files the
-    // row, then breaks it up.
-    confirmCategory({ transactionId: txnId, categoryId: groceries, userId, actorRole: 'admin' });
+    // Another purchase at the same store, whose training must survive whatever happens to this one.
+    const other = createManualTransaction({
+      accountId,
+      date: '2026-09-12',
+      description: 'MAPLE GROCER',
+      amountCents: -1_000,
+      categoryId: null,
+      attributedUserId: null,
+      userId,
+      actorRole: 'admin',
+    });
+    confirmCategory({ transactionId: other, categoryId: groceries, userId, actorRole: 'admin' });
+    if (filedByHand) confirmCategory({ transactionId: txnId, categoryId: groceries, userId, actorRole: 'admin' });
     setTransactionSplits({
       txnId,
       parts: [
@@ -249,14 +257,13 @@ describe('E3: deleting a split parent does not untrain Bayes', () => {
         .get(categoryId) as { n: number }
     ).n;
 
-  it('leaves the merchant trained exactly as it was before the delete', () => {
-    const { txnId, userId, groceries } = splitParent();
-    const before = trained(groceries);
-    expect(before).toBeGreaterThan(0);
+  it.each([false, true])('leaves what the other purchase taught (filed by hand before the split: %s)', (filedByHand) => {
+    const { txnId, userId, groceries } = splitParent(filedByHand);
+    expect(trained(groceries)).toBe(filedByHand ? 2 : 1);
 
     expect(deleteTransaction({ txnId, userId, viewer: HOUSEHOLD_VIEWER })).toEqual({ ok: true });
 
-    expect(trained(groceries)).toBe(before);
+    expect(trained(groceries)).toBe(1);
   });
 
   /** An ordinary manual row is still untrained, which is the behaviour this guard narrows. */

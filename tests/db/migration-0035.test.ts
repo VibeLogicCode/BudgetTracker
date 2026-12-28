@@ -90,9 +90,11 @@ describe('0035: an existing install', () => {
     const upgraded = openDatabase(file);
     try {
       const u = upgraded.sqlite;
-      expect(u.prepare('select * from transactions order by id').all()).toEqual(rowsBefore.map((row) => ({ ...(row as object), new_store: 0 })));
+      expect(u.prepare('select * from transactions order by id').all()).toEqual(
+        rowsBefore.map((row) => ({ ...(row as object), new_store: 0, self_filed: 0, trained_category_id: null })),
+      );
       expect(u.prepare('select * from merchant_rules order by id').all()).toEqual(
-        rulesBefore.map((row) => ({ ...(row as object), corrections: 0, switched_from: null })),
+        rulesBefore.map((row) => ({ ...(row as object), corrections: 0, switched_from: null, decided_at: null })),
       );
       expect(u.prepare('select count(*) as c from changes').get()).toEqual({ c: 0 });
       expect(u.prepare('select count(*) as c from change_rows').get()).toEqual({ c: 0 });
@@ -104,6 +106,48 @@ describe('0035: an existing install', () => {
       expect((u.prepare(INDEX_SQL).get() as { sql: string }).sql).toContain('new_store = 1');
     } finally {
       upgraded.sqlite.close();
+    }
+  });
+});
+
+describe('0035: what purchases filed by hand taught the guess', () => {
+  it('is their category, except where a rule made them ask or they are split', () => {
+    const { file, stageDir } = buildPre0035Db();
+    process.env.BUDGET_MIGRATIONS_DIR = stageDir;
+    const { sqlite: s } = openDatabase(file);
+    s.exec(`
+      insert into users (id, name, username, password_hash, role, created_at) values (1, 'Alex', 'alex', 'h', 'admin', '2026-03-01T00:00:00.000Z');
+      insert into accounts (id, name, institution, type, is_active, created_at) values (1, 'Joint Chequing', 'Maple Bank', 'chequing', 1, '2026-03-01T00:00:00.000Z');
+      insert into categories (id, name, sort_order) values (1, 'Groceries', 1), (2, 'Gifts', 2);
+      insert into merchant_rules (pattern, match_type, rule_kind, disabled_at, created_at) values
+        ('PARCEL BARN', 'exact', 'always_ask', null, '2026-03-01'),
+        ('E-TRANSFER', 'contains', 'always_ask', null, '2026-03-01'),
+        ('CORNER BISTRO', 'exact', 'always_ask', '2026-03-02', '2026-03-01');
+    `);
+    const insert = s.prepare(
+      `insert into transactions (id, account_id, date, raw_description, normalized_merchant, amount_cents, category_id, categorization_source, created_by, created_at, updated_at)
+       values (@id, 1, '2026-03-02', @merchant, @merchant, -100, @categoryId, @source, 1, '2026-03-02', '2026-03-02')`,
+    );
+    const add = (id: number, merchant: string, categoryId: number | null, source: string) => insert.run({ id, merchant, categoryId, source });
+    add(1, 'MAPLE GROCER', 1, 'manual');
+    add(2, 'MAPLE GROCER', 1, 'rule');
+    add(3, 'PARCEL BARN', 2, 'manual');
+    add(4, 'E-TRANSFER SAM', 2, 'manual');
+    add(5, 'CORNER BISTRO', 2, 'manual');
+    add(6, 'MAPLE GROCER', 1, 'manual');
+    add(7, 'MAPLE GROCER', null, 'none');
+    s.exec("insert into transaction_splits (txn_id, category_id, amount_cents, created_at) values (6, 1, -40, '2026-03-02'), (6, 2, -60, '2026-03-02')");
+    s.close();
+
+    delete process.env.BUDGET_MIGRATIONS_DIR;
+    const { sqlite: u } = openDatabase(file);
+    try {
+      expect(u.prepare('select id, trained_category_id as taught from transactions where trained_category_id is not null').all()).toEqual([
+        { id: 1, taught: 1 },
+        { id: 5, taught: 2 },
+      ]);
+    } finally {
+      u.close();
     }
   });
 });
@@ -154,6 +198,20 @@ describe('0035: the record of changes', () => {
     expect(s.prepare('select change_id, txn_id from change_rows order by change_id').all()).toEqual([{ change_id: 1, txn_id: 1 }]);
     s.exec('delete from changes where id = 1');
     expect(s.prepare('select count(*) as c from change_rows').get()).toEqual({ c: 0 });
+  });
+
+  it("a store's count goes with the broader rule it counts against, and with its category", () => {
+    current = createSeededTestDb();
+    const s = current.sqlite;
+    s.exec(`
+      insert into categories (id, name, sort_order) values (900, 'Hobby', 900), (901, 'Yarn', 901);
+      insert into merchant_rules (id, pattern, match_type, rule_kind, category_id, created_at) values
+        (1, 'OAKRIDGE', 'contains', 'category', 901, '2026-03-01'), (2, 'MILL', 'contains', 'category', 901, '2026-03-01');
+      insert into store_corrections (rule_id, store_key, category_id, corrections) values (1, 'OAKRIDGE BOOKS', 901, 1), (2, 'MILL MARKET', 900, 1), (2, 'MILL STALL', 901, 1);
+      delete from merchant_rules where id = 1;
+      delete from categories where id = 900;
+    `);
+    expect(s.prepare('select store_key as store from store_corrections').all()).toEqual([{ store: 'MILL STALL' }]);
   });
 
   it('a category deleted later empties switched_from and keeps the rule', () => {

@@ -28,6 +28,7 @@ function rule(over: Partial<MerchantRuleRecord>): MerchantRuleRecord {
     attributedUserId: null,
     corrections: 0,
     switchedFrom: null,
+    decidedAt: null,
     categoryArchived: false,
     ...over,
   };

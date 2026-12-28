@@ -15,6 +15,26 @@ drop index transactions_review_idx;
 -- count keeps reading this index.
 create index transactions_review_idx on transactions (date) where is_transfer = 0 and (category_id is null or categorization_source = 'bayes' or new_store = 1);
 --> statement-breakpoint
+-- 1 on a purchase that waited until a member who sees only their own filed it. It does not make its
+-- store known to the household, so the adults' next purchase there is still shown once.
+alter table transactions add column self_filed integer not null default 0;
+--> statement-breakpoint
+-- The category this purchase taught the guess, null when it taught nothing. Taking a filing back
+-- takes back exactly this, whatever its store has been set to since.
+alter table transactions add column trained_category_id integer references categories(id) on delete set null;
+--> statement-breakpoint
+-- Until now a purchase filed by hand taught its category, unless an Always ask rule covered it. A
+-- split one is left at null: its parent row was stamped as filed by hand without teaching anything.
+-- In doubt null is right, because taking back too much would cost other purchases what they taught.
+update transactions set trained_category_id = category_id
+where categorization_source = 'manual' and category_id is not null
+  and not exists (select 1 from transaction_splits s where s.txn_id = transactions.id)
+  and not exists (
+    select 1 from merchant_rules r
+    where r.rule_kind = 'always_ask' and r.disabled_at is null
+      and (r.pattern = transactions.normalized_merchant or (r.match_type <> 'exact' and instr(transactions.normalized_merchant, r.pattern) > 0))
+  );
+--> statement-breakpoint
 -- How many purchases a person has moved away from the category this store files under. The second
 -- one makes the store ask. -1 once somebody answered "Keep filing as", and the app then never
 -- switches that store by itself again.
@@ -22,6 +42,23 @@ alter table merchant_rules add column corrections integer not null default 0;
 --> statement-breakpoint
 -- On an Always ask rule the app wrote itself: the category the store filed under before.
 alter table merchant_rules add column switched_from integer references categories(id) on delete set null;
+--> statement-breakpoint
+-- When a person last said what this rule does. Null on a rule nobody has said anything about since
+-- this release; created_at stands in. It settles which of two decisions is the newer one when a
+-- rename makes two stores one.
+alter table merchant_rules add column decided_at text;
+--> statement-breakpoint
+-- The same count for a store that a broader rule files, which has no rule of its own to keep it on.
+-- It belongs to that rule and goes with it, and it stops counting when the rule's category changes.
+create table store_corrections (
+  rule_id integer not null references merchant_rules(id) on delete cascade,
+  store_key text not null,
+  category_id integer not null references categories(id) on delete cascade,
+  corrections integer not null,
+  primary key (rule_id, store_key)
+);
+--> statement-breakpoint
+create index store_corrections_store_idx on store_corrections (store_key);
 --> statement-breakpoint
 -- The record of changes. undo_json holds what an undo puts back and is emptied after 15 minutes;
 -- the row itself is kept 30 days (src/lib/changes.ts).
