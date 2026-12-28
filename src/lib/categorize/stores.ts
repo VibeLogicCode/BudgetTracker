@@ -13,6 +13,7 @@ import {
   upsertRuleFromCorrection,
   type MerchantRuleRecord,
 } from './rules';
+import { dropStoreCounts } from './store-counts';
 
 /**
  * Which bank spellings are one store.
@@ -293,6 +294,7 @@ export function writeStoreRule(
   }
 
   for (const rule of others) deleteRule(rule.id);
+  dropStoreCounts(key);
   const written = upsertRuleFromCorrection({
     pattern: key,
     matchType: 'exact',

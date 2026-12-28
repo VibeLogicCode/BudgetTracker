@@ -102,14 +102,22 @@ export function household() {
          from merchant_rules where match_type = 'exact' and rule_kind in ('category', 'always_ask') order by pattern, rule_kind`,
       )
       .all() as { pattern: string; kind: string; categoryId: number | null; by: number | null; corrections: number; switchedFrom: number | null }[];
+  /** Purchases moved away from what a rule over many stores says, counted for one store. */
+  const counts = () =>
+    t.sqlite.prepare('select rule_id as ruleId, store_key as store, category_id as categoryId, corrections from store_corrections order by store_key, rule_id').all() as {
+      ruleId: number;
+      store: string;
+      categoryId: number;
+      corrections: number;
+    }[];
   const training = () => ({
     tokens: t.sqlite.prepare('select token, category_id as categoryId, count from bayes_tokens order by token, category_id').all(),
     totals: t.sqlite.prepare('select * from bayes_category_totals order by category_id').all(),
     vocab: getVocabSize(),
   });
-  const state = () => ({ rows: rows(), rules: rules(), training: training() });
+  const state = () => ({ rows: rows(), rules: rules(), counts: counts(), training: training() });
   const category = (name: string) => categoryIdByName(t.db, name);
-  return { t, alex, sam, riley, account, add, importRows, rule, row, rows, rules, memories, training, state, category };
+  return { t, alex, sam, riley, account, add, importRows, rule, row, rows, rules, memories, counts, training, state, category };
 }
 
 export type Household = ReturnType<typeof household>;

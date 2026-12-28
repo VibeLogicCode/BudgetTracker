@@ -8,7 +8,16 @@ import { nowIso } from '@/lib/clock';
 import { getSetting, setSetting } from '@/lib/settings';
 import { isBounded } from './amount-bounds';
 import { buildContext, categorizeTransaction, type CategorizeContext } from './engine';
-import { deleteRule, exactRuleOwner, ruleOwnedError, setStoreRuleState, upsertRuleFromCorrection, type MerchantRuleRecord } from './rules';
+import {
+  deleteRule,
+  exactRuleOwner,
+  patternMatches,
+  ruleOwnedError,
+  setStoreRuleState,
+  upsertRuleFromCorrection,
+  type MerchantRuleRecord,
+} from './rules';
+import { dropStoreCounts, setStoreCount, storeCounts } from './store-counts';
 import {
   householdRuleFor,
   isMixedStore,
@@ -184,6 +193,7 @@ export function switchToAsk(input: { key: string; fromCategoryId: number; at: Da
   const rules = rulesOfStore(input.key, ctx).filter((rule) => !isBounded(rule));
   const own = rules.find((rule) => rule.pattern === input.key && rule.ruleKind === 'category') ?? rules.find((rule) => rule.ruleKind === 'category');
   for (const rule of rules) deleteRule(rule.id);
+  dropStoreCounts(input.key);
   const written = upsertRuleFromCorrection({
     pattern: input.key,
     matchType: 'exact',
@@ -202,52 +212,77 @@ function filingRule(merchant: string, amountCents: number, ctx: CategorizeContex
   return matchedRuleId === null ? null : (ctx.rules.find((rule) => rule.id === matchedRuleId) ?? null);
 }
 
+const textsCache = new WeakMap<CategorizeContext, Map<string, string[]>>();
+
+/** Every bank text on a purchase of this store. */
+function textsOfStore(key: string, ctx: CategorizeContext): string[] {
+  let byKey = textsCache.get(ctx);
+  if (byKey === undefined) {
+    byKey = new Map();
+    for (const { merchant } of getDb().selectDistinct({ merchant: transactions.normalizedMerchant }).from(transactions).all()) {
+      const store = storeKey(merchant, ctx);
+      const texts = byKey.get(store);
+      if (texts === undefined) byKey.set(store, [merchant]);
+      else texts.push(merchant);
+    }
+    textsCache.set(ctx, byKey);
+  }
+  return byKey.get(key) ?? [];
+}
+
 /**
  * Would an exact rule on the store, saying what `broad` says, change what any of its purchases
  * does? It speaks for every spelling and amount, and another rule or the list of mixed stores can
  * already answer for some of them.
  */
 function changesTheStore(key: string, broad: MerchantRuleRecord, ctx: CategorizeContext): boolean {
+  const texts = textsOfStore(key, ctx);
+  const windows = ctx.rules.filter((rule) => isBounded(rule) && [key, ...texts].some((text) => patternMatches(rule.pattern, rule.matchType, text)));
+  const files = (text: string, amountCents: number, context: CategorizeContext) =>
+    categorizeTransaction({ id: 0, normalizedMerchant: text, amountCents }, context);
+  if (windows.length === 0 && !purchaseAsks(key, null, ctx)) {
+    // The usual store, whose every purchase already files there: one more rule saying so changes nothing.
+    const same = texts.every((text) => {
+      const now = files(text, 0, ctx);
+      return now.source === 'rule' && now.categoryId === broad.categoryId;
+    });
+    if (same) return false;
+  }
+
   const own: MerchantRuleRecord = { ...broad, id: 0, pattern: key, matchType: 'exact', createdBy: null, lastModifiedBy: null, packSource: null };
   const after: CategorizeContext = { ...ctx, rules: [...ctx.rules, own] };
   if (purchaseAsks(key, null, ctx) !== purchaseAsks(key, null, after)) return true;
   // The answer can only turn where an amount window starts or has just ended.
   const amounts = new Set([0]);
-  for (const rule of ctx.rules) {
+  for (const rule of windows) {
     if (rule.amountMinCents !== null) amounts.add(rule.amountMinCents);
     if (rule.amountMaxCents !== null) amounts.add(rule.amountMaxCents + 1);
   }
-  return getDb()
-    .selectDistinct({ merchant: transactions.normalizedMerchant })
-    .from(transactions)
-    .all()
-    .filter((row) => storeKey(row.merchant, ctx) === key)
-    .some(({ merchant }) =>
-      [...amounts].some((amountCents) => {
-        const purchase = { id: 0, normalizedMerchant: merchant, amountCents };
-        const [was, is] = [categorizeTransaction(purchase, ctx), categorizeTransaction(purchase, after)];
-        return was.categoryId !== is.categoryId || was.source !== is.source;
-      }),
-    );
+  return texts.some((text) =>
+    [...amounts].some((amountCents) => {
+      const [was, is] = [files(text, amountCents, ctx), files(text, amountCents, after)];
+      return was.categoryId !== is.categoryId || was.source !== is.source;
+    }),
+  );
 }
 
 /**
- * A broad rule covers many stores, so the count for one of them gets an exact rule on that store:
- * the same category, and nobody's, so anyone may still decide about it. Nothing is written where a
- * rule on the store exists already, on or off, or where a new one would change what the store does.
+ * Counts one more purchase moved away from what `rule` says this store is. Returns the count, or
+ * null when it does not count: the store has a rule of its own, on or off, or one saying what
+ * `rule` says would change what the store does, which "Keep filing" would then write.
  */
-function startCount(key: string, broad: MerchantRuleRecord, at: Date, ctx: CategorizeContext): void {
-  if (exactRuleOwner(key, 'category') !== null || changesTheStore(key, broad, ctx)) return;
-  const written = upsertRuleFromCorrection({
-    pattern: key,
-    matchType: 'exact',
-    ruleKind: 'category',
-    categoryId: broad.categoryId,
-    createdBy: null,
-    actorRole: 'admin',
-    at,
-  });
-  if (written.ok) setStoreRuleState(written.ruleId, { corrections: 1 });
+function countCorrection(key: string, rule: MerchantRuleRecord, categoryId: number, ctx: CategorizeContext): number | null {
+  // A pack's own exact rule on the store holds the count as well as a person's does.
+  if (isStoreRule(rule) || (rule.matchType === 'exact' && rule.pattern === key)) {
+    const corrections = rule.corrections + 1;
+    if (corrections < CORRECTIONS_TO_SWITCH) setStoreRuleState(rule.id, { corrections });
+    return corrections;
+  }
+  if (exactRuleOwner(key, 'category') !== null || changesTheStore(key, rule, ctx)) return null;
+  const known = storeCounts([key]).find((count) => count.ruleId === rule.id && count.categoryId === categoryId);
+  const corrections = (known?.corrections ?? 0) + 1;
+  if (corrections < CORRECTIONS_TO_SWITCH) setStoreCount({ ruleId: rule.id, storeKey: key, categoryId, corrections });
+  return corrections;
 }
 
 /**
@@ -256,8 +291,9 @@ function startCount(key: string, broad: MerchantRuleRecord, at: Date, ctx: Categ
  * Only a move away from the store's own category counts, so correcting the same purchase twice does
  * not, and a store somebody said to keep filing never counts again.
  *
- * The count is kept on the store's exact rule. A store only a broad rule files has none, so its
- * first correction writes one.
+ * The count is kept on the store's exact rule. A store only a broad rule files has none, so there
+ * it is a number beside that rule (store-counts.ts), never a rule of its own: it would go on filing
+ * the store after the broad one was changed or removed.
  */
 export function noteCorrections(
   input: { moved: readonly { merchant: string; amountCents: number; fromCategoryId: number | null }[]; toCategoryId: number; at: Date },
@@ -272,17 +308,8 @@ export function noteCorrections(
     if (rule === null || rule.categoryId !== row.fromCategoryId || isBounded(rule)) continue;
     counted.add(key);
     if (rulesOfStore(key, ctx).some((other) => other.corrections < 0)) continue;
-    // A pack's own exact rule on the store holds the count as well as a person's does.
-    const holdsCount = isStoreRule(rule) || (rule.matchType === 'exact' && rule.pattern === key);
-    if (!holdsCount) {
-      startCount(key, rule, input.at, ctx);
-      continue;
-    }
-    const corrections = rule.corrections + 1;
-    if (corrections < CORRECTIONS_TO_SWITCH) {
-      setStoreRuleState(rule.id, { corrections });
-      continue;
-    }
+    const corrections = countCorrection(key, rule, row.fromCategoryId, ctx);
+    if (corrections === null || corrections < CORRECTIONS_TO_SWITCH) continue;
     switchToAsk({ key, fromCategoryId: row.fromCategoryId, at: input.at }, ctx);
     switched.push({ key, name: storeName(row.merchant, ctx), fromCategoryId: row.fromCategoryId });
   }

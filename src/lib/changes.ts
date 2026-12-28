@@ -7,6 +7,7 @@ import { revertTraining, trainingDelta, trainingSnapshot, type TrainingSnapshot 
 import { buildContext, type CategorizeContext } from '@/lib/categorize/engine';
 import { tokenize } from '@/lib/categorize/normalize';
 import { exactRuleRows, restoreExactRules, type ExactRuleRow, type RuleKind } from '@/lib/categorize/rules';
+import { countsMoved, restoreStoreCounts, storeCounts, type StoreCount } from '@/lib/categorize/store-counts';
 import { rulesOfStore, storeKey } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import {
@@ -121,6 +122,13 @@ const splitPartSchema = z.object({
 });
 type SplitPartState = z.infer<typeof splitPartSchema>;
 
+const storeCountSchema: z.ZodType<StoreCount> = z.object({
+  ruleId: z.number().int(),
+  storeKey: z.string().max(UNDO_MAX_TEXT_CHARS),
+  categoryId: z.number().int(),
+  corrections: z.number().int(),
+});
+
 const linkSource = z.enum(['rule', 'manual']);
 
 const undoSchema = z.object({
@@ -140,6 +148,8 @@ const undoSchema = z.object({
     removed: z.array(ruleRowSchema),
     modified: z.array(z.object({ before: ruleRowSchema, after: ruleRowSchema })),
   }),
+  /** The corrections counted for a store that has no rule of its own. */
+  counts: z.object({ before: z.array(storeCountSchema), after: z.array(storeCountSchema) }).default({ before: [], after: [] }),
   training: z.object({
     tokens: z.array(z.object({ token: z.string().max(UNDO_MAX_PATTERN_CHARS), categoryId: z.number().int(), by: z.number().int() })),
     totals: z.array(z.object({ categoryId: z.number().int(), docs: z.number().int(), words: z.number().int(), created: z.boolean() })),
@@ -180,6 +190,7 @@ export type ChangeBefore =
       rows: RowState[];
       patterns: string[];
       rules: ExactRuleRow[];
+      counts: StoreCount[];
       /** The words the guess could learn from here, and what it knew about them. */
       words: string[];
       training: TrainingSnapshot;
@@ -306,6 +317,7 @@ export function captureBefore(
     rows,
     patterns: [...patterns],
     rules: exactRuleRows([...patterns], UNDO_RULE_KINDS),
+    counts: storeCounts([...patterns]),
     words,
     training: trainingSnapshot(words),
     loanLinks: loanLinks(ids),
@@ -375,6 +387,7 @@ export function recordChange(
     v: 1,
     rows,
     rules,
+    counts: countsMoved(before.counts, storeCounts(before.patterns)),
     training: trainingDelta(before.training, trainingSnapshot(before.words)),
     ...moved,
     stores: [...new Set([...rows.map((row) => storeKey(row.merchant, context)), ...storesDecided])].filter((key) => key !== ''),
@@ -628,6 +641,7 @@ function revert(change: ChangeRecord, viewer: Viewer, now: Date): { record: Undo
     before: [...record.rules.removed, ...record.rules.modified.map((pair) => pair.before)],
     createdIds: record.rules.created.map((rule) => rule.id),
   });
+  restoreStoreCounts(record.counts);
   db.update(changes).set({ undoneAt: stamp, undoJson: null }).where(eq(changes.id, change.id)).run();
   return { record, ...rules };
 }

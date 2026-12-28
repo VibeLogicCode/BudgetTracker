@@ -283,17 +283,19 @@ describe('the second correction at a store a broad rule files', () => {
       if (!edited.ok) throw new Error(edited.error);
       return edited;
     };
-    return { ...house, shopping, groceries, gifts, broad, buy, move };
+    /** The one count there is, for the rule every store here is filed by. */
+    const counted = (store = OAK) => [{ ruleId: broad, store, categoryId: shopping, corrections: 1 }];
+    return { ...house, shopping, groceries, gifts, broad, buy, move, counted };
   }
-  const counted = (categoryId: number, pattern = OAK) => ({ pattern, kind: 'category', categoryId, by: null, corrections: 1, switchedFrom: null });
 
   it.each(['pack', 'sam'] as const)('counts the first and asks from the second (rule from %s)', (by) => {
-    const { alex, buy, move, importRows, row, memories, shopping, gifts } = filed(by);
+    const { alex, buy, move, importRows, row, memories, counts, counted, shopping, gifts } = filed(by);
     const ids = [buy(), buy()];
 
     const first = move([ids[0] as number]);
     expect(first.switched).toEqual([]);
-    expect(memories()).toEqual([counted(shopping)]);
+    expect(counts()).toEqual(counted());
+    expect(memories()).toEqual([]);
     // Nothing is said about it, and the store files as it did.
     expect(recentChanges({ viewer: alex, now: AT })).toEqual([expect.objectContaining({ label: `${OAK}: Shopping to Groceries`, detail: '' })]);
     expect(switchedStores(alex)).toEqual([]);
@@ -302,13 +304,14 @@ describe('the second correction at a store a broad rule files', () => {
 
     const switched = [{ key: OAK, name: OAK, fromCategoryId: shopping }];
     expect(move([ids[1] as number], gifts).switched).toEqual(switched);
+    expect(counts()).toEqual([]);
     expect(memories()).toEqual([{ pattern: OAK, kind: 'always_ask', categoryId: null, by: null, corrections: 0, switchedFrom: shopping }]);
     expect(switchedStores(alex)).toEqual(switched);
     expect(nextTimeOf(OAK)).toEqual({ mode: 'ask' });
   });
 
   it.each(['pack', 'sam'] as const)('is undone with the change that wrote it, before and after the switch (rule from %s)', (by) => {
-    const { alex, buy, move, state, memories, shopping, gifts } = filed(by);
+    const { alex, buy, move, state, counts, counted, gifts } = filed(by);
     const ids = [buy(), buy()];
     const untouched = state();
     const first = move([ids[0] as number]);
@@ -320,31 +323,33 @@ describe('the second correction at a store a broad rule files', () => {
     const second = move([ids[1] as number], gifts);
     expect(undoChange({ viewer: alex, changeId: second.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
     expect(state()).toEqual(once);
-    expect(memories()).toEqual([counted(shopping)]);
+    expect(counts()).toEqual(counted());
     expect(undoChange({ viewer: alex, changeId: again.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
     expect(state()).toEqual(untouched);
   });
 
   it('counts one change once, however many purchases it moved', () => {
-    const { buy, move, memories, shopping } = filed('pack');
+    const { buy, move, counts, counted } = filed('pack');
     expect(move([buy(), buy(), buy()]).switched).toEqual([]);
-    expect(memories()).toEqual([counted(shopping)]);
+    expect(counts()).toEqual(counted());
     expect(move([buy(), buy()]).switched).toHaveLength(1);
   });
 
   it('leaves another store the same rule files to that rule, and shows it once as New', () => {
-    const { buy, move, importRows, row, memories, shopping } = filed('pack');
+    const { buy, move, importRows, row, counts, counted, shopping } = filed('pack');
     move([buy()]);
     const [other] = importRows(['OAKRIDGE CAFE']);
     expect(row(other as number)).toMatchObject({ categoryId: shopping, source: 'rule', newStore: 1 });
-    expect(memories()).toEqual([counted(shopping)]);
+    expect(counts()).toEqual(counted());
     expect(nextTimeOf('OAKRIDGE CAFE')).toEqual({ mode: 'unset' });
+    // Nobody has decided about the store the count is for either.
+    expect(nextTimeOf(OAK)).toEqual({ mode: 'unset' });
   });
 
   it('keeps the count on the store, whatever order code the bank prints', () => {
-    const { buy, move, memories, shopping } = filed('pack');
+    const { buy, move, counts, counted, shopping } = filed('pack');
     move([buy('OAKRIDGE.CA*AB1CD2EF3')]);
-    expect(memories()).toEqual([counted(shopping, 'OAKRIDGE.CA')]);
+    expect(counts()).toEqual(counted('OAKRIDGE.CA'));
     expect(move([buy('OAKRIDGE.CA*ZX9YW8VU7')]).switched).toEqual([{ key: 'OAKRIDGE.CA', name: 'OAKRIDGE.CA', fromCategoryId: shopping }]);
   });
 
@@ -359,39 +364,71 @@ describe('the second correction at a store a broad rule files', () => {
   });
 
   it("names nobody, so any adult can still decide about the store", () => {
-    const { sam, buy, move, memories, groceries, shopping } = filed('pack');
+    const { sam, buy, move, memories, counts, groceries, shopping } = filed('pack');
     move([buy()], groceries);
     expect(setNextTime({ viewer: sam, normalizedMerchant: OAK, nextTime: { mode: 'file', categoryId: groceries }, at: AT })).toMatchObject({ ok: true });
     expect(memories()).toEqual([expect.objectContaining({ categoryId: groceries, corrections: 0 })]);
+    expect(counts()).toEqual([]);
     expect(shopping).not.toBe(groceries);
   });
 
+  it.each(['changed', 'switched off', 'deleted'] as const)('leaves nothing behind when the broad rule is %s', (how) => {
+    const { alex, t, broad, buy, move, importRows, row, memories, counts, shopping, gifts } = filed('sam');
+    move([buy()]);
+    if (how === 'changed') t.sqlite.prepare('update merchant_rules set category_id = ? where id = ?').run(gifts, broad);
+    else if (how === 'switched off') setRuleDisabledFlag(broad, true, AT);
+    else deleteRule(broad);
+    const [next] = importRows([OAK]);
+    expect(row(next as number).categoryId).toBe(how === 'changed' ? gifts : null);
+    expect(memories()).toEqual([]);
+    expect(nextTimeOf(OAK)).toEqual(how === 'changed' ? { mode: 'file', categoryId: gifts } : { mode: 'unset' });
+    if (how === 'deleted') expect(counts()).toEqual([]);
+    // What was counted against Shopping says nothing about a rule that files somewhere else.
+    if (how === 'changed') {
+      expect(move([buy(OAK, { categoryId: gifts })]).switched).toEqual([]);
+      expect(counts()).toEqual([{ ruleId: broad, store: OAK, categoryId: gifts, corrections: 1 }]);
+      expect(switchedStores(alex)).toEqual([]);
+    }
+    expect(shopping).not.toBe(gifts);
+  });
+
+  it('is not in the way of undoing an earlier change at the store', () => {
+    const { alex, buy, move, counts } = filed('pack');
+    const elsewhere = buy(OAK, { categoryId: null, source: 'none' });
+    const earlier = move([elsewhere]);
+    move([buy()]);
+    expect(counts()).toHaveLength(1);
+    expect(undoChange({ viewer: alex, changeId: earlier.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(counts()).toHaveLength(1);
+  });
+
   it('counts nothing for an amount window, a self-only member, or a purchase filed somewhere else', () => {
-    const { rule, riley, buy, move, memories, gifts, groceries } = filed('pack');
+    const { rule, riley, buy, move, memories, counts, gifts, groceries } = filed('pack');
     rule('OAKRIDGE', 'contains', 'category', { categoryId: gifts, min: 4000, max: 5000, pack: true });
     move([buy(OAK, { categoryId: gifts })]);
-    expect(memories()).toEqual([]);
+    expect([memories(), counts()]).toEqual([[], []]);
 
     rule('MILL STREET', 'contains', 'category', { categoryId: gifts, pack: true });
     move([buy('MILL STREET DELI', { categoryId: gifts, person: riley.id })], groceries, riley);
     move([buy('MILL STREET DELI', { categoryId: groceries, source: 'manual' })], gifts);
-    expect(memories()).toEqual([]);
+    expect([memories(), counts()]).toEqual([[], []]);
   });
 
   it('never writes over a rule somebody has on the store, even one that is switched off', () => {
-    const { sam, rule, rules, buy, move, gifts } = filed('pack');
+    const { sam, rule, rules, counts, counted, buy, move, gifts } = filed('pack');
     const off = rule(OAK, 'exact', 'category', { categoryId: gifts, by: sam });
     setRuleDisabledFlag(off, true, AT);
     const before = rules();
     for (let i = 0; i < 3; i += 1) expect(move([buy()]).switched).toEqual([]);
     expect(rules()).toEqual(before);
+    expect(counts()).toEqual([]);
     deleteRule(off);
     move([buy()]);
-    expect(rules()).toHaveLength(2);
+    expect(counts()).toEqual(counted());
   });
 
-  it('writes nothing where the rule would change what the store does for another purchase', () => {
-    const { rule, buy, move, memories, shopping, gifts, groceries } = filed('pack');
+  it('counts nothing where a rule on the store would change what the store does for another purchase', () => {
+    const { rule, buy, move, memories, counts, shopping, gifts, groceries } = filed('pack');
     // Two spellings of one store that the pack files apart.
     rule('MILL MARKET', 'contains', 'category', { categoryId: shopping, pack: true });
     rule('MILL MARKET FUEL', 'contains', 'category', { categoryId: gifts, pack: true });
@@ -406,6 +443,6 @@ describe('the second correction at a store a broad rule files', () => {
     rule('BIRCH INSURANCE', 'contains', 'category', { categoryId: shopping, pack: true });
     rule('BIRCH INSURANCE', 'contains', 'category', { categoryId: gifts, min: 12_000, max: 15_000, pack: true });
     move([buy('BIRCH INSURANCE')], groceries);
-    expect(memories()).toEqual([]);
+    expect([memories(), counts()]).toEqual([[], []]);
   });
 });
