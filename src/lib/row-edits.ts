@@ -69,7 +69,8 @@ function readRows(ids: readonly number[]): Row[] {
   return out;
 }
 
-function waitingAmong(ids: readonly number[]): Set<number> {
+/** Which of these purchases still wait in Review. */
+export function waitingAmong(ids: readonly number[]): Set<number> {
   const out = new Set<number>();
   for (let offset = 0; offset < ids.length; offset += ID_CHUNK) {
     const rows = getDb()

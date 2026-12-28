@@ -17,7 +17,7 @@ import {
 } from '@/lib/categorize/engine';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { ruleOwnedError } from '@/lib/categorize/rules';
-import { purchaseAsks } from '@/lib/categorize/stores';
+import { purchaseAsks, storeKey } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
 import { isIsoDate } from '@/lib/dates';
 import {
@@ -193,6 +193,10 @@ export interface TransactionFilter {
    * writes are the rows the group header counted. One more AND clause, so it only ever narrows.
    */
   merchantExact?: string | null;
+  /** Every purchase from one store, whichever way the bank spelled it. A store's key, see storeKey. */
+  store?: string | null;
+  /** Money that came in: a positive amount that is not a transfer. */
+  moneyInOnly?: boolean;
   /**
    * v1.26.0 Lane 2 item 1. Which column orders the list. `undefined` -- the ONLY default -- leaves
    * listTransactions' order exactly as it has always been: newest first, or oldest first while
@@ -241,7 +245,7 @@ export interface TransactionFilter {
 export type CategorizationSource = 'rule' | 'bayes' | 'manual' | 'none';
 
 /** v1.26.0 Lane 2 item 1. See TransactionFilter.sort. */
-export type TransactionSort = 'date' | 'amount' | 'category';
+export type TransactionSort = 'date' | 'store' | 'account' | 'amount' | 'category';
 
 /** v1.26.0 Lane 2 item 1. See TransactionFilter.direction. */
 export type SortDirection = 'asc' | 'desc';
@@ -319,6 +323,9 @@ export interface TransactionPage {
    */
   outCents: number;
   inCents: number;
+  /** The same two sums with transfers left out: moving money between accounts is neither. */
+  spentCents: number;
+  receivedCents: number;
 }
 
 /** The longest note a transaction, or a part of a split, keeps. */
@@ -415,6 +422,11 @@ export function descriptionFor(ownView: number | null): SQL<string> {
   return sql<string>`coalesce(nullif(${displayDescriptionFor(ownView)}, ''), ${transactions.rawDescription})`;
 }
 
+/** On a row a self viewer reaches only through a part, the account is not theirs to see. */
+function accountNameFor(ownView: number | null): SQL<string> {
+  return ownView === null ? sql<string>`${accounts.name}` : ownRowOnly<string>(ownView, accounts.name, sql`${OTHER_ACCOUNT_LABEL}`);
+}
+
 /**
  * v1.63.0 (plan 2026-11-12, S3). The row read model, for one person scope.
  *
@@ -433,7 +445,7 @@ function selectionFor(person: SplitPersonScope | null, ownView: number | null) {
     id: transactions.id,
     date: transactions.date,
     accountId: transactions.accountId,
-    accountName: ownView === null ? accounts.name : ownRowOnly<string>(ownView, accounts.name, sql`${OTHER_ACCOUNT_LABEL}`),
+    accountName: accountNameFor(ownView),
     rawDescription: transactions.rawDescription,
     // v1.64.1: the shared description fragment, so a self viewer reads no loan label and no typed
     // name on a row they reach only through a part (displayDescriptionFor).
@@ -564,6 +576,17 @@ function categoryMatchClause(categoryId: number, exact: boolean, person: SplitPe
   )`;
 }
 
+/** Every bank text of one store. The key is worked out from the text and the renames, so SQL cannot ask for it. */
+function merchantsOfStore(key: string): string[] {
+  const ctx = buildContext();
+  return getDb()
+    .selectDistinct({ merchant: transactions.normalizedMerchant })
+    .from(transactions)
+    .all()
+    .map((row) => row.merchant)
+    .filter((merchant) => merchant !== '' && storeKey(merchant, ctx) === key);
+}
+
 function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined {
   const clauses: SQL[] = [];
   if (typeof filter.accountId === 'number') clauses.push(eq(transactions.accountId, filter.accountId));
@@ -671,6 +694,9 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
   // v1.62.0: a string, `''` included -- the no-merchant-name group is a real group.
   if (typeof filter.merchantExact === 'string') clauses.push(eq(transactions.normalizedMerchant, filter.merchantExact));
 
+  if (typeof filter.store === 'string') clauses.push(inArray(transactions.normalizedMerchant, merchantsOfStore(filter.store)));
+  if (filter.moneyInOnly) clauses.push(eq(transactions.isTransfer, false), sql`${transactions.amountCents} > 0`);
+
   if (clauses.length === 0) return undefined;
   return and(...clauses);
 }
@@ -697,7 +723,7 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
  * existing default's own desc/desc and asc/asc pairs: determinism is what pagination needs, and
  * either choice is deterministic.
  */
-function orderByFor(filter: TransactionFilter, amount: SQL): SQL[] {
+function orderByFor(filter: TransactionFilter, amount: SQL, own: number | null): SQL[] {
   if (filter.sort === undefined) {
     return filter.reviewOnly
       ? [asc(transactions.date), asc(transactions.id)]
@@ -718,6 +744,15 @@ function orderByFor(filter: TransactionFilter, amount: SQL): SQL[] {
       return [sql`case when ${categories.name} is null then 1 else 0 end`, dir(categories.name), dir(transactions.id)];
     case 'date':
       return [dir(transactions.date), dir(transactions.id)];
+    case 'store':
+      // The name the row shows. Newest first within one store, whichever way the names run.
+      return [
+        dir(sql`upper(coalesce(nullif(${displayDescriptionFor(own)}, ''), nullif(${transactions.normalizedMerchant}, ''), ${transactions.rawDescription}))`),
+        desc(transactions.date),
+        desc(transactions.id),
+      ];
+    case 'account':
+      return [dir(sql`upper(${accountNameFor(own)})`), desc(transactions.date), desc(transactions.id)];
   }
 }
 
@@ -744,25 +779,26 @@ export function listTransactions(filter: TransactionFilter, viewer: Viewer): Tra
       c: sql<number>`count(*)`,
       outCents: sql<number>`coalesce(sum(case when ${amount} < 0 then ${amount} else 0 end), 0)`,
       inCents: sql<number>`coalesce(sum(case when ${amount} > 0 then ${amount} else 0 end), 0)`,
+      spentCents: sql<number>`coalesce(sum(case when ${amount} < 0 and ${transactions.isTransfer} = 0 then ${amount} else 0 end), 0)`,
+      receivedCents: sql<number>`coalesce(sum(case when ${amount} > 0 and ${transactions.isTransfer} = 0 then ${amount} else 0 end), 0)`,
     })
     .from(transactions)
     .where(where)
     .get();
   const total = totalRow?.c ?? 0;
-  const outCents = totalRow?.outCents ?? 0;
-  const inCents = totalRow?.inCents ?? 0;
+  const { outCents, inCents, spentCents, receivedCents } = totalRow ?? { outCents: 0, inCents: 0, spentCents: 0, receivedCents: 0 };
 
   const query = baseQuery(selectionFor(person, ownerScope(viewer)));
   // v1.26.0 Lane 2 item 1: the order moved into orderByFor (above), which returns the identical
   // default -- ruling R1's oldest-first while working the queue, newest-first otherwise -- when no
   // `sort` is asked for. See that function for why every ordering ends in `id`.
   const rows = (where ? query.where(where) : query)
-    .orderBy(...orderByFor(filter, amount))
+    .orderBy(...orderByFor(filter, amount, ownerScope(viewer)))
     .limit(pageSize)
     .offset((page - 1) * pageSize)
     .all();
 
-  return { rows, total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)), outCents, inCents };
+  return { rows, total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)), outCents, inCents, spentCents, receivedCents };
 }
 
 /**

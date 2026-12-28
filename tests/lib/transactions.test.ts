@@ -1615,6 +1615,42 @@ describe('listTransactions sorting (v1.26.0 Lane 2 item 1)', () => {
   });
 });
 
+describe('listTransactions: one store, money in, and the orders the headings give', () => {
+  it('finds every spelling of one store, and nothing that only looks like it', () => {
+    const { add, alice } = setup();
+    const ids = ['PARCELMART*A1B2C3', 'PARCELMART*Z9Y8X7'].map((description) => add({ description }));
+    add({ description: 'PARCELMART OUTLET' });
+    const renamed = add({ description: 'PM MARKETPLACE' });
+    upsertRenameRule({ pattern: 'PM MARKETPLACE', matchType: 'exact', renameTo: 'Parcelmart', userId: alice, actorRole: 'admin' });
+    const found = listTransactions({ store: 'PARCELMART' }, VIEWER).rows.map((row) => row.id);
+    expect(found.sort()).toEqual([...ids, renamed].sort());
+    expect(listTransactions({ store: 'NO SUCH STORE' }, VIEWER).total).toBe(0);
+  });
+
+  it('money in is what came in and is no transfer, and the sums leave transfers out', () => {
+    const { add } = setup();
+    const pay = add({ description: 'PAYROLL', amountCents: 200_000 });
+    add({ description: 'FROM SAVINGS', amountCents: 50_000, isTransfer: true });
+    add({ description: 'TO SAVINGS', amountCents: -30_000, isTransfer: true });
+    add({ description: 'CAFE', amountCents: -450 });
+    expect(listTransactions({ moneyInOnly: true }, VIEWER).rows.map((row) => row.id)).toEqual([pay]);
+    expect(listTransactions({}, VIEWER)).toMatchObject({ inCents: 250_000, outCents: -30_450, receivedCents: 200_000, spentCents: -450 });
+  });
+
+  it('sorts by the name the row shows, and by account, newest first within each', () => {
+    const { add, joint, aliceVisa } = setup();
+    const bakery = add({ description: 'BAKERY', accountId: aliceVisa, date: '2026-03-01' });
+    const older = add({ description: 'CAFE', accountId: joint, date: '2026-03-02' });
+    const newer = add({ description: 'CAFE', accountId: joint, date: '2026-03-04' });
+    const shown = add({ description: 'ZX 0099', accountId: aliceVisa, date: '2026-03-03' });
+    setTransactionDisplayName({ transactionId: shown, displayDescription: 'Aquarium', userId: 1 });
+    const ids = (filter: TransactionFilter) => listTransactions(filter, VIEWER).rows.map((row) => row.id);
+    expect(ids({ sort: 'store', direction: 'asc' })).toEqual([shown, bakery, newer, older]);
+    expect(ids({ sort: 'store', direction: 'desc' })).toEqual([newer, older, bakery, shown]);
+    expect(ids({ sort: 'account', direction: 'asc' })).toEqual([shown, bakery, newer, older]);
+  });
+});
+
 describe('listTransactions source and importId filters (v1.26.0 Lane 2 item 2)', () => {
   function seedBatches() {
     const seeded = setup();
