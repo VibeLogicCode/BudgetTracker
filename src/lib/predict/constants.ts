@@ -102,6 +102,12 @@ export const STEADY_MIN_CHARGES = 3;
 export const STEADY_TOLERANCE_PCT = 5;
 export const STEADY_TOLERANCE_CENTS = 200; // $2
 /**
+ * And the price must hold now: the newest STEADY_RECENT_CHARGES may show STEADY_MAX_PRICES different
+ * prices, the old one and the one it rose to. More than that is a shop somebody visits every month.
+ */
+export const STEADY_RECENT_CHARGES = 6;
+export const STEADY_MAX_PRICES = 2;
+/**
  * How far an account's newest row may trail today before a silence on it says nothing. A household
  * that imports once a month has no December rows on December 28, and its subscriptions did not end.
  */

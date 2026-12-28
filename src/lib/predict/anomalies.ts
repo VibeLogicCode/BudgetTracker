@@ -14,7 +14,9 @@ import {
   RECURRING_IMPORT_LAG_DAYS,
   RECURRING_MIN_CHARGES,
   RECURRING_STALE_GRACE_DAYS,
+  STEADY_MAX_PRICES,
   STEADY_MIN_CHARGES,
+  STEADY_RECENT_CHARGES,
   STEADY_TOLERANCE_CENTS,
   STEADY_TOLERANCE_PCT,
   UNUSUAL_MIN_ABS_CENTS,
@@ -242,18 +244,27 @@ export function samePrice(aCents: number, bCents: number): boolean {
 }
 
 /**
- * Does this merchant charge the same amount every month? True when any STEADY_MIN_CHARGES charges in
- * a row, inside the run it is charging on now, are each the same price as the middle one. ANY three
- * and not the newest three, so a price rise does not turn a counted charge back into a question.
+ * Does this merchant charge the same amount every month? Read from the newest STEADY_RECENT_CHARGES of
+ * the run it is charging on now: STEADY_MIN_CHARGES in a row must each be the same price as the middle
+ * one, and the whole stretch may hold STEADY_MAX_PRICES prices. Not the newest three, so a price rise
+ * does not turn a counted charge back into a question; and not any three ever, so three alike baskets
+ * long ago do not make a bill of a shop.
  */
 export function steadyMonthly(input: { charges: SpendRow[]; today: string }): boolean {
   const rhythm = trailingRhythm(input);
   if (rhythm === null || rhythm.cadence !== 'monthly') return false;
-  const run = chargesAsOf(input.charges, input.today)
-    .slice(-rhythm.chargeCount)
+  const recent = chargesAsOf(input.charges, input.today)
+    .slice(-Math.min(rhythm.chargeCount, STEADY_RECENT_CHARGES))
     .map((charge) => Math.abs(charge.amountCents));
-  for (let start = 0; start + STEADY_MIN_CHARGES <= run.length; start += 1) {
-    const three = run.slice(start, start + STEADY_MIN_CHARGES);
+
+  const prices: number[] = [];
+  for (const cents of recent) {
+    if (!prices.some((price) => samePrice(cents, price))) prices.push(cents);
+  }
+  if (prices.length > STEADY_MAX_PRICES) return false;
+
+  for (let start = 0; start + STEADY_MIN_CHARGES <= recent.length; start += 1) {
+    const three = recent.slice(start, start + STEADY_MIN_CHARGES);
     const middle = medianCents(three) as number;
     if (three.every((cents) => samePrice(cents, middle))) return true;
   }

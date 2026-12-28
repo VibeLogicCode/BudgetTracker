@@ -7,6 +7,7 @@ import {
   hasEnoughHouseholdHistory,
   recurringRhythm,
   recurringVerdict,
+  steadyMonthly,
   trailingRhythm,
   unusualVerdict,
   type SpendRow,
@@ -489,5 +490,31 @@ describe('trailingRhythm: the newest run of gaps in one band', () => {
   it('is null for one charge, and when the newest gap is outside every band', () => {
     expect(trailingRhythm({ charges: charges([]), today: TODAY })).toBeNull();
     expect(trailingRhythm({ charges: charges([30, 30, 60]), today: TODAY })).toBeNull();
+  });
+});
+
+describe('steadyMonthly: the same price every month, now', () => {
+  const monthly = (amounts: number[]): SpendRow[] =>
+    amounts.map((cents, index) =>
+      row({ id: index + 1, date: addDaysIso(TODAY, -3 - 30 * (amounts.length - 1 - index)), amountCents: -cents }),
+    );
+  const steady = (amounts: number[]) => steadyMonthly({ charges: monthly(amounts), today: TODAY });
+
+  it('counts three alike, and still counts them after one price rise', () => {
+    expect(steady([1649, 1649, 1649])).toBe(true);
+    expect(steady([1649, 1649, 1649, 2199])).toBe(true);
+    expect(steady([1649, 1649, 1649, 1649, 2199, 2199])).toBe(true);
+  });
+
+  it('forgives one odd month', () => {
+    expect(steady([8000, 8000, 8000, 9500, 8000, 8000])).toBe(true);
+  });
+
+  it('is not a bill when three alike baskets were long ago and every month since differs', () => {
+    expect(steady([9026, 9249, 9220, 11625, 12955, 10635, 11861, 15740, 14569])).toBe(false);
+  });
+
+  it('is not a bill when the last six show more than two prices', () => {
+    expect(steady([9026, 9249, 9220, 11625, 12955, 14900])).toBe(false);
   });
 });
