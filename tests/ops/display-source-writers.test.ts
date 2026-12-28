@@ -66,10 +66,12 @@ const WRITERS: Record<string, string> = {
     "the loan label: gates its write on displaySourceMayWrite('loan', ...), so it may overwrite a rename and its own earlier label but never a hand-typed name",
   'src/lib/loans.ts#revertLoanDescription':
     'the loan unlink: clears only a row this file itself labelled -- see WRITERS_NOT_CONSULTING for why that is not a precedence question',
+  'src/lib/changes.ts#revert':
+    'Undo: puts back the label a row had before that one change, and only when the change itself moved the label',
 };
 
 /**
- * The one writer that must NOT ask `displaySourceMayWrite`, with the argument rather than a bare
+ * The writers that must NOT ask `displaySourceMayWrite`, with the argument rather than a bare
  * allowance (the precedent is tests/ops/spend-where.test.ts, where every entry states why).
  */
 const WRITERS_NOT_CONSULTING: Record<string, string> = {
@@ -78,6 +80,10 @@ const WRITERS_NOT_CONSULTING: Record<string, string> = {
     "stronger: displaySourceMayWrite('loan', current) is true for 'rename', so writing this test " +
     'through the module would make unlinking a loan clear a rename label no loan had ever set. ' +
     "The equality against 'loan' is therefore the correct test and deliberately not derived.",
+  'src/lib/changes.ts#revert':
+    'it writes the label AND its source back together, exactly as they were before the change it undoes, and ' +
+    'refuses when that label has moved again since. Asking which source may overwrite which would leave a row ' +
+    'half undone: a loan link the change made would keep its label after the link is gone.',
 };
 
 const EXPORTS = ['displaySourceMayWrite', 'displaySourcesAbove', 'DISPLAY_SOURCE_PRECEDENCE'];

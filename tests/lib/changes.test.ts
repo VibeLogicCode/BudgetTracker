@@ -1,0 +1,266 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { household, type Household } from '../helpers/ledger';
+import { listAudit } from '@/lib/audit';
+import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
+import { setNextTime } from '@/lib/categorize/next-time';
+import {
+  captureBefore,
+  CHANGE_KEEP_DAYS,
+  purgeChanges,
+  recentChanges,
+  recordChange,
+  undoBatch,
+  undoChange,
+  UNDO_EXPIRED_ERROR,
+  UNDO_MAX_ROWS,
+  UNDO_NOTHING_ERROR,
+  UNDO_STALE_ERROR,
+} from '@/lib/changes';
+import { saveLoanRule } from '@/lib/loans';
+import { fileReview } from '@/lib/review';
+import { editRows, type RowEdit } from '@/lib/row-edits';
+import { bulkSetAttribution, bulkSetNotes } from '@/lib/transactions';
+
+let h: Household | null = null;
+afterEach(() => {
+  h?.t.cleanup();
+  h = null;
+});
+const start = () => (h = household());
+const AT = new Date('2026-03-10T14:00:00.000Z');
+const minutes = (n: number) => new Date(AT.getTime() + n * 60_000);
+const SOON = minutes(5);
+
+function edit(viewer: Viewer, rowIds: number[], change: RowEdit, at = AT): number {
+  const result = editRows({ viewer, rowIds, edit: change, at });
+  if (!result.ok || result.changeId === null) throw new Error('fixture');
+  return result.changeId;
+}
+
+describe('undoing changes', () => {
+  it('two changes to different rows undo in either order', () => {
+    for (const order of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      const { t, alex, add, state, category } = start();
+      const [a, b] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];
+      const [restaurants, shopping] = [category('Restaurants'), category('Shopping')];
+      // Both categories have seen something before, so their totals rows were there already.
+      for (const categoryId of [restaurants, shopping]) add('ELSEWHERE', -100, { categoryId, source: 'manual' });
+      t.sqlite.prepare('insert into bayes_category_totals (category_id, doc_count, token_total) values (?, 1, 1), (?, 1, 1)').run(restaurants, shopping);
+      const before = state();
+      const ids = [
+        edit(alex, [a], { categoryId: restaurants }),
+        edit(alex, [b], { categoryId: shopping, note: 'tent' }),
+      ];
+      for (const n of order) expect(undoChange({ viewer: alex, changeId: ids[n] as number, now: SOON })).toEqual({ ok: true, rows: 1 });
+      expect(state()).toEqual(before);
+      t.cleanup();
+    }
+  });
+
+  it('refuses the older of two changes to one row, writing nothing, and withLater takes both back', () => {
+    const { alex, sam, add, state, category } = start();
+    const id = add('CORNER BISTRO');
+    const before = state();
+    const filed = edit(alex, [id], { categoryId: category('Restaurants') });
+    edit(alex, [id], { personId: sam.id });
+    const after = state();
+    expect(undoChange({ viewer: alex, changeId: filed, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(state()).toEqual(after);
+    expect(recentChanges({ viewer: alex, now: SOON }).map((change) => change.undoable)).toEqual([true, false]);
+
+    expect(undoChange({ viewer: alex, changeId: filed, now: SOON, withLater: true })).toEqual({ ok: true, rows: 1 });
+    expect(state()).toEqual(before);
+    expect(recentChanges({ viewer: alex, now: SOON }).map((change) => change.undone)).toEqual([true, true]);
+  });
+
+  it('refuses the older change once a newer one decided what the same store does next time', () => {
+    const { alex, add, state, category } = start();
+    const [a, b] = [add('CORNER BISTRO'), add('CORNER BISTRO')];
+    const restaurants = category('Restaurants');
+    const older = edit(alex, [a], { categoryId: restaurants });
+    const newer = fileReview({ viewer: alex, items: [{ rowIds: [b], categoryId: restaurants, nextTime: 'file' }], at: AT });
+    if (!newer.ok) throw new Error('fixture');
+    const after = state();
+    expect(undoChange({ viewer: alex, changeId: older, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(state()).toEqual(after);
+    expect(undoChange({ viewer: alex, changeId: newer.changeIds[0] as number, now: SOON }).ok).toBe(true);
+    expect(undoChange({ viewer: alex, changeId: older, now: SOON }).ok).toBe(true);
+  });
+
+  it("counts another person's newer change as standing in the way, and withLater does not reach over it", () => {
+    const { alex, sam, add, state, category } = start();
+    const id = add('CORNER BISTRO');
+    const older = edit(alex, [id], { categoryId: category('Restaurants') });
+    edit(sam, [id], { note: 'birthday' });
+    const after = state();
+    expect(undoChange({ viewer: alex, changeId: older, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(undoChange({ viewer: alex, changeId: older, now: SOON, withLater: true })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
+    expect(state()).toEqual(after);
+  });
+
+  it('works at exactly 15 minutes and is refused after', () => {
+    const { alex, add, state, category } = start();
+    const [a, b] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];
+    const [first, second] = [edit(alex, [a], { categoryId: category('Restaurants') }), edit(alex, [b], { categoryId: category('Shopping') })];
+    expect(undoChange({ viewer: alex, changeId: first, now: minutes(15) }).ok).toBe(true);
+    const after = state();
+    expect(undoChange({ viewer: alex, changeId: second, now: new Date(minutes(15).getTime() + 1) })).toEqual({ ok: false, error: UNDO_EXPIRED_ERROR });
+    expect(state()).toEqual(after);
+  });
+
+  it("never touches another person's change, and says nothing to undo for one that is gone or undone", () => {
+    const { alex, sam, add, state, category } = start();
+    const id = edit(alex, [add('CORNER BISTRO')], { categoryId: category('Restaurants') });
+    const after = state();
+    expect(undoChange({ viewer: sam, changeId: id, now: SOON })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
+    expect(state()).toEqual(after);
+    expect(undoChange({ viewer: alex, changeId: id, now: SOON }).ok).toBe(true);
+    expect(undoChange({ viewer: alex, changeId: id, now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
+    expect(undoChange({ viewer: alex, changeId: 99999, now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
+  });
+
+  it('a batch is undone whole or not at all, and only by the person who made it', () => {
+    const { alex, sam, add, state, category } = start();
+    const [a, b] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];
+    const filed = fileReview({
+      viewer: alex,
+      items: [
+        { rowIds: [a], categoryId: category('Restaurants'), nextTime: 'file' },
+        { rowIds: [b], categoryId: category('Shopping'), nextTime: 'file' },
+      ],
+      at: AT,
+    });
+    if (!filed.ok) throw new Error('fixture');
+    expect(undoBatch({ viewer: sam, batchId: filed.batchId, now: SOON })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
+    const note = edit(sam, [a], { note: 'x' });
+    const after = state();
+    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(state()).toEqual(after);
+    undoChange({ viewer: sam, changeId: note, now: SOON });
+    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: true, rows: 2 });
+    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
+    expect(listAudit().map((entry) => entry.detail)).toContain(
+      'Undid: CORNER BISTRO: filed as Restaurants (and 1 more change, 2 rules removed)',
+    );
+  });
+
+  it('puts back what a store did next time', () => {
+    const { alex, rule, state, category } = start();
+    rule('CORNER BISTRO', 'exact', 'category', { categoryId: category('Restaurants') });
+    const before = state();
+    const set = setNextTime({ viewer: alex, normalizedMerchant: 'CORNER BISTRO', nextTime: { mode: 'ask' }, at: AT });
+    if (!set.ok || set.changeId === null) throw new Error('fixture');
+    expect(undoChange({ viewer: alex, changeId: set.changeId, now: SOON })).toEqual({ ok: true, rows: 0 });
+    expect(state()).toEqual(before);
+  });
+
+  it('puts back the second correction, the switch it set off included', () => {
+    const { alex, rule, add, state, memories, category } = start();
+    const [shopping, gifts] = [category('Shopping'), category('Gifts')];
+    rule('LAKE OUTFITTERS', 'exact', 'category', { categoryId: shopping });
+    const [a, b] = [1, 2].map(() => add('LAKE OUTFITTERS', -4200, { categoryId: shopping, source: 'rule' })) as [number, number];
+    edit(alex, [a], { categoryId: gifts });
+    const before = state();
+    const second = edit(alex, [b], { categoryId: gifts });
+    expect(memories()[0]?.kind).toBe('always_ask');
+    expect(undoChange({ viewer: alex, changeId: second, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(state()).toEqual(before);
+  });
+
+  it('refuses when the row was split since', () => {
+    const { t, alex, add, category } = start();
+    const id = add('CORNER MARKET', -1000);
+    const change = edit(alex, [id], { categoryId: category('Groceries') });
+    t.sqlite
+      .prepare("insert into transaction_splits (txn_id, category_id, amount_cents, created_at) values (?, ?, -400, '2026-03-10'), (?, ?, -600, '2026-03-10')")
+      .run(id, category('Groceries'), id, category('Shopping'));
+    expect(undoChange({ viewer: alex, changeId: change, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+  });
+
+  it('a later rename or note by hand is not in the way of undoing a category, and stays', () => {
+    const { t, alex, add, row, category } = start();
+    const id = add('CORNER BISTRO');
+    const change = edit(alex, [id], { categoryId: category('Restaurants') });
+    t.sqlite.prepare("update transactions set display_description = 'Bistro', display_source = 'rename' where id = ?").run(id);
+    bulkSetNotes([id], 'lunch');
+    expect(undoChange({ viewer: alex, changeId: change, now: SOON }).ok).toBe(true);
+    expect(row(id)).toMatchObject({ categoryId: null, source: 'none', notes: 'lunch' });
+  });
+
+  it('takes a bill payment the filing matched off the bill again', () => {
+    const { t, alex, add, state, category } = start();
+    const type = t.sqlite
+      .prepare("insert into warranty_item_types (name, is_subscription, kind, created_at) values ('Utility bill', 0, 'bill', '2026-01-01') returning id")
+      .get() as { id: number };
+    const bill = t.sqlite
+      .prepare(
+        `insert into warranty_items (name, purchase_date, is_lifetime, owner_user_id, type_id, created_at, updated_at)
+         values ('Hydro', '2026-01-01', 0, ?, ?, '2026-01-01', '2026-01-01') returning id`,
+      )
+      .get(alex.id, type.id) as { id: number };
+    t.sqlite
+      .prepare("insert into bill_installments (item_id, due_date, amount_cents, created_at) values (?, '2026-03-12', 8000, '2026-01-01')")
+      .run(bill.id);
+    saveLoanRule({ itemId: bill.id, merchantContains: 'MAPLE HYDRO', accountId: null, enabled: true, at: AT });
+    const paid = () => t.sqlite.prepare('select paid_txn_id as txn, paid_at as at from bill_installments').get();
+    const id = add('MAPLE HYDRO', -8000);
+    const before = state();
+    const filed = fileReview({ viewer: alex, items: [{ rowIds: [id], categoryId: category('Utilities'), nextTime: 'file' }], at: AT });
+    if (!filed.ok) throw new Error('fixture');
+    expect(paid()).toMatchObject({ txn: id });
+    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(paid()).toEqual({ txn: null, at: null });
+    expect(state()).toEqual(before);
+  });
+});
+
+describe('the record of changes', () => {
+  it('records nothing when nothing moved', () => {
+    const { alex, sam, add } = start();
+    const id = add('CORNER BISTRO', -900, { person: sam.id });
+    expect(editRows({ viewer: alex, rowIds: [id], edit: { personId: sam.id }, at: AT })).toEqual({ ok: true, changeId: null, skipped: 0, switched: [] });
+    expect(recentChanges({ viewer: alex, now: AT })).toEqual([]);
+  });
+
+  it('lists only my own changes, newest first', () => {
+    const { alex, sam, add, category } = start();
+    const [a, b] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];
+    edit(alex, [a], { categoryId: category('Restaurants') });
+    edit(sam, [b], { categoryId: category('Shopping') });
+    edit(alex, [b], { note: 'tent' }, minutes(1));
+    expect(recentChanges({ viewer: alex, now: SOON }).map(({ label, rowIds, at }) => ({ label, rowIds, at }))).toEqual([
+      { label: 'LAKE OUTFITTERS: note changed', rowIds: [b], at: '2026-03-10T14:01:00.000Z' },
+      { label: 'CORNER BISTRO: filed as Restaurants', rowIds: [a], at: '2026-03-10T14:00:00.000Z' },
+    ]);
+    expect(recentChanges({ viewer: alex, now: SOON, limit: 1 })).toHaveLength(1);
+  });
+
+  it('the nightly purge empties what an undo held after 15 minutes and drops the line after 30 days', () => {
+    const { t, alex, add, category } = start();
+    const id = add('CORNER BISTRO');
+    edit(alex, [id], { categoryId: category('Restaurants') });
+    const undo = () => (t.sqlite.prepare('select undo_json as undo from changes').get() as { undo: string | null } | undefined)?.undo;
+    expect(purgeChanges(minutes(15))).toBe(0);
+    expect(undo()).toEqual(expect.any(String));
+    expect(purgeChanges(minutes(16))).toBe(0);
+    expect(undo()).toBeNull();
+    expect(recentChanges({ viewer: alex, now: minutes(16) })).toEqual([expect.objectContaining({ undoable: false, undone: false, rowIds: [id] })]);
+    const month = CHANGE_KEEP_DAYS * 24 * 60;
+    expect(recentChanges({ viewer: alex, now: minutes(month + 1) })).toEqual([]);
+    expect(purgeChanges(minutes(month + 1))).toBe(1);
+    expect(t.sqlite.prepare('select count(*) as n from change_rows').get()).toEqual({ n: 0 });
+  });
+
+  it('a change too large to undo is listed without an undo', () => {
+    const { t, alex, sam, add } = start();
+    const many = t.sqlite.transaction(() => Array.from({ length: UNDO_MAX_ROWS + 1 }, (_, n) => add('FUEL STOP', -100 - n)))();
+    const before = captureBefore({ rowIds: many });
+    bulkSetAttribution(many, sam.id);
+    const id = recordChange({ userId: alex.id, kind: 'edit', label: 'Many', before, at: AT }) as number;
+    expect(recentChanges({ viewer: alex, now: SOON })).toEqual([expect.objectContaining({ id, undoable: false })]);
+    expect(undoChange({ viewer: alex, changeId: id, now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
+  });
+});

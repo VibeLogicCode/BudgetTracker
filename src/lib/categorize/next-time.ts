@@ -1,0 +1,278 @@
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { getDb } from '@/db/client';
+import { transactions, transactionSplits } from '@/db/schema';
+import { isSelfScoped, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
+import { archivedCategoryIds, listCategories } from '@/lib/categories';
+import { captureBefore, recordChange } from '@/lib/changes';
+import { nowIso } from '@/lib/clock';
+import { getSetting, setSetting } from '@/lib/settings';
+import { isBounded } from './amount-bounds';
+import { buildContext, type CategorizeContext } from './engine';
+import { deleteRule, ruleOwnedError, setStoreRuleState, upsertRuleFromCorrection } from './rules';
+import {
+  isMixedStore,
+  purchaseAsks,
+  rulesOfStore,
+  storeKey,
+  storeName,
+  storeNameOfKey,
+  storeRuleFor,
+  writeStoreRule,
+  type StoreDecision,
+} from './stores';
+
+/**
+ * What a store does next time: file under one category, or ask. One exact rule on the store's key
+ * holds it, so every spelling the bank prints gives the same answer (stores.ts).
+ */
+export type NextTime = { mode: 'file'; categoryId: number } | { mode: 'ask' } | { mode: 'unset' };
+
+export interface StoreMemory {
+  key: string;
+  name: string;
+  nextTime: NextTime;
+  /** The two categories its purchases are filed under most, the most used first. */
+  usual: { categoryId: number; count: number }[];
+  /** The category the store filed under before the app made it ask. */
+  switchedFrom: number | null;
+}
+
+export interface SwitchedStore {
+  key: string;
+  name: string;
+  fromCategoryId: number;
+}
+
+/** One wording, one place: a purchase whose bank text is empty belongs to no store. */
+export const NO_STORE_ERROR = 'The bank gave this purchase no name, so there is no store to remember.';
+export const UNKNOWN_CATEGORY_ERROR = 'That category no longer exists.';
+export const ARCHIVED_NEXT_TIME_ERROR = 'That category is archived, so a store cannot file there. Pick another one.';
+
+/** Moving this many purchases away from the category a store files under makes the store ask. */
+export const CORRECTIONS_TO_SWITCH = 2;
+
+const USUAL_MAX = 2;
+
+/** What each of these bank texts' stores does next time, by the text it was asked with. */
+export function storeMemory(normalizedMerchants: string[], ctx: CategorizeContext = buildContext()): Map<string, StoreMemory> {
+  const usual = usualCategories(new Set(normalizedMerchants.map((text) => storeKey(text, ctx)).filter((key) => key !== '')), ctx);
+  const out = new Map<string, StoreMemory>();
+  for (const text of normalizedMerchants) {
+    if (out.has(text)) continue;
+    const key = storeKey(text, ctx);
+    const rule = storeRuleFor(text, null, ctx);
+    out.set(text, {
+      key,
+      name: storeName(text, ctx),
+      nextTime: nextTimeOf(text, key, ctx),
+      usual: usual.get(key) ?? [],
+      switchedFrom: rule !== null && rule.ruleKind === 'always_ask' ? rule.switchedFrom : null,
+    });
+  }
+  return out;
+}
+
+function nextTimeOf(text: string, key: string, ctx: CategorizeContext): NextTime {
+  if (text === '') return { mode: 'unset' };
+  if (purchaseAsks(text, null, ctx)) return { mode: 'ask' };
+  const rule = storeRuleFor(text, null, ctx);
+  if (rule !== null && rule.categoryId !== null) return { mode: 'file', categoryId: rule.categoryId };
+  // A text the mixed list leaves out (Costco Gas) still belongs to a store that asks.
+  return isMixedStore(key) ? { mode: 'ask' } : { mode: 'unset' };
+}
+
+/** Filed purchases only: a guess or a new store's answer nobody has looked at is not a habit yet. */
+function usualCategories(keys: ReadonlySet<string>, ctx: CategorizeContext): Map<string, { categoryId: number; count: number }[]> {
+  const out = new Map<string, { categoryId: number; count: number }[]>();
+  if (keys.size === 0) return out;
+  const archived = archivedCategoryIds();
+  const rows = getDb()
+    .select({
+      merchant: transactions.normalizedMerchant,
+      categoryId: transactions.categoryId,
+      count: sql<number>`count(*)`,
+      latest: sql<string>`max(${transactions.date})`,
+    })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.isTransfer, false),
+        eq(transactions.newStore, false),
+        isNotNull(transactions.categoryId),
+        inArray(transactions.categorizationSource, ['manual', 'rule']),
+        sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
+      ),
+    )
+    .groupBy(transactions.normalizedMerchant, transactions.categoryId)
+    .all();
+  const byKey = new Map<string, Map<number, { count: number; latest: string }>>();
+  for (const row of rows) {
+    const key = storeKey(row.merchant, ctx);
+    const categoryId = row.categoryId as number;
+    if (!keys.has(key) || archived.has(categoryId)) continue;
+    const counts = byKey.get(key) ?? new Map<number, { count: number; latest: string }>();
+    const so = counts.get(categoryId) ?? { count: 0, latest: '' };
+    counts.set(categoryId, { count: so.count + row.count, latest: so.latest > row.latest ? so.latest : row.latest });
+    byKey.set(key, counts);
+  }
+  for (const [key, counts] of byKey) {
+    out.set(
+      key,
+      [...counts]
+        .sort(([a, x], [b, y]) => y.count - x.count || y.latest.localeCompare(x.latest) || a - b)
+        .slice(0, USUAL_MAX)
+        .map(([categoryId, { count }]) => ({ categoryId, count })),
+    );
+  }
+  return out;
+}
+
+/** Why a store cannot file under this category, or null. */
+export function categoryProblem(categoryId: number): string | null {
+  const category = listCategories({ includeArchived: true }).find((row) => row.id === categoryId);
+  if (category === undefined) return UNKNOWN_CATEGORY_ERROR;
+  return category.isArchived ? ARCHIVED_NEXT_TIME_ERROR : null;
+}
+
+function categoryName(categoryId: number): string {
+  return listCategories({ includeArchived: true }).find((row) => row.id === categoryId)?.name ?? 'Uncategorized';
+}
+
+/** A person says what a store does from now on. Rows already filed stay as they are. */
+export function setNextTime(input: {
+  viewer: Viewer;
+  normalizedMerchant: string;
+  nextTime: { mode: 'file'; categoryId: number } | { mode: 'ask' };
+  at: Date;
+}): { ok: true; changeId: number | null } | { ok: false; error: string } {
+  const { viewer, nextTime, at } = input;
+  if (isSelfScoped(viewer)) return { ok: false, error: SELF_ONLY_ERROR };
+  const text = input.normalizedMerchant.trim().toUpperCase();
+  if (text === '') return { ok: false, error: NO_STORE_ERROR };
+  if (nextTime.mode === 'file') {
+    const problem = categoryProblem(nextTime.categoryId);
+    if (problem !== null) return { ok: false, error: problem };
+  }
+
+  return getDb().transaction(() => {
+    const ctx = buildContext();
+    const key = storeKey(text, ctx);
+    const before = captureBefore({ rowIds: [], merchants: [text] }, ctx);
+    const decision: StoreDecision = nextTime.mode === 'file' ? { kind: 'category', categoryId: nextTime.categoryId } : { kind: 'always_ask' };
+    const written = writeStoreRule(
+      { key, texts: [text], decision, userId: viewer.id, actorRole: viewer.role, enableDisabled: true, at },
+      ctx,
+    );
+    if (!written.ok) return { ok: false as const, error: ruleOwnedError(written.ownerName, viewer) };
+    // Said anew, so an earlier "Keep filing as" no longer holds the app back, and the count restarts.
+    if (!written.changed) setStoreRuleState(written.ruleId, { corrections: 0, switchedFrom: null });
+    const name = storeName(text, ctx);
+    const label = nextTime.mode === 'file' ? `${name}: files as ${categoryName(nextTime.categoryId)} from now on` : `${name}: asks from now on`;
+    return { ok: true as const, changeId: recordChange({ userId: viewer.id, kind: 'next_time', label, before, at }) };
+  });
+}
+
+/**
+ * The app's own switch: the store's category rule gives way to an Always ask rule that remembers
+ * the category. It keeps the author the store's rule had, so the same person can change it back.
+ */
+export function switchToAsk(input: { key: string; fromCategoryId: number; at: Date }, ctx: CategorizeContext): void {
+  const rules = rulesOfStore(input.key, ctx).filter((rule) => !isBounded(rule));
+  const own = rules.find((rule) => rule.pattern === input.key && rule.ruleKind === 'category') ?? rules.find((rule) => rule.ruleKind === 'category');
+  for (const rule of rules) deleteRule(rule.id);
+  const written = upsertRuleFromCorrection({
+    pattern: input.key,
+    matchType: 'exact',
+    ruleKind: 'always_ask',
+    categoryId: null,
+    createdBy: own?.createdBy ?? null,
+    actorRole: 'admin',
+    at: input.at,
+  });
+  if (written.ok) setStoreRuleState(written.ruleId, { switchedFrom: input.fromCategoryId });
+}
+
+/**
+ * Counts purchases a person moved away from the category their store files under. One change counts
+ * once for a store however many of its purchases it moved, and the second one makes the store ask.
+ * Only a move away from the store's own category counts, so correcting the same purchase twice does
+ * not, and a store somebody said to keep filing never counts again.
+ */
+export function noteCorrections(
+  input: { moved: readonly { merchant: string; amountCents: number; fromCategoryId: number | null }[]; toCategoryId: number; at: Date },
+  ctx: CategorizeContext,
+): SwitchedStore[] {
+  const switched: SwitchedStore[] = [];
+  const counted = new Set<string>();
+  for (const row of input.moved) {
+    const key = storeKey(row.merchant, ctx);
+    if (key === '' || counted.has(key)) continue;
+    const rule = storeRuleFor(row.merchant, row.amountCents, ctx);
+    if (rule === null || rule.ruleKind !== 'category' || rule.matchType !== 'exact' || isBounded(rule)) continue;
+    if (rule.categoryId === null || rule.categoryId !== row.fromCategoryId || rule.categoryId === input.toCategoryId) continue;
+    counted.add(key);
+    if (rulesOfStore(key, ctx).some((other) => other.corrections < 0)) continue;
+    const corrections = rule.corrections + 1;
+    if (corrections < CORRECTIONS_TO_SWITCH) {
+      setStoreRuleState(rule.id, { corrections });
+      continue;
+    }
+    switchToAsk({ key, fromCategoryId: rule.categoryId, at: input.at }, ctx);
+    switched.push({ key, name: storeName(row.merchant, ctx), fromCategoryId: rule.categoryId });
+  }
+  return switched;
+}
+
+/**
+ * "Keep filing as X": takes the app's switch back, for good. The store files as before, under the
+ * same author, and the app never switches it by itself again until somebody sets it anew.
+ */
+export function keepFiling(input: { viewer: Viewer; storeKey: string; at: Date }): { ok: boolean } {
+  if (isSelfScoped(input.viewer)) return { ok: false };
+  return getDb().transaction(() => {
+    const ctx = buildContext();
+    const key = input.storeKey.trim().toUpperCase();
+    const asks = rulesOfStore(key, ctx).find((rule) => rule.pattern === key && rule.ruleKind === 'always_ask' && rule.switchedFrom !== null);
+    const categoryId = asks?.switchedFrom ?? null;
+    if (asks === undefined || categoryId === null || categoryProblem(categoryId) !== null) return { ok: false };
+    const before = captureBefore({ rowIds: [], merchants: [key] }, ctx);
+    deleteRule(asks.id);
+    const written = upsertRuleFromCorrection({
+      pattern: key,
+      matchType: 'exact',
+      ruleKind: 'category',
+      categoryId,
+      createdBy: asks.createdBy,
+      actorRole: 'admin',
+      at: input.at,
+    });
+    if (!written.ok) return { ok: false };
+    setStoreRuleState(written.ruleId, { corrections: -1 });
+    recordChange({
+      userId: input.viewer.id,
+      kind: 'keep_filing',
+      label: `${storeNameOfKey(key, ctx)}: keeps filing as ${categoryName(categoryId)}`,
+      before,
+      at: input.at,
+    });
+    return { ok: true };
+  });
+}
+
+const seenKey = (userId: number) => `switched_seen:${userId}`;
+
+/** The stores the app made ask since this person last looked, newest first, for one line on Home. */
+export function switchedStores(viewer: Viewer): SwitchedStore[] {
+  if (isSelfScoped(viewer)) return [];
+  const seen = getSetting(seenKey(viewer.id)) ?? '';
+  const ctx = buildContext();
+  return ctx.rules
+    .filter((rule) => rule.ruleKind === 'always_ask' && rule.disabledAt === null && rule.switchedFrom !== null && rule.createdAt > seen)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.pattern.localeCompare(b.pattern))
+    .map((rule) => ({ key: rule.pattern, name: storeNameOfKey(rule.pattern, ctx), fromCategoryId: rule.switchedFrom as number }));
+}
+
+/** This person has seen the list. Each person has their own line, so one look never clears another's. */
+export function acknowledgeSwitched(viewer: Viewer, at: Date): void {
+  if (!isSelfScoped(viewer)) setSetting(seenKey(viewer.id), nowIso(at));
+}

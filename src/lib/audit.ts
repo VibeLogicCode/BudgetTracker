@@ -22,8 +22,8 @@ import { nowIso } from '@/lib/clock';
  * duplicate (src/lib/import/set-aside.ts). Both name the set_aside_rows record.
  */
 /**
- * v1.62.0: 'undo_bulk_action', a person taking back their own last bulk change
- * (src/lib/bulk-undo.ts). It names `transactions` with the smallest restored id, or
+ * v1.62.0: 'undo_bulk_action', a person taking back their own change (src/lib/changes.ts). It names
+ * `transactions` with the smallest restored id, or
  * `merchant_rules` with the smallest rule id when only rules came back.
  */
 /**

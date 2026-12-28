@@ -20,7 +20,6 @@ import { confirmCategory, setTransferFlag } from '@/lib/categorize/engine';
 import { tokenize } from '@/lib/categorize/normalize';
 import { setRecurringMarks, setRuleDisabledFlag, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { saveLoanRule } from '@/lib/loans';
-import { getSetting, setSetting } from '@/lib/settings';
 import { bulkSetAttribution } from '@/lib/transactions';
 
 let current: TestDb | null = null;
@@ -348,9 +347,7 @@ describe('bulk undo: refusals write nothing', () => {
     expect({ rows: rows(), rules: rules(), bayes: bayes() }).toEqual(state);
     expect(listAudit()).toEqual([]);
 
-    // Reading an expired record clears it.
     expect(lastBulkUndo(alex, TOO_LATE)).toBeNull();
-    expect(getSetting(`bulk_undo:${alex}`)).toBeNull();
   });
 
   it('is refused, with nothing changed, when a row was recategorized after the action', () => {
@@ -459,11 +456,10 @@ describe('bulk undo: one record per person', () => {
     const many = t.sqlite.transaction(() => Array.from({ length: BULK_UNDO_MAX_ROWS + 1 }, (_, n) => add('FUEL STOP 12', -100 - n)))();
 
     const before = captureBulkBefore({ ids: many });
-    expect(before).toEqual({ tooLarge: true });
+    expect(before.tooLarge).toBe(true);
     bulkSetAttribution(many, alex);
     expect(recordBulkUndo({ userId: alex, kind: 'person', label: 'Set Alex on 2,001 transactions.', before, at: AT })).toBe('too_large');
     expect(lastBulkUndo(alex, SOON)).toBeNull();
-    expect(getSetting(`bulk_undo:${alex}`)).toBeNull();
   });
 });
 
@@ -499,21 +495,13 @@ describe('bulk undo: a stored record past its caps reads as no undo', () => {
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [maple], () => categorize([maple], groceries, alex));
     expect(lastBulkUndo(alex, SOON)).not.toBeNull();
     const edit = (change: (record: Record<string, unknown>) => void) => {
-      const record = JSON.parse(getSetting(`bulk_undo:${alex}`) ?? '{}') as Record<string, unknown>;
+      const { undo } = current!.sqlite.prepare('select undo_json as undo from changes').get() as { undo: string };
+      const record = JSON.parse(undo) as Record<string, unknown>;
       change(record);
-      setSetting(`bulk_undo:${alex}`, JSON.stringify(record));
+      current!.sqlite.prepare('update changes set undo_json = ?').run(JSON.stringify(record));
     };
     return { alex, edit };
   }
-
-  it('an over-long label', () => {
-    const { alex, edit } = stored();
-    edit((record) => {
-      record.label = 'x'.repeat(BULK_UNDO_MAX_TEXT_CHARS + 1);
-    });
-    expect(lastBulkUndo(alex, SOON)).toBeNull();
-    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_NOTHING_ERROR });
-  });
 
   it('an over-long merchant or rule pattern', () => {
     const merchant = stored();
@@ -531,11 +519,10 @@ describe('bulk undo: a stored record past its caps reads as no undo', () => {
   });
 
   it('a time that is not an instant', () => {
-    const { alex, edit } = stored();
-    edit((record) => {
-      record.expiresAt = 'later';
-    });
+    const { alex } = stored();
+    current!.sqlite.prepare("update changes set at = 'later'").run();
     expect(lastBulkUndo(alex, SOON)).toBeNull();
+    expect(undoLastBulkAction({ viewer: household(alex), now: SOON })).toEqual({ ok: false, error: BULK_UNDO_EXPIRED_ERROR });
   });
 
   it('a long label is cut to the cap when written, so the change can still be undone', () => {
