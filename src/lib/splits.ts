@@ -264,7 +264,12 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
 
   getDb().transaction((tx) => {
     const parent = tx
-      .select({ amountCents: transactions.amountCents, isTransfer: transactions.isTransfer, categoryId: transactions.categoryId })
+      .select({
+        amountCents: transactions.amountCents,
+        isTransfer: transactions.isTransfer,
+        categoryId: transactions.categoryId,
+        source: transactions.categorizationSource,
+      })
       .from(transactions)
       .where(eq(transactions.id, txnId))
       .get();
@@ -273,9 +278,8 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
     if (parts.length === 0) {
       tx.delete(transactionSplits).where(eq(transactionSplits.txnId, txnId)).run();
 
-      // This write must stay UNCONDITIONAL -- do not fold it back into the categoryId===null
-      // branch below. The fingerprint consumer is evaluateBudgets() (src/lib/notify/evaluate/
-      // budget.ts), which short-circuits a whole tick when transactions(count, max(id),
+      // This write must stay UNCONDITIONAL -- do not fold it back into the branch below. The
+      // fingerprint consumer is evaluateBudgets() (src/lib/notify/evaluate/budget.ts), which short-circuits a whole tick when transactions(count, max(id),
       // max(updated_at)) + budgets(count, max(id)) are unchanged since the last evaluation.
       // Clearing a split on a row that already carried a category changes what every
       // aggregate reports for that category (its spend jumps from the split's own part back
@@ -288,11 +292,9 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
       // until some unrelated transaction happens to change the fingerprint first.
       tx.update(transactions).set({ updatedAt: at }).where(eq(transactions.id, txnId)).run();
 
-      // Design ruling 2 applies to clearing too: this gives the ENGINE (rules/Bayes) another
-      // look, exactly as if the row had just arrived, rather than teaching it anything. A
-      // row that already carries a real, confirmed category is left alone -- clearing a
-      // split must never silently blank out a categorization a person already confirmed.
-      if (parent.categoryId === null) {
+      // The row itself was never touched by the split, so it is as it was. Only a row split by a
+      // version before 2.0.0 carries a stamp with no category behind it: the engine looks at it anew.
+      if (parent.categoryId === null && parent.source === 'manual') {
         tx.update(transactions).set({ categorizationSource: 'none' }).where(eq(transactions.id, txnId)).run();
         runEngine([txnId]);
       }
@@ -364,16 +366,9 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
         .run();
     }
 
-    // Stamping 'manual' -- never a rule, never Bayes (ruling 2) -- is what pulls an
-    // auto-assigned-but-unconfirmed Bayes row out of the review queue: REVIEW_WHERE
-    // (engine.ts) treats source = 'bayes' as needing review. category_id itself is left
-    // exactly as it was: a split does not claim to know what "the" category of a
-    // multi-category transaction is, so it never invents or overwrites one. One
-    // consequence worth being explicit about: a transaction that was truly uncategorized
-    // (category_id NULL) before the split stays NULL after it, and REVIEW_WHERE's
-    // `isNull(categoryId)` branch means such a row stays in the review queue regardless of
-    // categorization_source -- only a row that already carried a category (rule- or
-    // Bayes-assigned) actually leaves the queue by being split.
-    tx.update(transactions).set({ categorizationSource: 'manual', newStore: false, updatedAt: at }).where(eq(transactions.id, txnId)).run();
+    // Nothing else on the row moves. Its parts are what take it out of Review (REVIEW_WHERE leaves
+    // out every row that has some), and without them it has to be back exactly as it waited: a
+    // guess, a new store, or no category at all.
+    tx.update(transactions).set({ updatedAt: at }).where(eq(transactions.id, txnId)).run();
   });
 }

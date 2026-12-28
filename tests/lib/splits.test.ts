@@ -5,7 +5,7 @@ import { buildSplitPersonFixture } from '../helpers/split-person-fixture';
 import { transactions, transactionSplits } from '@/db/schema';
 import { bulkSetAttribution } from '@/lib/transactions';
 import { REVIEW_WHERE } from '@/lib/categorize/engine';
-import { listRules } from '@/lib/categorize/rules';
+import { listRules, upsertRuleFromCorrection } from '@/lib/categorize/rules';
 import { normalizeMerchant } from '@/lib/categorize/normalize';
 import { archiveCategory } from '@/lib/categories';
 import { formatCents } from '@/lib/money';
@@ -108,7 +108,7 @@ describe('setTransactionSplits: happy paths', () => {
     // Binding rule: the parent's OWN category_id is left exactly as it was.
     const parent = parentRow(id);
     expect(parent.categoryId).toBe(groceries);
-    expect(parent.categorizationSource).toBe('manual');
+    expect(parent.categorizationSource).toBe('rule');
     expect(parent.updatedAt).not.toBe(SENTINEL_TIMESTAMP);
     expect(parent.amountCents).toBe(-10000); // untouched, still the original signed magnitude
 
@@ -280,12 +280,8 @@ describe('setTransactionSplits: validation', () => {
 });
 
 describe('setTransactionSplits: review queue interplay', () => {
-  // REVIEW_WHERE (engine.ts) is and(isTransfer=false, or(categoryId is null, source='bayes')).
-  // A split leaves the parent's category_id exactly as it was, so the ONLY fixture where
-  // stamping source='manual' actually flips REVIEW_WHERE to false is a row that was already
-  // sitting in the queue as an unconfirmed BAYES GUESS (category_id already non-null). A
-  // truly uncategorized row (category_id NULL) stays matched by the null-category disjunct
-  // regardless of source, split or not -- see the "clearing" test below for that case.
+  // REVIEW_WHERE (engine.ts) leaves out every row that has parts, so splitting needs to write
+  // nothing on the row itself, and taking the split away brings it back as it waited.
   it('a Bayes-guessed row leaves the review queue once it is split', () => {
     const { db, alice, add } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
@@ -306,7 +302,41 @@ describe('setTransactionSplits: review queue interplay', () => {
     expect(inReviewQueue(db, id)).toBe(false);
   });
 
-  it('clearing a split on an uncategorized row resets categorization_source to none and reruns the engine', () => {
+  it.each([
+    ['a guess', { category: 'Groceries', source: 'bayes', newStore: 0 }],
+    ['a new store', { category: 'Groceries', source: 'rule', newStore: 1 }],
+    ['one with no category', { category: null, source: 'none', newStore: 0 }],
+  ] as const)('split and then unsplit, %s waits exactly as it did', (_name, waits) => {
+    const { db, alice, add } = setup();
+    const [groceries, coffee] = [categoryIdByName(db, 'Groceries'), categoryIdByName(db, 'Coffee')];
+    const id = add({ amountCents: -10000, categoryId: waits.category === null ? null : groceries, source: waits.source });
+    db.run(sql`update transactions set new_store = ${waits.newStore}, confidence = ${waits.source === 'bayes' ? 2.5 : null} where id = ${id}`);
+    // A rule written since would file it now, but nobody asked for that.
+    upsertRuleFromCorrection({ pattern: 'GENERIC', matchType: 'contains', ruleKind: 'category', categoryId: coffee, createdBy: alice, actorRole: 'admin' });
+    const read = () => {
+      const { updatedAt: _at, ...row } = db.select().from(transactions).where(eq(transactions.id, id)).get()!;
+      return row;
+    };
+    const before = read();
+    expect(inReviewQueue(db, id)).toBe(true);
+    setTransactionSplits({ txnId: id, parts: [{ categoryId: groceries, amountCents: -7000 }, { categoryId: coffee, amountCents: -3000 }], userId: alice });
+    expect(inReviewQueue(db, id)).toBe(false);
+    setTransactionSplits({ txnId: id, parts: [], userId: alice });
+    expect(read()).toEqual(before);
+    expect(inReviewQueue(db, id)).toBe(true);
+  });
+
+  it('one split by the version before, which stamped it as filed by hand, goes back to waiting', () => {
+    const { db, alice, add } = setup();
+    const [groceries, coffee] = [categoryIdByName(db, 'Groceries'), categoryIdByName(db, 'Coffee')];
+    const id = add({ amountCents: -10000, categoryId: null, source: 'none' });
+    setTransactionSplits({ txnId: id, parts: [{ categoryId: groceries, amountCents: -7000 }, { categoryId: coffee, amountCents: -3000 }], userId: alice });
+    db.run(sql`update transactions set categorization_source = 'manual' where id = ${id}`);
+    setTransactionSplits({ txnId: id, parts: [], userId: alice });
+    expect(db.select().from(transactions).where(eq(transactions.id, id)).get()).toMatchObject({ categorizationSource: 'none', categoryId: null });
+  });
+
+  it('clearing a split on an uncategorized row leaves it uncategorized and in the queue', () => {
     const { db, alice, add } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     const coffee = categoryIdByName(db, 'Coffee');
@@ -328,8 +358,6 @@ describe('setTransactionSplits: review queue interplay', () => {
     const parent = db.select().from(transactions).where(eq(transactions.id, id)).get()!;
     expect(parent.categorizationSource).toBe('none');
     expect(parent.categoryId).toBeNull();
-    // Nothing in the seeded db matches this merchant, so the reran engine leaves it
-    // uncategorized -- and, critically, still inside the review queue it started in.
     expect(inReviewQueue(db, id)).toBe(true);
   });
 
@@ -350,10 +378,8 @@ describe('setTransactionSplits: review queue interplay', () => {
     setTransactionSplits({ txnId: id, parts: [], userId: alice });
 
     const parent = db.select().from(transactions).where(eq(transactions.id, id)).get()!;
-    // category_id was never null, so the "give the engine another shot" branch never fires;
-    // the row keeps the manual stamp the split itself applied rather than being reset.
     expect(parent.categoryId).toBe(groceries);
-    expect(parent.categorizationSource).toBe('manual');
+    expect(parent.categorizationSource).toBe('rule');
   });
 
   it('clearing a split still bumps updated_at even when category_id is not null (the budget-evaluator fingerprint depends on this)', () => {
@@ -378,15 +404,14 @@ describe('setTransactionSplits: review queue interplay', () => {
     setTransactionSplits({ txnId: id, parts: [], userId: alice });
 
     const parent = db.select().from(transactions).where(eq(transactions.id, id)).get()!;
-    // category_id was never null, so categorization_source stays exactly as the split left it
-    // (see the test above) -- but updated_at MUST move regardless. evaluateBudgets()'s
+    // Nothing else on the row moves (see the test above) -- but updated_at MUST. evaluateBudgets()'s
     // fingerprint (src/lib/notify/evaluate/budget.ts) is built from
     // max(transactions.updated_at); that is the ONLY column that changes when a split is
     // cleared off a row that already carried a category, so if this stays stale the evaluator
     // can silently miss a budget that just went over (see the end-to-end reproduction in
     // tests/lib/notify/evaluate/budget.test.ts).
     expect(parent.categoryId).toBe(groceries);
-    expect(parent.categorizationSource).toBe('manual');
+    expect(parent.categorizationSource).toBe('rule');
     expect(parent.updatedAt).not.toBe(SENTINEL_TIMESTAMP);
   });
 });

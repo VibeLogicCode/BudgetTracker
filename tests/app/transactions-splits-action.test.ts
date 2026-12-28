@@ -94,7 +94,7 @@ describe('saveSplitsAction', () => {
     const parent = sqlite.prepare('select categorization_source as source from transactions where id = ?').get(id) as {
       source: string;
     };
-    expect(parent.source).toBe('manual');
+    expect(parent.source).toBe('none'); // the row itself is left as it was
   });
 
   /** Spec 2026-10-21 (fix from Budgets) §2.5: a card-row fix changes the figures Budgets, Dashboard and Reports show. */

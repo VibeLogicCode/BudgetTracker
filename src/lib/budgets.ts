@@ -417,7 +417,7 @@ export interface CategoryTransactionRow {
   amountCents: number;
   /** The text rules match on: names the filing rule and prefills Always ask. */
   normalizedMerchant: string;
-  /** The transaction's own source; 'rule' is what the card calls out. A split part's parent is always 'manual'. */
+  /** The transaction's own source; 'rule' is what the card calls out. A split part is always 'manual': a person made it. */
   source: 'rule' | 'bayes' | 'manual' | 'none';
   /** transaction_splits.id for a part, null for an unsplit row. A part's parts are its categorization: the card offers Edit split, not Change category. */
   splitId: number | null;
@@ -495,7 +495,7 @@ export function categoryTransactions(
       merchant: descriptionFor(viewerScope),
       amountCents: EFFECTIVE_AMOUNT,
       normalizedMerchant: transactions.normalizedMerchant,
-      source: transactions.categorizationSource,
+      source: sql<CategoryTransactionRow['source']>`case when ${transactionSplits.id} is null then ${transactions.categorizationSource} else 'manual' end`,
       splitId: transactionSplits.id,
       parentAmountCents: viewerScope === null ? transactions.amountCents : scopedAmountSql(viewerScope),
     })

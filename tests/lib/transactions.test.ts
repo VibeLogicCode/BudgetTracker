@@ -1005,6 +1005,24 @@ describe('listTransactions sorting (v1.26.0 Lane 2 item 1)', () => {
     expect(listTransactions({ sort: 'category', direction: 'desc' }, VIEWER).rows.map((r) => r.rawDescription)).toEqual(['MARKET', 'CAFE', 'MYSTERY']);
   });
 
+  it('a split row was sorted by hand, whatever filed it before the split', () => {
+    const { db, alice, add } = setup();
+    const groceries = categoryIdByName(db, 'Groceries');
+    const split = add({ description: 'MARKET', amountCents: -1000, categoryId: groceries, source: 'rule' });
+    const ruled = add({ description: 'CAFE', categoryId: groceries, source: 'rule' });
+    const typed = add({ description: 'KIOSK', categoryId: groceries, source: 'manual' });
+    setTransactionSplits({
+      txnId: split,
+      parts: [
+        { categoryId: groceries, amountCents: -600 },
+        { categoryId: categoryIdByName(db, 'Coffee'), amountCents: -400 },
+      ],
+      userId: alice,
+    });
+    expect(listTransactions({ source: 'rule' }, VIEWER).rows.map((r) => r.id)).toEqual([ruled]);
+    expect(listTransactions({ source: 'manual' }, VIEWER).rows.map((r) => r.id).sort((a, b) => a - b)).toEqual([split, typed]);
+  });
+
   it('a split row sorts by the category the LIST shows for it, which is its own column', () => {
     const { db, alice, add } = setup();
     add({ description: 'CAFE', categoryId: categoryIdByName(db, 'Coffee'), source: 'manual' });

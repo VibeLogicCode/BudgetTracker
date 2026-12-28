@@ -680,7 +680,12 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
   // `{ source: 'rule', importId: 7 }` is the audit view's whole query) rather than being a second
   // entry point with its own rules. See their own doc comments on TransactionFilter above for why
   // import_id and not transaction_imports.
-  if (filter.source !== undefined) clauses.push(eq(transactions.categorizationSource, filter.source));
+  // A split row was sorted by hand whatever its own column says: splitting leaves the column alone.
+  if (filter.source !== undefined) {
+    const hasSplits = sql`exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`;
+    const fromColumn = eq(transactions.categorizationSource, filter.source);
+    clauses.push(filter.source === 'manual' ? sql`(${fromColumn} or ${hasSplits})` : sql`(${fromColumn} and not ${hasSplits})`);
+  }
   if (typeof filter.importId === 'number') clauses.push(eq(transactions.importId, filter.importId));
   // v1.62.0: a string, `''` included -- the no-merchant-name group is a real group.
   if (typeof filter.merchantExact === 'string') clauses.push(eq(transactions.normalizedMerchant, filter.merchantExact));

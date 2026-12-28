@@ -43,16 +43,10 @@ import { nowIso } from '@/lib/clock';
  * Defect 3 (final pre-release review, 2026-08-22, worse than either above): clearCategory was
  * the one sibling of confirmCategory/setTransferFlag that never got this guard, even though it
  * is reachable through the OTHER half of the very same setCategoryAction if/else that defect 2
- * closed one branch of. setTransactionSplits stamps categorization_source = 'manual' on the
- * parent when splitting (so the row leaves the review queue) but, by design ruling 2, never
- * calls train() -- so a split parent that a rule or Bayes had already categorized carries
- * 'manual' with NO training behind it, breaking the invariant clearCategory's untrain() relied
- * on (that 'manual' + a real category_id means THIS row's own tokens were trained). Calling
- * clearCategory on such a row untrains someone ELSE's real training at the shared merchant
- * (e.g. another, unsplit transaction at the same merchant that was legitimately confirmed) and
- * unconditionally deletes that merchant's exact category rule too -- neither of which this
- * split row ever earned. clearCategory now gets the identical guard: refuse outright and write
- * nothing for a transaction that has splits.
+ * closed one branch of. Calling clearCategory on a split row once untrained someone ELSE's real
+ * training at the shared merchant and deleted that merchant's exact category rule too -- neither
+ * of which this split row ever earned. clearCategory has the identical guard: refuse outright and
+ * write nothing for a transaction that has splits.
  */
 
 let current: TestDb | null = null;
@@ -165,10 +159,8 @@ describe('clearCategory refuses a split transaction (defect 3 fix, the third sib
   /**
    * T1 confirms 'groceries' at a merchant -- real training: docCount 1, one bayes_tokens row
    * per distinct token in the normalized merchant. T2 is a SEPARATE transaction at the SAME
-   * merchant, given the same category as if Bayes had guessed it, then split -- which stamps
-   * ITS parent 'manual' (setTransactionSplits, ruling 2) without ever training it. This is the
-   * reviewer's exact reproduction shape: calling clearCategory on T2 must never be able to
-   * untrain what T1 actually earned.
+   * merchant, given the same category as if Bayes had guessed it, then split without ever being
+   * trained: calling clearCategory on T2 must never be able to untrain what T1 actually earned.
    */
   function setupSharedMerchantScenario() {
     const { db, alice, add, readTxn } = setup();
@@ -219,7 +211,7 @@ describe('clearCategory refuses a split transaction (defect 3 fix, the third sib
     const { alice, groceries, t2, readTxn } = setupSharedMerchantScenario();
     const beforeTxn = readTxn(t2);
     const beforeSplits = getSplits(t2);
-    expect(beforeTxn).toMatchObject({ category_id: groceries, categorization_source: 'manual' });
+    expect(beforeTxn).toMatchObject({ category_id: groceries, categorization_source: 'bayes' });
 
     // deleteRule: true — this test is about the split guard itself, not the delete decision.
     expect(clearCategory({ transactionId: t2, userId: alice, deleteRule: true })).toBe(false);

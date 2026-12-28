@@ -137,7 +137,7 @@ describe('rerunEngine never touches a split transaction, even one a transfer rul
     const targetRow = parentRow(target);
     expect(targetRow.isTransfer).toBe(false);
     expect(targetRow.categoryId).toBeNull();
-    expect(targetRow.categorizationSource).toBe('manual'); // stamped by the split; the engine never ran on it
+    expect(targetRow.categorizationSource).toBe('none'); // the split leaves it alone, and the engine never ran on it
     expect(getSplits(target)).toHaveLength(2); // the parts themselves are never touched either
 
     // The control proves the rule genuinely matches this merchant -- and that the new
@@ -161,10 +161,7 @@ describe('clearing a split restores normal engine behaviour', () => {
     setTransactionSplits({ txnId: target, parts: [], userId: alice });
 
     expect(getSplits(target)).toHaveLength(0);
-    // The clear path resets an uncategorized row's source to 'none' and reruns the engine
-    // (src/lib/splits.ts); nothing in this seeded db matches "UNCATEGORIZED SHOP", so it
-    // stays genuinely uncategorized -- and, critically, is visible again everywhere it
-    // should be.
+    // Back as it was before the split, and visible again everywhere it should be.
     expect(parentRow(target)).toMatchObject({ categoryId: null, categorizationSource: 'none' });
 
     expect(reviewQueueIds().sort(byId)).toEqual([target, control].sort(byId));
