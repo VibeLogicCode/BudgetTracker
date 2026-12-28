@@ -9,6 +9,7 @@ import { isRestorePending } from '@/lib/backup/restore';
 import { notifyCanadianPackUpdateAvailable } from '@/lib/canadian-pack';
 import { purgeChanges } from '@/lib/changes';
 import { readEnv } from '@/lib/env';
+import { forgetKeptDuplicates } from '@/lib/import/set-aside';
 import { adminUserIds, hasAnyEnabledTarget } from '@/lib/notify/config';
 import { runScheduledEvaluation } from '@/lib/notify/evaluate';
 import { countPendingOutbox, expireStalePending, pumpOutbox } from '@/lib/notify/outbox';
@@ -78,6 +79,7 @@ export function runNightlyTick(now: Date = new Date()): void {
   }
   try {
     purgeChanges(now);
+    forgetKeptDuplicates(now);
   } catch (error) {
     console.error('[changes] clearing old changes failed', error);
   }

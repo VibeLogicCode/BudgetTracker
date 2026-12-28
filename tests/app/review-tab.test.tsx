@@ -16,6 +16,9 @@ const actions = vi.hoisted(() => ({
   dismissPair: vi.fn(),
   keepBoth: vi.fn(),
   dropOne: vi.fn(),
+  undoNo: vi.fn(),
+  undoKeep: vi.fn(),
+  undoDrop: vi.fn(),
   loadPanel: vi.fn(),
 }));
 vi.mock('@/app/(app)/transactions/review/review-actions', () => ({
@@ -24,6 +27,9 @@ vi.mock('@/app/(app)/transactions/review/review-actions', () => ({
   setReviewPersonAction: actions.person,
   setReviewNextTimeAction: actions.next,
   recentChangesAction: actions.recent,
+  undoNotATransferAction: actions.undoNo,
+  undoKeepBothAction: actions.undoKeep,
+  undoDeleteOneAction: actions.undoDrop,
 }));
 vi.mock('@/app/(app)/transactions/transfer-pair-actions', () => ({
   confirmTransferPairAction: actions.confirmPair,
@@ -66,6 +72,8 @@ const categories = [
 const READ_AT = '2026-03-10T14:00:00.000Z';
 const FILED_AT = '2026-03-10T14:01:00.000Z';
 const READ_AGAIN_AT = '2026-03-10T14:01:01.000Z';
+const UNDONE_AT = '2026-03-10T14:02:00.000Z';
+const READ_LAST_AT = '2026-03-10T14:02:01.000Z';
 
 let nextId = 1;
 const row = (over: Partial<ReviewRow> = {}): ReviewRow => ({
@@ -141,7 +149,10 @@ function filesAll() {
 beforeEach(() => {
   nextId = 1;
   filesAll();
-  for (const action of [actions.undo, actions.person, actions.next, actions.dismissPair, actions.keepBoth, actions.dropOne]) action.mockResolvedValue({});
+  for (const action of [actions.undo, actions.person, actions.next, actions.confirmPair, actions.dismissPair, actions.keepBoth, actions.dropOne]) {
+    action.mockReset().mockResolvedValue({ at: FILED_AT });
+  }
+  for (const action of [actions.undoNo, actions.undoKeep, actions.undoDrop]) action.mockReset().mockResolvedValue({ at: UNDONE_AT });
 });
 afterEach(() => {
   cleanup();
@@ -534,6 +545,7 @@ describe('what is decided first', () => {
     accountName: 'Chequing',
     origin: 'csv',
     twin: { id: 60, date: '2026-03-08', description: 'MAPLE GROCER', amountCents: -4217, origin: 'manual', personName: null },
+    heldAt: '2026-03-09T09:00:00.000Z',
     mayDelete: true,
     ...over,
   });
@@ -553,29 +565,71 @@ describe('what is decided first', () => {
     expect(screen.getByRole('button', { name: /^Yes, a transfer/ })).toBeDefined();
   });
 
-  it('drops a pair that is no transfer, and shows a refusal beside its question', async () => {
+  const names = () => [...screen.getByRole('group', { name: 'Decide first' }).querySelectorAll('p.font-semibold')].map((name) => name.textContent);
+  const second: TransferPair = { out: side({ id: 44, date: '2026-03-07' }), in: side({ id: 45, accountName: 'Holiday fund', date: '2026-03-07', amountCents: 50000 }) };
+  const waiting = { pairs: [pair, second], held: [held(), held({ id: 6, description: 'LAKE OUTFITTERS', mayDelete: false, twin: null })] };
+  const inOrder = ['Chequing to Savings', 'Chequing to Holiday fund', 'MAPLE GROCER 12', 'LAKE OUTFITTERS'];
+
+  it('says what each two entries look like, and offers Delete only to whoever may', () => {
+    show(waiting);
+    expect(names()).toEqual(inOrder);
+    expect(screen.getByRole('group', { name: 'Decide first' }).textContent).toContain('Looks like MAPLE GROCER on Mar 8, added by hand');
+    expect(screen.queryByRole('button', { name: /^Delete this one: LAKE/ })).toBeNull();
+  });
+
+  it.each([
+    { press: /^No: .*Savings$/, action: actions.dismissPair, sent: { outId: '40', inId: '41' }, said: 'Not a move between your accounts. Both stay as they are.', undo: actions.undoNo, back: { outId: 40, inId: 41 } },
+    { press: /^Keep both: MAPLE/, action: actions.keepBoth, sent: { setAsideId: '5' }, said: 'Kept both, so this one is counted too.', undo: actions.undoKeep, back: { setAsideId: 5 } },
+    { press: /^Keep it: LAKE/, action: actions.keepBoth, sent: { setAsideId: '6' }, said: 'Kept, so it is counted now.', undo: actions.undoKeep, back: { setAsideId: 6 } },
+    { press: /^Delete this one: MAPLE/, action: actions.dropOne, sent: { setAsideId: '5' }, said: 'Deleted. Later imports leave it out too.', undo: actions.undoDrop, back: { setAsideId: 5 } },
+  ])('$said It stays in place, and Undo asks again', async ({ press: answer, action, sent: fields, said, undo, back }) => {
+    const confirm = vi.spyOn(window, 'confirm');
+    const { reread, rerender } = show(waiting);
+    await press(answer);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(form(action)).toEqual(fields);
+    const gone = 'outId' in back ? { ...waiting, pairs: [second] } : { ...waiting, held: waiting.held.filter((row) => row.id !== back.setAsideId) };
+    reread(gone);
+    expect(names()).toEqual(inOrder);
+    expect(screen.getByRole('group', { name: 'Decide first' }).textContent).toContain(said);
+    expect(spoken()[0]).toBe(said);
+    expect(screen.queryByRole('button', { name: answer })).toBeNull();
+    expect(document.activeElement?.textContent).toBe('Undo');
+
+    await press(/^Undo: /);
+    expect(undo).toHaveBeenCalledExactlyOnceWith(back);
+    expect(names()).toEqual(inOrder);
+    expect(screen.getByRole('button', { name: answer })).toBeDefined();
+    rerender(<ReviewTab data={data({ ...waiting, at: READ_LAST_AT })} people={people} categories={categories} />);
+    expect(names()).toEqual(inOrder);
+    expect(screen.queryByRole('button', { name: /^Undo: / })).toBeNull();
+  });
+
+  it('shows a refusal beside its question or its answer, and keeps both', async () => {
     show({ pairs: [pair] });
     actions.dismissPair.mockResolvedValueOnce({ error: 'That pair has changed.' });
     await press(/^No: /);
-    expect(screen.getByText('That pair has changed.')).toBeDefined();
+    expect(screen.getByRole('alert').textContent).toContain('That pair has changed.');
     await press(/^No: /);
-    expect(screen.queryByRole('group', { name: 'Decide first' })).toBeNull();
-    expect(screen.getByText('All caught up')).toBeDefined();
+    actions.undoNo.mockResolvedValueOnce({ error: UNDO_STALE_ERROR });
+    await press(/^Undo: /);
+    expect(screen.getByRole('alert').textContent).toContain(UNDO_STALE_ERROR);
+    expect(screen.getByRole('button', { name: /^Undo: / })).toBeDefined();
   });
 
-  it('keeps both or deletes one, asking first, and only for whoever may delete it', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-    show({ held: [held(), held({ id: 6, description: 'LAKE OUTFITTERS', mayDelete: false, twin: null })] });
-    expect(screen.getByRole('group', { name: 'Decide first' }).textContent).toContain('Looks like MAPLE GROCER on Mar 8, added by hand');
-    expect(screen.queryByRole('button', { name: /^Delete this one: LAKE/ })).toBeNull();
+  it('Clear puts the answers away and leaves the questions', async () => {
+    const { reread } = show({ held: waiting.held });
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
     await press(/^Delete this one: MAPLE/);
-    expect(actions.dropOne).not.toHaveBeenCalled();
-    await press(/^Delete this one: MAPLE/);
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(form(actions.dropOne)).toEqual({ setAsideId: '5' });
+    await press('Clear');
+    expect(names()).toEqual(['LAKE OUTFITTERS']);
     await press(/^Keep it: LAKE/);
-    expect(form(actions.keepBoth)).toEqual({ setAsideId: '6' });
+    expect(screen.getByText('All caught up')).toBeDefined();
+    await press('Clear');
     expect(screen.queryByRole('group', { name: 'Decide first' })).toBeNull();
+    // Somebody else undid it: the newest read is what is true.
+    reread({ held: [held()] });
+    expect(names()).toEqual(['MAPLE GROCER 12']);
   });
 });
 

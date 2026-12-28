@@ -24,18 +24,22 @@ function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 }
 
-describe('MUST-13.16: exactly one place deletes a transaction row', () => {
-  it('is undoImport, which must reverse the loan links first', () => {
+describe('MUST-13.16: a transaction is deleted in as few places as possible', () => {
+  it('by undoImport and the undo of Keep both, which reverse the loan links first', () => {
     const sites = srcFiles()
       .filter((file) => /(?<![.\w])tx\.delete\(transactions\)/.test(stripComments(fs.readFileSync(file, 'utf8'))))
       .map((file) => path.relative(root, file).replace(/\\/g, '/'));
     expect(
       sites,
-      'A second transaction-delete path must call reverseLoanLinksForTransactions() BEFORE the delete: the ON DELETE CASCADE removes the link rows, but a cascade cannot restore a balance.',
-    ).toEqual(['src/lib/import/commit.ts']);
+      'Another transaction-delete path must call reverseLoanLinksForTransactions() BEFORE the delete: the ON DELETE CASCADE removes the link rows, but a cascade cannot restore a balance.',
+    ).toEqual(['src/lib/import/commit.ts', 'src/lib/import/set-aside.ts']);
 
-    const commit = read('src/lib/import/commit.ts');
-    expect(commit.indexOf('reverseLoanLinksForTransactions')).toBeLessThan(commit.indexOf('tx.delete(transactions)'));
+    for (const site of sites) {
+      const source = stripComments(read(site));
+      const reversal = source.indexOf('reverseLoanLinksForTransactions(');
+      expect(reversal, site).toBeGreaterThan(-1);
+      expect(reversal, site).toBeLessThan(source.indexOf('tx.delete(transactions)'));
+    }
   });
 });
 

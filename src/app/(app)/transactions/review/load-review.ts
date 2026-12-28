@@ -36,6 +36,7 @@ export function loadReview(viewer: Viewer, now: Date): ReviewData {
       accountName: row.accountName,
       origin: row.origin,
       twin: row.candidate,
+      heldAt: row.createdAt,
       mayDelete: canActOnOwner(row.attributedUserId, viewer),
     })),
   };

@@ -69,7 +69,7 @@ describe('confirmTransferPairAction', () => {
   it('marks both rows, records an undo, saves no rule and revalidates the money pages', async () => {
     const { t, alex, form, flags } = setup();
     const result = await confirmTransferPairAction({}, form());
-    expect(result).toEqual({ message: 'Marked 2 transactions as a transfer pair.', changeId: newestChange(alex)?.id });
+    expect(result).toEqual({ message: 'Marked 2 transactions as a transfer pair.', changeId: newestChange(alex)?.id, at: newestChange(alex)?.at });
     expect(flags().map((row) => row.v)).toEqual([1, 1]);
     expect(t.sqlite.prepare('select count(*) as n from merchant_rules').get()).toEqual({ n: 0 });
     expect(newest(alex)?.rowIds).toHaveLength(2);
@@ -84,6 +84,7 @@ describe('confirmTransferPairAction', () => {
     expect(result).toEqual({
       message: 'Marked 1 transaction as a transfer; the other side already was one.',
       changeId: newestChange(alex)?.id,
+      at: newestChange(alex)?.at,
     });
     expect(flags().map((row) => row.v)).toEqual([1, 1]);
     expect(newest(alex)).toMatchObject({ rowIds: [out], label: 'Marked 1 transaction as a transfer; the other side already was one.' });
@@ -118,7 +119,7 @@ describe('dismissTransferPairAction', () => {
     const { out, inc, form, flags } = setup();
     const result = await dismissTransferPairAction({}, form());
     expect(result.error).toBeUndefined();
-    expect(getSetting(dismissalKey(out, inc))).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(getSetting(dismissalKey(out, inc))).toBe(result.at);
     expect(flags().map((row) => row.v)).toEqual([0, 0]);
   });
 

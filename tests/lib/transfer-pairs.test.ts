@@ -3,15 +3,16 @@ import { sql } from 'drizzle-orm';
 import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { listAudit } from '@/lib/audit';
 import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
-import { captureBefore, recordChange, undoChange } from '@/lib/changes';
+import { captureBefore, recordChange, undoChange, UNDO_EXPIRED_ERROR, UNDO_NOTHING_ERROR } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
-import { getSetting } from '@/lib/settings';
+import { getSetting, setSetting } from '@/lib/settings';
 import {
   confirmTransferPair,
   dismissTransferPair,
   dismissalKey,
   suggestTransferPairs,
   TRANSFER_PAIR_STALE_ERROR,
+  undoDismissTransferPair,
 } from '@/lib/transfer-pairs';
 
 let current: TestDb | null = null;
@@ -199,16 +200,16 @@ describe('suggestTransferPairs', () => {
     const out = add(chequing, -50000, { date: '2026-03-09' });
     const first = add(savings, 50000, { date: '2026-03-09' });
     const second = add(savings, 50000, { date: '2026-03-11' });
-    expect(dismissTransferPair({ outId: out, inId: first, viewer, on: '2026-03-12' })).toEqual({ ok: true });
-    expect(getSetting(dismissalKey(out, first))).toBe('2026-03-12');
+    expect(dismissTransferPair({ outId: out, inId: first, viewer, at: AT })).toEqual({ ok: true });
+    expect(getSetting(dismissalKey(out, first))).toBe(nowIso(AT));
     expect(suggestTransferPairs(viewer).pairs.map((p) => [p.out.id, p.in.id])).toEqual([[out, second]]);
     expect(suggestTransferPairs(viewer).pairs.map((p) => [p.out.id, p.in.id])).toEqual([[out, second]]);
 
     t.sqlite.prepare('delete from transactions where id = ?').run(first);
     const other = add(savings, 50000, { date: '2026-03-10' });
-    dismissTransferPair({ outId: out, inId: other, viewer, on: '2026-03-12' });
+    dismissTransferPair({ outId: out, inId: other, viewer, at: AT });
     expect(getSetting(dismissalKey(out, first))).toBeNull();
-    expect(getSetting(dismissalKey(out, other))).toBe('2026-03-12');
+    expect(getSetting(dismissalKey(out, other))).toBe(nowIso(AT));
   });
 
   it('stores nothing for ids that are missing or rows that are not a pair candidate', () => {
@@ -216,9 +217,46 @@ describe('suggestTransferPairs', () => {
     const out = add(chequing, -50000, { date: '2026-03-09' });
     const unequal = add(savings, 40000, { date: '2026-03-09' });
     const before = t.sqlite.prepare('select count(*) as n from settings').get();
-    expect(dismissTransferPair({ outId: out, inId: unequal, viewer, on: '2026-03-12' })).toEqual({ ok: false, error: TRANSFER_PAIR_STALE_ERROR });
-    expect(dismissTransferPair({ outId: out, inId: 99999, viewer, on: '2026-03-12' })).toEqual({ ok: false, error: TRANSFER_PAIR_STALE_ERROR });
+    expect(dismissTransferPair({ outId: out, inId: unequal, viewer, at: AT })).toEqual({ ok: false, error: TRANSFER_PAIR_STALE_ERROR });
+    expect(dismissTransferPair({ outId: out, inId: 99999, viewer, at: AT })).toEqual({ ok: false, error: TRANSFER_PAIR_STALE_ERROR });
     expect(t.sqlite.prepare('select count(*) as n from settings').get()).toEqual(before);
+  });
+});
+
+describe('undoDismissTransferPair', () => {
+  const later = (minutes: number, seconds = 0) => new Date(AT.getTime() + (minutes * 60 + seconds) * 1000);
+  function dismissed() {
+    const s = setup();
+    const pair = { outId: s.add(s.chequing, -50000), inId: s.add(s.savings, 50000) };
+    expect(dismissTransferPair({ ...pair, viewer: s.viewer, at: AT })).toEqual({ ok: true });
+    expect(suggestTransferPairs(s.viewer).total).toBe(0);
+    return { ...s, pair };
+  }
+
+  it('asks about the pair again, for 15 minutes and once', () => {
+    const { pair, viewer } = dismissed();
+    expect(undoDismissTransferPair({ ...pair, viewer, at: later(15, 1) })).toEqual({ ok: false, error: UNDO_EXPIRED_ERROR });
+    expect(suggestTransferPairs(viewer).total).toBe(0);
+    expect(undoDismissTransferPair({ ...pair, viewer, at: later(15) })).toEqual({ ok: true });
+    expect(getSetting(dismissalKey(pair.outId, pair.inId))).toBeNull();
+    expect(suggestTransferPairs(viewer).pairs.map((one) => [one.out.id, one.in.id])).toEqual([[pair.outId, pair.inId]]);
+    expect(undoDismissTransferPair({ ...pair, viewer, at: later(15) })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
+  });
+
+  it('refuses a self-only member, and a pair that is none any more', () => {
+    const { t, sam, pair, viewer } = dismissed();
+    const member: Viewer = { id: sam, role: 'member', visibility: 'self' };
+    expect(undoDismissTransferPair({ ...pair, viewer: member, at: AT })).toEqual({ ok: false, error: NOT_YOURS_ERROR });
+    t.sqlite.prepare("update transactions set date = '2026-03-30' where id = ?").run(pair.inId);
+    expect(undoDismissTransferPair({ ...pair, viewer, at: AT })).toEqual({ ok: false, error: TRANSFER_PAIR_STALE_ERROR });
+    expect(getSetting(dismissalKey(pair.outId, pair.inId))).toBe(nowIso(AT));
+  });
+
+  it('keeps an answer from before the time was stored, and cannot undo it', () => {
+    const { pair, viewer } = dismissed();
+    setSetting(dismissalKey(pair.outId, pair.inId), '2026-03-12');
+    expect(suggestTransferPairs(viewer).total).toBe(0);
+    expect(undoDismissTransferPair({ ...pair, viewer, at: new Date('2026-03-12T00:05:00.000Z') })).toEqual({ ok: false, error: UNDO_EXPIRED_ERROR });
   });
 });
 

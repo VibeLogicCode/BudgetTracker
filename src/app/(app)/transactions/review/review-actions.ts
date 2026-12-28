@@ -7,8 +7,10 @@ import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { setNextTime } from '@/lib/categorize/next-time';
 import { recentChanges, undoChanges } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
+import { undoDismissSetAsideRow, undoReleaseSetAsideRow } from '@/lib/import/set-aside';
 import { fileReview, type FileItem } from '@/lib/review';
 import { editRows } from '@/lib/row-edits';
+import { undoDismissTransferPair } from '@/lib/transfer-pairs';
 import { z } from '@/lib/zod';
 import { revalidateTransactionPages } from '../revalidate';
 import { NO_STORE_KEY, type Done, type Filed, type RecentChange, type Refused } from './types';
@@ -41,6 +43,8 @@ const fileSchema = z.object({
     .refine((items) => items.reduce((sum, item) => sum + item.rowIds.length, 0) <= MAX_ROWS),
 });
 const undoSchema = z.object({ changeIds: ids(MAX_CHANGES), withLater: z.boolean() });
+const pairSchema = z.object({ outId: id, inId: id });
+const heldSchema = z.object({ setAsideId: id });
 const peopleSchema = z.object({ rowIds: ids(MAX_ROWS), personId: id.nullable() });
 const nextTimeSchema = z.object({
   storeKey: z
@@ -87,9 +91,49 @@ export async function undoReviewAction(input: { changeIds: number[]; withLater: 
   const parsed = undoSchema.safeParse(input);
   if (!parsed.success) return INVALID;
 
-  const result = undoChanges({ viewer: who.user, ...parsed.data, now: new Date() });
+  const at = new Date();
+  const result = undoChanges({ viewer: who.user, ...parsed.data, now: at });
   revalidateTransactionPages();
-  return result.ok ? {} : { error: result.error };
+  return result.ok ? { at: nowIso(at) } : { error: result.error };
+}
+
+/** Takes back "No" on a possible transfer. */
+export async function undoNotATransferAction(input: { outId: number; inId: number }): Promise<Done | Refused> {
+  const who = await reviewer();
+  if ('error' in who) return who;
+  const parsed = pairSchema.safeParse(input);
+  if (!parsed.success) return INVALID;
+
+  const at = new Date();
+  const result = undoDismissTransferPair({ ...parsed.data, viewer: who.user, at });
+  revalidateTransactionPages();
+  return result.ok ? { at: nowIso(at) } : { error: result.error };
+}
+
+/** Takes back "Keep both": the purchase it added goes, and is held back again. */
+export async function undoKeepBothAction(input: { setAsideId: number }): Promise<Done | Refused> {
+  const who = await reviewer();
+  if ('error' in who) return who;
+  const parsed = heldSchema.safeParse(input);
+  if (!parsed.success) return INVALID;
+
+  const at = new Date();
+  const result = undoReleaseSetAsideRow({ id: parsed.data.setAsideId, viewer: who.user, at });
+  revalidateTransactionPages();
+  return 'ok' in result ? { at: nowIso(at) } : { error: result.error };
+}
+
+/** Takes back "Delete this one": the purchase is held back again. */
+export async function undoDeleteOneAction(input: { setAsideId: number }): Promise<Done | Refused> {
+  const who = await reviewer();
+  if ('error' in who) return who;
+  const parsed = heldSchema.safeParse(input);
+  if (!parsed.success) return INVALID;
+
+  const at = new Date();
+  const result = undoDismissSetAsideRow({ id: parsed.data.setAsideId, viewer: who.user, at });
+  revalidateTransactionPages();
+  return 'ok' in result ? { at: nowIso(at) } : { error: result.error };
 }
 
 /** The person of purchases that are filed already. */

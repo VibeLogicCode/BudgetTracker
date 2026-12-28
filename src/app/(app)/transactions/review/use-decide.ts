@@ -3,115 +3,149 @@
 import { useState } from 'react';
 import type { TransferPair } from '@/lib/transfer-pairs';
 // Relative, not `@/`: the client-bundle guard cannot tell a 'use server' file from a database module.
-import { dismissPossibleDuplicateAction, keepPossibleDuplicateAction, type ActionState } from '../actions';
+import { dismissPossibleDuplicateAction, keepPossibleDuplicateAction } from '../actions';
 import { confirmTransferPairAction, dismissTransferPairAction } from '../transfer-pair-actions';
 import { NO_ANSWER } from '../words';
-import { undoReviewAction } from './review-actions';
+import { undoDeleteOneAction, undoKeepBothAction, undoNotATransferAction, undoReviewAction } from './review-actions';
 import type { HeldRow, ReviewData } from './types';
 
-export const pairKey = (pair: TransferPair): string => `pair:${pair.out.id}:${pair.in.id}`;
-export const heldKey = (row: HeldRow): string => `held:${row.id}`;
+export type Question = { kind: 'pair'; pair: TransferPair } | { kind: 'held'; row: HeldRow };
 
-export interface MarkedPair {
-  pair: TransferPair;
+/** What the server said; `at` is when it did it, by its own clock. */
+interface Reply {
+  error?: string;
+  at?: string;
+}
+type Call<T extends Reply = Reply> = () => Promise<T>;
+
+export interface Answer {
+  /** What happened, in one line. */
+  said: string;
   /** Null when there is nothing to undo. */
-  changeId: number | null;
+  undo: Call | null;
 }
 
-type Answer = ActionState & { changeId?: number | null };
+export interface DecideLine {
+  key: string;
+  question: Question;
+  /** Null while it waits for one. */
+  answer: Answer | null;
+}
+
+/** The last thing done here to one question. */
+interface Touched {
+  question: Question;
+  at: string;
+  /** Null once undone. */
+  answer: Answer | null;
+  cleared?: true;
+}
+
+const keyOf = (question: Question): string =>
+  question.kind === 'pair' ? `pair:${question.pair.out.id}:${question.pair.in.id}` : `held:${question.row.id}`;
+
+/** Transfers first, newest first; then what was held back, longest first. An answer moves nothing. */
+function byPlace({ question: a }: DecideLine, { question: b }: DecideLine): number {
+  if (a.kind === 'pair') return b.kind === 'pair' ? b.pair.out.date.localeCompare(a.pair.out.date) || b.pair.out.id - a.pair.out.id : -1;
+  return b.kind === 'pair' ? 1 : a.row.heldAt.localeCompare(b.row.heldAt) || a.row.id - b.row.id;
+}
+
+/**
+ * The server's questions with this visit's answers in their places. A read newer than an answer
+ * wins when it asks again. `asking` waits for its reply, and the page may be read again before that.
+ */
+function linesOf(data: ReviewData, touched: Readonly<Record<string, Touched>>, asking: Question | null): DecideLine[] {
+  const lines = new Map<string, DecideLine>();
+  const wait = (question: Question) => lines.set(keyOf(question), { key: keyOf(question), question, answer: null });
+  for (const pair of data.pairs) wait({ kind: 'pair', pair });
+  for (const row of data.held) wait({ kind: 'held', row });
+  for (const [key, { question, at, answer, cleared }] of Object.entries(touched)) {
+    const older = data.at <= at;
+    if (!older && lines.has(key)) continue;
+    if (answer !== null && cleared !== true) lines.set(key, { key, question, answer });
+    else if (answer === null && older) wait(question);
+    else lines.delete(key);
+  }
+  if (asking !== null && !lines.has(keyOf(asking))) wait(asking);
+  return [...lines.values()].sort(byPlace);
+}
 
 /** The questions that are about two entries rather than a store: one move seen twice, or one purchase held back. */
 export function useDecide(data: ReviewData, say: (text: string) => void, focusSoon: (names: string[]) => void) {
-  // Answered here; the next read of the page leaves them out itself.
-  const [settled, setSettled] = useState<ReadonlySet<string>>(new Set());
-  const [marked, setMarked] = useState<MarkedPair[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [touched, setTouched] = useState<Record<string, Touched>>({});
+  const [asking, setAsking] = useState<Question | null>(null);
   const [error, setError] = useState<{ key: string; text: string } | null>(null);
+  const lines = linesOf(data, touched, asking);
 
-  const pairs = data.pairs.filter((pair) => !settled.has(pairKey(pair)));
-  const held = data.held.filter((row) => !settled.has(heldKey(row)));
-
-  const ask = async (key: string, call: () => Promise<Answer>): Promise<Answer | null> => {
-    if (busy !== null) return null;
-    setBusy(key);
+  const send = async <T extends Reply>(question: Question, call: Call<T>, done: (reply: T) => Answer | null) => {
+    if (asking !== null) return;
+    const key = keyOf(question);
+    setAsking(question);
     setError(null);
-    let answer: Answer;
+    let reply: T | { error: string };
     try {
-      answer = await call();
+      reply = await call();
     } catch {
-      answer = { error: NO_ANSWER };
+      reply = { error: NO_ANSWER };
     }
-    setBusy(null);
-    if (answer.error === undefined) return answer;
-    setError({ key, text: answer.error });
-    return null;
-  };
-
-  const settle = (key: string) => {
-    setSettled((before) => new Set(before).add(key));
-    const next = [...pairs.map(pairKey), ...held.map(heldKey)].filter((one) => one !== key)[0];
-    focusSoon(next === undefined ? [] : [next]);
-  };
-
-  const pairForm = (pair: TransferPair) => {
-    const form = new FormData();
-    form.set('outId', String(pair.out.id));
-    form.set('inId', String(pair.in.id));
-    return form;
-  };
-  const heldForm = (row: HeldRow) => {
-    const form = new FormData();
-    form.set('setAsideId', String(row.id));
-    return form;
+    setAsking(null);
+    if (reply.error !== undefined) {
+      setError({ key, text: reply.error });
+      return;
+    }
+    const answer = done(reply as T);
+    const at = (reply as T).at ?? data.at;
+    setTouched((before) => ({ ...before, [key]: { question, at, answer } }));
+    say(answer?.said ?? 'Undone. It is a question again.');
+    focusSoon([answer === null ? key : `undo-${key}`]);
   };
 
   return {
-    pairs,
-    held,
-    marked,
-    busy,
+    lines,
+    left: lines.filter((line) => line.answer === null).length,
+    busy: asking !== null,
     error,
-    async markPair(pair: TransferPair) {
-      const key = pairKey(pair);
-      const answer = await ask(key, () => confirmTransferPairAction({}, pairForm(pair)));
-      if (answer === null) return;
-      setSettled((before) => new Set(before).add(key));
-      setMarked((before) => [...before, { pair, changeId: answer.changeId ?? null }]);
-      say('Marked as a transfer, so it is not counted as spending.');
-      focusSoon([`undo-${key}`]);
-    },
-    async unmarkPair({ pair, changeId }: MarkedPair) {
-      const key = pairKey(pair);
-      if (changeId === null) return;
-      if ((await ask(key, () => undoReviewAction({ changeIds: [changeId], withLater: true }))) === null) return;
-      setMarked((before) => before.filter((one) => one.pair !== pair));
-      setSettled((before) => new Set([...before].filter((one) => one !== key)));
-      say('Undone.');
-      focusSoon([key]);
-    },
-    async dismissPair(pair: TransferPair) {
-      const key = pairKey(pair);
-      if ((await ask(key, () => dismissTransferPairAction({}, pairForm(pair)))) === null) return;
-      say('Kept as two separate purchases.');
-      settle(key);
-    },
-    async keepHeld(row: HeldRow) {
-      const key = heldKey(row);
-      if ((await ask(key, () => keepPossibleDuplicateAction({}, heldForm(row)))) === null) return;
-      say('Kept both.');
-      settle(key);
-    },
-    async dropHeld(row: HeldRow) {
-      const key = heldKey(row);
-      if ((await ask(key, () => dismissPossibleDuplicateAction({}, heldForm(row)))) === null) return;
-      say('Deleted the second copy.');
-      settle(key);
-    },
-    clearMarked() {
-      setMarked([]);
+    markPair: (pair: TransferPair) =>
+      send({ kind: 'pair', pair }, () => confirmTransferPairAction({}, pairForm(pair)), ({ changeId }) => ({
+        said: 'Marked as a transfer, so it is not counted as spending.',
+        undo: typeof changeId === 'number' ? () => undoReviewAction({ changeIds: [changeId], withLater: true }) : null,
+      })),
+    dismissPair: (pair: TransferPair) =>
+      send({ kind: 'pair', pair }, () => dismissTransferPairAction({}, pairForm(pair)), () => ({
+        said: 'Not a move between your accounts. Both stay as they are.',
+        undo: () => undoNotATransferAction({ outId: pair.out.id, inId: pair.in.id }),
+      })),
+    keepHeld: (row: HeldRow) =>
+      send({ kind: 'held', row }, () => keepPossibleDuplicateAction({}, heldForm(row)), () => ({
+        said: row.twin === null ? 'Kept, so it is counted now.' : 'Kept both, so this one is counted too.',
+        undo: () => undoKeepBothAction({ setAsideId: row.id }),
+      })),
+    dropHeld: (row: HeldRow) =>
+      send({ kind: 'held', row }, () => dismissPossibleDuplicateAction({}, heldForm(row)), () => ({
+        said: 'Deleted. Later imports leave it out too.',
+        undo: () => undoDeleteOneAction({ setAsideId: row.id }),
+      })),
+    undo: ({ question, answer }: DecideLine) => (answer === null || answer.undo === null ? undefined : send(question, answer.undo, () => null)),
+    /** Puts the answers away; what still waits stays. */
+    clear() {
+      setTouched((before) => Object.fromEntries(Object.entries(before).map(([key, one]) => [key, one.answer === null ? one : { ...one, cleared: true }])));
+      setError(null);
       focusSoon([]);
     },
   };
+}
+
+function pairForm(pair: TransferPair): FormData {
+  const form = new FormData();
+  form.set('outId', String(pair.out.id));
+  form.set('inId', String(pair.in.id));
+  return form;
+}
+
+function heldForm(row: HeldRow): FormData {
+  const form = new FormData();
+  form.set('setAsideId', String(row.id));
+  return form;
 }
 
 export type Decide = ReturnType<typeof useDecide>;

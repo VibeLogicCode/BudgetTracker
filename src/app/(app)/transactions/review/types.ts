@@ -20,6 +20,8 @@ export interface HeldRow {
   origin: ImportOrigin;
   /** The one it looks like; null when that has been deleted since. */
   twin: DuplicateCandidate | null;
+  /** When it was held back: its place in the list. */
+  heldAt: string;
   mayDelete: boolean;
 }
 
@@ -49,7 +51,8 @@ export interface Filed {
   skipped: number;
 }
 
-export type Done = { error?: undefined };
+/** `at` is when an answer about two entries, or a change, was taken back. */
+export type Done = { error?: undefined; at?: string };
 export type { FileItem, RecentChange };
 
 /** The store key of a purchase the bank gave no name: it stands alone, and nothing is remembered for it. */

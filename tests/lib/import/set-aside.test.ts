@@ -3,19 +3,25 @@ import { sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { setAsideRows } from '@/db/schema';
 import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../../helpers/db';
+import { UNDO_EXPIRED_ERROR, UNDO_NOTHING_ERROR, UNDO_STALE_ERROR, undoChanges } from '@/lib/changes';
 import { runEngine } from '@/lib/categorize/engine';
 import { upsertRuleFromCorrection } from '@/lib/categorize/rules';
-import { commitImport } from '@/lib/import/commit';
+import { commitImport, undoImport } from '@/lib/import/commit';
 import { computeRowHashes } from '@/lib/import/dedup';
 import { resetImportHooks } from '@/lib/import/hooks';
 import {
   dismissSetAsideRow,
+  forgetKeptDuplicates,
   listWaitingSetAside,
   releaseSetAsideRow,
+  undoDismissSetAsideRow,
+  undoReleaseSetAsideRow,
   waitingSetAsideCount,
 } from '@/lib/import/set-aside';
-import { createManualTransaction } from '@/lib/transactions';
-import type { Viewer } from '@/lib/auth/viewer';
+import { fileReview } from '@/lib/review';
+import { editRows } from '@/lib/row-edits';
+import { createManualTransaction, deleteTransaction } from '@/lib/transactions';
+import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
 
 let current: TestDb | null = null;
 beforeEach(() => resetImportHooks());
@@ -218,6 +224,187 @@ describe('dismissSetAsideRow (Delete this one)', () => {
     expect(s.count(`select count(*) as c from set_aside_rows where state = 'waiting'`)).toBe(1);
     // Keep both is any household viewer's to press.
     expect(releaseSetAsideRow({ id: recordId, userId: taylor, viewer: otherMember, at: AT })).toMatchObject({ ok: true });
+  });
+});
+
+const after = (minutes: number, seconds = 0) => new Date(AT.getTime() + (minutes * 60 + seconds) * 1000);
+
+/** Every table but the audit log, whose lines stay, and the counters SQLite keeps for itself. */
+function everything(s: ReturnType<typeof setup>): Record<string, unknown[]> {
+  const tables = s.t.sqlite
+    .prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name <> 'audit_log'")
+    .all() as { name: string }[];
+  return Object.fromEntries(tables.map(({ name }) => [name, s.t.sqlite.prepare(`select * from "${name}"`).all()]));
+}
+
+function importAgain(s: ReturnType<typeof setup>, filename: string) {
+  return commitImport({
+    accountId: s.account,
+    profileId: null,
+    filename,
+    importedBy: s.alex,
+    rows: csvRows(s.account, [{ date: '2026-03-10' }]),
+    errors: [],
+    origin: 'csv',
+    at: after(20),
+  });
+}
+
+describe('undoReleaseSetAsideRow (Undo after Keep both)', () => {
+  function kept(s: ReturnType<typeof setup>, id: number): number {
+    const released = releaseSetAsideRow({ id, userId: s.alex, viewer: s.admin, at: AT });
+    if (!('ok' in released)) throw new Error(released.error);
+    return released.transactionId;
+  }
+
+  it('takes the purchase out again and leaves everything as it was, for later imports too', () => {
+    const s = setup();
+    const { recordId } = heldRow(s);
+    const before = everything(s);
+    kept(s, recordId);
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(15) })).toEqual({ ok: true });
+    expect(everything(s)).toEqual(before);
+    expect(s.t.sqlite.prepare('select action, entity, entity_id, detail from audit_log order by id desc limit 1').get()).toEqual({
+      action: 'undo_bulk_action',
+      entity: 'set_aside_rows',
+      entity_id: recordId,
+      detail: 'Undid: kept both, MAPLE GROCER -42.17 on 2026-03-10',
+    });
+    expect(importAgain(s, 'march again.csv')).toMatchObject({ rowsAdded: 0, rowsHeld: 0, rowsSetAside: 1 });
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: AT })).toEqual({ error: UNDO_NOTHING_ERROR });
+  });
+
+  it('gives back the loan payment the purchase made', () => {
+    const s = setup();
+    const one = (query: string, ...values: unknown[]) => (s.t.sqlite.prepare(`${query} returning id`).get(...values) as { id: number }).id;
+    const type = one("insert into warranty_item_types (name, is_subscription, kind, created_at) values ('Car loan type', 0, 'loan', '2026-01-01')");
+    const loan = one(
+      `insert into warranty_items (name, purchase_date, is_lifetime, owner_user_id, type_id, current_balance_cents, created_at, updated_at)
+       values ('Car loan', '2026-01-01', 0, ?, ?, 900000, '2026-01-01', '2026-01-01')`,
+      s.alex,
+      type,
+    );
+    const { recordId } = heldRow(s);
+    one("insert into loan_matcher_rules (item_id, merchant_contains, created_at, updated_at) values (?, 'MAPLE GROCER', '2026-01-01', '2026-01-01')", loan);
+    const balance = () => s.t.sqlite.prepare('select current_balance_cents as c from warranty_items where id = ?').get(loan);
+    const was = balance();
+    kept(s, recordId);
+    expect(s.count('select count(*) as c from loan_payments')).toBe(1);
+    expect(balance()).not.toEqual(was);
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: AT })).toEqual({ ok: true });
+    expect(s.count('select count(*) as c from loan_payments')).toBe(0);
+    expect(balance()).toEqual(was);
+  });
+
+  it('refuses when the purchase was changed or deleted since, writing nothing', () => {
+    const s = setup();
+    const { recordId } = heldRow(s);
+    const id = kept(s, recordId);
+    expect(editRows({ viewer: s.admin, rowIds: [id], edit: { personId: s.sam }, at: after(1) })).toMatchObject({ ok: true });
+    const now = everything(s);
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(2) })).toEqual({ error: UNDO_STALE_ERROR });
+    expect(everything(s)).toEqual(now);
+    deleteTransaction({ txnId: id, userId: s.alex, viewer: s.admin, at: after(3) });
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(4) })).toEqual({ error: UNDO_STALE_ERROR });
+  });
+
+  it('works again once that change was undone', () => {
+    const s = setup();
+    const { recordId } = heldRow(s);
+    const id = kept(s, recordId);
+    const groceries = categoryIdByName(s.t.db, 'Groceries');
+    const filed = fileReview({ viewer: s.admin, items: [{ rowIds: [id], categoryId: groceries, nextTime: 'file' }], at: after(1) });
+    if (!filed.ok) throw new Error(filed.error);
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(2) })).toEqual({ error: UNDO_STALE_ERROR });
+    expect(undoChanges({ viewer: s.admin, changeIds: filed.changeIds, now: after(3) })).toMatchObject({ ok: true });
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(4) })).toEqual({ ok: true });
+  });
+
+  it('is for whoever answered, for 15 minutes', () => {
+    const s = setup();
+    const { recordId } = heldRow(s);
+    kept(s, recordId);
+    const now = everything(s);
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.selfViewer, at: AT })).toHaveProperty('error');
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.member, at: AT })).toEqual({ error: NOT_YOURS_ERROR });
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(15, 1) })).toEqual({ error: UNDO_EXPIRED_ERROR });
+    expect(everything(s)).toEqual(now);
+  });
+
+  it('puts back a row whose match was deleted meanwhile without its match', () => {
+    const s = setup();
+    const { typed, recordId } = heldRow(s);
+    kept(s, recordId);
+    deleteTransaction({ txnId: typed, userId: s.alex, viewer: s.admin, at: after(1) });
+    expect(undoReleaseSetAsideRow({ id: recordId, viewer: s.admin, at: after(2) })).toEqual({ ok: true });
+    expect(listWaitingSetAside(s.admin)).toMatchObject([{ id: recordId, candidate: null }]);
+  });
+
+  it('forgets what it kept for Undo once the 15 minutes are over', () => {
+    const s = setup();
+    const { recordId } = heldRow(s);
+    const remembered = () => s.count("select count(*) as c from settings where key like 'kept_duplicate:%'");
+    kept(s, recordId);
+    forgetKeptDuplicates(after(15));
+    expect(remembered()).toBe(1);
+    forgetKeptDuplicates(after(16));
+    expect(remembered()).toBe(0);
+  });
+});
+
+describe('undoDismissSetAsideRow (Undo after Delete this one)', () => {
+  /** A bank sync row on 03-09 and a statement row for it on 03-10, held. */
+  function heldAgainstSync(s: ReturnType<typeof setup>) {
+    const add = (filename: string, origin: 'simplefin' | 'csv', row: Parameters<typeof commitImport>[0]['rows'][number]) =>
+      commitImport({ accountId: s.account, profileId: null, filename, importedBy: s.alex, rows: [row], errors: [], origin, at: AT });
+    const synced = add('simplefin 2026-03-09 09:15', 'simplefin', {
+      ...csvRows(s.account, [{ date: '2026-03-09' }])[0],
+      dedupHash: '',
+      externalId: 'sf-txn-1',
+    });
+    const statement = add('march.csv', 'csv', csvRows(s.account, [{ date: '2026-03-10' }])[0]);
+    return { synced, statement, recordId: statement.heldIds[0] };
+  }
+
+  it('holds the row back again and leaves everything as it was', () => {
+    const s = setup();
+    const { recordId } = heldAgainstSync(s);
+    const before = everything(s);
+    dismissSetAsideRow({ id: recordId, userId: s.alex, viewer: s.admin, at: after(1) });
+    expect(everything(s)).not.toEqual(before);
+    expect(undoDismissSetAsideRow({ id: recordId, viewer: s.admin, at: after(16) })).toEqual({ ok: true });
+    expect(everything(s)).toEqual(before);
+    expect(s.t.sqlite.prepare('select action, entity, entity_id, detail from audit_log order by id desc limit 1').get()).toEqual({
+      action: 'undo_bulk_action',
+      entity: 'set_aside_rows',
+      entity_id: recordId,
+      detail: 'Undid: deleted a possible duplicate, MAPLE GROCER -42.17 on 2026-03-10',
+    });
+    expect(undoDismissSetAsideRow({ id: recordId, viewer: s.admin, at: after(16) })).toEqual({ error: UNDO_NOTHING_ERROR });
+  });
+
+  it('leaves a purchase tied to the only import it has left', () => {
+    const s = setup();
+    const { synced, statement, recordId } = heldAgainstSync(s);
+    dismissSetAsideRow({ id: recordId, userId: s.alex, viewer: s.admin, at: after(1) });
+    expect(undoImport(synced.importId)).toMatchObject({ deleted: 0, kept: 1 });
+    expect(undoDismissSetAsideRow({ id: recordId, viewer: s.admin, at: after(2) })).toEqual({ ok: true });
+    expect(s.t.sqlite.prepare('select import_id as id from transaction_imports').all()).toEqual([{ id: statement.importId }]);
+  });
+
+  it('is for whoever answered, for 15 minutes, and not for a deleted purchase', () => {
+    const s = setup();
+    const { synced, recordId } = heldAgainstSync(s);
+    dismissSetAsideRow({ id: recordId, userId: s.alex, viewer: s.admin, at: AT });
+    const now = everything(s);
+    expect(undoDismissSetAsideRow({ id: recordId, viewer: s.selfViewer, at: AT })).toHaveProperty('error');
+    expect(undoDismissSetAsideRow({ id: recordId, viewer: s.member, at: AT })).toEqual({ error: NOT_YOURS_ERROR });
+    expect(undoDismissSetAsideRow({ id: recordId, viewer: s.admin, at: after(15, 1) })).toEqual({ error: UNDO_EXPIRED_ERROR });
+    expect(everything(s)).toEqual(now);
+
+    deleteTransaction({ txnId: synced.insertedTransactionIds[0], userId: s.alex, viewer: s.admin, at: AT });
+    const { id } = s.t.sqlite.prepare("select id from set_aside_rows where reason = 'deleted'").get() as { id: number };
+    expect(undoDismissSetAsideRow({ id, viewer: s.admin, at: AT })).toEqual({ error: UNDO_NOTHING_ERROR });
   });
 });
 

@@ -6,7 +6,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import { SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { recordMerchantSuggestion } from '@/lib/ai/suggestions';
 import { UNKNOWN_CATEGORY_ERROR } from '@/lib/categorize/next-time';
-import { UNDO_MINUTES, UNDO_NOTHING_ERROR, UNDO_STALE_ERROR } from '@/lib/changes';
+import { UNDO_EXPIRED_ERROR, UNDO_MINUTES, UNDO_NOTHING_ERROR, UNDO_STALE_ERROR } from '@/lib/changes';
 import { recordSetAside } from '@/lib/import/set-aside';
 import { reviewStores } from '@/lib/review';
 import { editRows } from '@/lib/row-edits';
@@ -25,15 +25,20 @@ vi.mock('@/lib/ai/config', async (original) => ({
   localAiUsable: () => request.aiOn,
 }));
 import { revalidatePath } from 'next/cache';
+import { dismissPossibleDuplicateAction, keepPossibleDuplicateAction } from '@/app/(app)/transactions/actions';
 import { loadReview } from '@/app/(app)/transactions/review/load-review';
 import {
   fileReviewAction,
   recentChangesAction,
   setReviewNextTimeAction,
   setReviewPersonAction,
+  undoDeleteOneAction,
+  undoKeepBothAction,
+  undoNotATransferAction,
   undoReviewAction,
 } from '@/app/(app)/transactions/review/review-actions';
 import { UNDO_FOR_MS, type Filed } from '@/app/(app)/transactions/review/types';
+import { dismissTransferPairAction } from '@/app/(app)/transactions/transfer-pair-actions';
 
 const NOW = new Date('2026-03-10T14:00:00.000Z');
 let h: Household | null = null;
@@ -61,6 +66,36 @@ function filed(answer: Awaited<ReturnType<typeof fileReviewAction>>): Filed {
   if (answer.error !== undefined) throw new Error(answer.error);
   return answer;
 }
+/** A purchase held back because it looks like one already here. */
+function hold(house: Household, twin: number, attributedUserId: number | null, rawDescription: string): number {
+  return recordSetAside({
+    accountId: house.account,
+    importId: null,
+    state: 'waiting',
+    reason: 'possible_duplicate',
+    origin: 'csv',
+    date: '2026-03-09',
+    amountCents: -4217,
+    rawDescription,
+    attributedUserId,
+    dedupHash: rawDescription,
+    externalId: null,
+    hashVersion: 1,
+    candidateTxnId: twin,
+    at: NOW,
+  });
+}
+function pairOf({ t, add }: Household) {
+  const savings = insertTestAccount(t.db, { name: 'Rainy Day Savings', type: 'savings' });
+  const [outId, inId] = [add('HARBOUR CREDIT UNION', -50000), add('DEPOSIT', 50000)];
+  t.sqlite.prepare('update transactions set account_id = ? where id = ?').run(savings, inId);
+  return { outId, inId };
+}
+const formOf = (fields: Record<string, number>) => {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.set(name, String(value));
+  return form;
+};
 const pages = () => vi.mocked(revalidatePath).mock.calls.map(([path]) => path);
 
 describe('filing from Review', () => {
@@ -132,13 +167,62 @@ describe('taking it back', () => {
     const after = state();
     expect(await undoReviewAction({ changeIds, withLater: false })).toEqual({ error: UNDO_STALE_ERROR });
     expect(state()).toEqual(after);
-    expect(await undoReviewAction({ changeIds, withLater: true })).toEqual({});
+    expect(await undoReviewAction({ changeIds, withLater: true })).toEqual({ at: NOW.toISOString() });
     expect(state()).toEqual(before);
     expect(await undoReviewAction({ changeIds, withLater: true })).toEqual({ error: UNDO_NOTHING_ERROR });
   });
 
   it('offers Undo for as long as the server takes it', () => {
     expect(UNDO_FOR_MS).toBe(UNDO_MINUTES * 60_000);
+  });
+});
+
+describe('taking back an answer about two entries', () => {
+  const cases = {
+    'No, on a possible transfer': (house: Household) => {
+      const pair = pairOf(house);
+      return { answer: () => dismissTransferPairAction({}, formOf(pair)), undo: () => undoNotATransferAction(pair) };
+    },
+    'Keep both': (house: Household) => {
+      const setAsideId = hold(house, house.add('MAPLE GROCER', -4217), null, 'MAPLE GROCER 12');
+      return { answer: () => keepPossibleDuplicateAction({}, formOf({ setAsideId })), undo: () => undoKeepBothAction({ setAsideId }) };
+    },
+    'Delete this one': (house: Household) => {
+      const setAsideId = hold(house, house.add('MAPLE GROCER', -4217), null, 'MAPLE GROCER 12');
+      return { answer: () => dismissPossibleDuplicateAction({}, formOf({ setAsideId })), undo: () => undoDeleteOneAction({ setAsideId }) };
+    },
+  };
+
+  it.each(Object.entries(cases))('%s: the question comes back, for 15 minutes', async (_name, make) => {
+    const house = start();
+    const { answer, undo } = make(house);
+    const waiting = () => {
+      const { check, pairs, held } = loadReview(house.alex, NOW);
+      return { check, pairs, held };
+    };
+    const before = waiting();
+    expect(await answer()).toMatchObject({ at: NOW.toISOString() });
+    const after = waiting();
+    expect(after).not.toEqual(before);
+
+    vi.setSystemTime(NOW.getTime() + UNDO_FOR_MS + 1000);
+    expect(await undo()).toEqual({ error: UNDO_EXPIRED_ERROR });
+    expect(waiting()).toEqual(after);
+
+    const last = NOW.getTime() + UNDO_FOR_MS;
+    vi.setSystemTime(last);
+    vi.mocked(revalidatePath).mockClear();
+    expect(await undo()).toEqual({ at: new Date(last).toISOString() });
+    expect(waiting()).toEqual(before);
+    expect(pages()).toContain('/transactions');
+    expect(await undo()).toEqual({ error: UNDO_NOTHING_ERROR });
+  });
+
+  it('refuses nonsense', async () => {
+    start();
+    expect(await undoNotATransferAction({ outId: 0, inId: 1.5 })).toEqual({ error: 'Invalid request.' });
+    expect(await undoKeepBothAction(undefined as never)).toEqual({ error: 'Invalid request.' });
+    expect(await undoDeleteOneAction({ setAsideId: '5' as never })).toEqual({ error: 'Invalid request.' });
   });
 });
 
@@ -161,6 +245,9 @@ describe('who may', () => {
     () => setReviewPersonAction({ rowIds: [id], personId: null }),
     () => setReviewNextTimeAction({ storeKey: 'CORNER BISTRO', nextTime: { mode: 'ask' as const } }),
     () => recentChangesAction(),
+    () => undoNotATransferAction({ outId: id, inId: id + 1 }),
+    () => undoKeepBothAction({ setAsideId: 1 }),
+    () => undoDeleteOneAction({ setAsideId: 1 }),
   ];
 
   it('refuses another site and a self-only member, writing nothing', async () => {
@@ -233,27 +320,11 @@ describe('loadReview', () => {
   });
 
   it('brings the possible duplicates, and says which ones this person may delete', () => {
-    const { alex, sam, account, add } = start();
+    const house = start();
+    const { alex, sam, add } = house;
     const twin = add('MAPLE GROCER', -4217);
-    const hold = (attributedUserId: number | null, rawDescription: string) =>
-      recordSetAside({
-        accountId: account,
-        importId: null,
-        state: 'waiting',
-        reason: 'possible_duplicate',
-        origin: 'csv',
-        date: '2026-03-09',
-        amountCents: -4217,
-        rawDescription,
-        attributedUserId,
-        dedupHash: rawDescription,
-        externalId: null,
-        hashVersion: 1,
-        candidateTxnId: twin,
-        at: NOW,
-      });
-    hold(alex.id, 'MAPLE GROCER 12');
-    hold(null, 'MAPLE GROCER 14');
+    hold(house, twin, alex.id, 'MAPLE GROCER 12');
+    hold(house, twin, null, 'MAPLE GROCER 14');
     const held = loadReview(sam, NOW).held;
     expect(held.map((row) => [row.description, row.mayDelete, row.twin?.id])).toEqual([
       ['MAPLE GROCER 12', false, twin],

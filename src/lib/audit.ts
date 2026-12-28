@@ -24,7 +24,8 @@ import { nowIso } from '@/lib/clock';
 /**
  * v1.62.0: 'undo_bulk_action', a person taking back their own change (src/lib/changes.ts). It names
  * `transactions` with the smallest restored id, or
- * `merchant_rules` with the smallest rule id when only rules came back.
+ * `merchant_rules` with the smallest rule id when only rules came back. An undone answer about a
+ * possible duplicate names its `set_aside_rows` record instead.
  */
 /**
  * v1.64.0: 'set_local_ai' (turning local AI on, changing its address or model, turning it off) and

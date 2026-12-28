@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { isSameOrigin, CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { captureBefore, recordChange } from '@/lib/changes';
-import { todayIso } from '@/lib/dates';
+import { nowIso } from '@/lib/clock';
 import { confirmTransferPair, dismissTransferPair } from '@/lib/transfer-pairs';
 import { z } from '@/lib/zod';
 import type { ActionState } from './actions';
@@ -45,7 +45,7 @@ export async function confirmTransferPairAction(
       : 'Marked 1 transaction as a transfer; the other side already was one.';
   const changeId = recordChange({ userId: user.id, kind: 'transfer_pair', label, before, at });
   revalidateMoney();
-  return { message: label, changeId };
+  return { message: label, changeId, at: nowIso(at) };
 }
 
 export async function dismissTransferPairAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -54,8 +54,9 @@ export async function dismissTransferPairAction(_prev: ActionState, formData: Fo
   const parsed = pairIds.safeParse({ outId: formData.get('outId'), inId: formData.get('inId') });
   if (!parsed.success) return { error: 'Invalid request.' };
 
-  const result = dismissTransferPair({ ...parsed.data, viewer: user, on: todayIso() });
+  const at = new Date();
+  const result = dismissTransferPair({ ...parsed.data, viewer: user, at });
   if (!result.ok) return { error: result.error };
   revalidatePath('/transactions');
-  return { message: 'Okay, that pair will not be suggested again.' };
+  return { message: 'Okay, that pair will not be suggested again.', at: nowIso(at) };
 }

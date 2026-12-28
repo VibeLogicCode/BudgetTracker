@@ -21,7 +21,7 @@ import { useReview } from './use-review';
 
 /**
  * Everything waiting for a person. Choices are drafts until one Accept; what was filed stays in
- * view with its Undo. Nothing here asks "are you sure" but the one Delete.
+ * view with its Undo, so nothing here asks "are you sure".
  */
 export function ReviewTab({ data, people, categories }: { data: ReviewData; people: Named[]; categories: CategoryLike[] }) {
   const { root, focusSoon, forget } = useFocusSoon();
@@ -37,7 +37,7 @@ export function ReviewTab({ data, people, categories }: { data: ReviewData; peop
 
   const { check, ask } = review.view;
   const { note, noteUndo } = review;
-  const left = check.length + ask.filter((line) => line.waiting.length > 0).length + decide.pairs.length + decide.held.length;
+  const left = check.length + ask.filter((line) => line.waiting.length > 0).length + decide.left;
 
   return (
     <>

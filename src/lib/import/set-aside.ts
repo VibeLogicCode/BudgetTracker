@@ -1,14 +1,35 @@
-import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { and, asc, eq, inArray, isNotNull, like, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { cache } from 'react';
 import { getDb } from '@/db/client';
-import { accounts, imports, setAsideRows, transactionImports, transactions, users } from '@/db/schema';
+import {
+  accounts,
+  billInstallments,
+  imports,
+  loanPayments,
+  setAsideRows,
+  settings,
+  transactionImports,
+  transactions,
+  transactionSplits,
+  users,
+} from '@/db/schema';
 import { appendAudit } from '@/lib/audit';
 import { canActOnOwner, isSelfScoped, NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { runEngine } from '@/lib/categorize/engine';
+import { UNDO_EXPIRED_ERROR, UNDO_NOTHING_ERROR, UNDO_STALE_ERROR } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
-import { applyPaymentMatchers } from '@/lib/loans';
+import {
+  applyPaymentMatchers,
+  catchUpLoans,
+  reverseInstallmentLinksForTransactions,
+  reverseLoanLinksForTransactions,
+} from '@/lib/loans';
 import { formatCents } from '@/lib/money';
+import { deleteSetting, getSetting, setSetting } from '@/lib/settings';
+import { undoIsOver } from '@/lib/undo-window';
+import { z } from '@/lib/zod';
 import { getImportHooks } from './hooks';
 import type { DuplicateCandidate, ImportOrigin } from './origin';
 
@@ -318,6 +339,8 @@ function loadRecord(id: number) {
  *
  * The rules engine and the loan matchers run after the commit, the order commitStagedImport uses,
  * so a category rule files it exactly as it would have filed the same row on import.
+ *
+ * The record is gone after this, so what Undo needs is remembered for its 15 minutes.
  */
 export function releaseSetAsideRow(input: {
   id: number;
@@ -416,7 +439,149 @@ export function releaseSetAsideRow(input: {
     /* the row stays uncategorized */
   }
   applyPaymentMatchers([transactionId], input.at ?? new Date());
+  forgetKeptDuplicates(input.at ?? new Date());
+  const kept: KeptDuplicate = { at: timestamp, by: input.userId, transactionId, held: record, left: fingerprint(transactionId) };
+  setSetting(keptKey(record.id), JSON.stringify(kept));
   return { ok: true, transactionId };
+}
+
+const KEPT_PREFIX = 'kept_duplicate:';
+const keptKey = (id: number): string => `${KEPT_PREFIX}${id}`;
+
+/** Typed against the table's own row, so a column added there and not here fails to compile. */
+const recordSchema: z.ZodType<typeof setAsideRows.$inferSelect> = z.object({
+  id: z.number().int(),
+  accountId: z.number().int(),
+  importId: z.number().int().nullable(),
+  state: z.enum(['waiting', 'dismissed']),
+  reason: z.enum(['possible_duplicate', 'deleted']),
+  origin: z.enum(['csv', 'ofx', 'simplefin']),
+  date: z.string(),
+  amountCents: z.number().int(),
+  rawDescription: z.string(),
+  attributedUserId: z.number().int().nullable(),
+  dedupHash: z.string().nullable(),
+  externalId: z.string().nullable(),
+  hashVersion: z.number().int(),
+  candidateTxnId: z.number().int().nullable(),
+  decidedBy: z.number().int().nullable(),
+  decidedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+const keptSchema = z.object({
+  at: z.string(),
+  by: z.number().int(),
+  transactionId: z.number().int(),
+  /** The held row as it was. */
+  held: recordSchema,
+  /** The purchase as Keep both left it. */
+  left: z.string(),
+});
+type KeptDuplicate = z.infer<typeof keptSchema>;
+
+function parseKept(value: string | null): KeptDuplicate | null {
+  if (value === null) return null;
+  try {
+    return keptSchema.parse(JSON.parse(value));
+  } catch {
+    return null;
+  }
+}
+
+/** Everything about a purchase that somebody could have changed, as one value to compare. '' when it is gone. */
+function fingerprint(txnId: number): string {
+  const db = getDb();
+  const row = db.select().from(transactions).where(eq(transactions.id, txnId)).get();
+  if (row === undefined) return '';
+  const parts = db.select().from(transactionSplits).where(eq(transactionSplits.txnId, txnId)).orderBy(asc(transactionSplits.id)).all();
+  const loans = db
+    .select({ itemId: loanPayments.itemId, source: loanPayments.source })
+    .from(loanPayments)
+    .where(eq(loanPayments.txnId, txnId))
+    .orderBy(asc(loanPayments.id))
+    .all();
+  const bills = db
+    .select({ id: billInstallments.id })
+    .from(billInstallments)
+    .where(eq(billInstallments.paidTxnId, txnId))
+    .orderBy(asc(billInstallments.id))
+    .all();
+  const state = JSON.stringify([{ ...row, updatedAt: null }, parts, loans, bills]);
+  return createHash('sha256').update(state).digest('hex');
+}
+
+/** Drops what Undo can no longer use. Runs with every Keep both and every night. */
+export function forgetKeptDuplicates(now: Date): void {
+  const rows = getDb()
+    .select()
+    .from(settings)
+    .where(like(settings.key, `${KEPT_PREFIX}%`))
+    .all();
+  for (const row of rows) if (undoIsOver(parseKept(row.value)?.at ?? null, now)) deleteSetting(row.key);
+}
+
+export type UndoAnswerResult = { ok: true } | { error: string };
+
+/**
+ * Undo after Keep both: the purchase goes out again, with everything the release brought about, and
+ * the held row comes back as it was, under the same id and key, so a later import finds it waiting.
+ * Refused once anybody changed the purchase: taking it out would lose what they did.
+ */
+export function undoReleaseSetAsideRow(input: { id: number; viewer: Viewer; at?: Date }): UndoAnswerResult {
+  if (isSelfScoped(input.viewer)) return { error: SELF_SCOPED_ERROR };
+  const now = input.at ?? new Date();
+  const kept = parseKept(getSetting(keptKey(input.id)));
+  if (kept === null) return { error: UNDO_NOTHING_ERROR };
+  if (kept.by !== input.viewer.id) return { error: NOT_YOURS_ERROR };
+  if (undoIsOver(kept.at, now)) return { error: UNDO_EXPIRED_ERROR };
+
+  const { transactionId, held } = kept;
+  const { tokenize, untrain } = getImportHooks();
+  const touchedLoans: number[] = [];
+  const done = getDb().transaction((tx) => {
+    const row = tx.select().from(transactions).where(eq(transactions.id, transactionId)).get();
+    if (row === undefined || fingerprint(transactionId) !== kept.left) return false;
+
+    // The reversals of any delete, in its order: a cascade restores no balance and no paid mark.
+    reopenSetAsideFor([transactionId]);
+    if (row.trainedCategoryId !== null) untrain(tokenize(row.normalizedMerchant), row.trainedCategoryId);
+    touchedLoans.push(...reverseLoanLinksForTransactions([transactionId]).itemIds);
+    reverseInstallmentLinksForTransactions([transactionId]);
+    tx.delete(transactions).where(eq(transactions.id, transactionId)).run();
+    if (held.importId !== null) {
+      tx.update(imports)
+        .set({ rowsAdded: sql`max(${imports.rowsAdded} - 1, 0)` })
+        .where(eq(imports.id, held.importId))
+        .run();
+    }
+
+    // Its match may have been deleted meanwhile, which clears the pointer on a waiting row too.
+    const match =
+      held.candidateTxnId === null
+        ? undefined
+        : tx.select({ id: transactions.id }).from(transactions).where(eq(transactions.id, held.candidateTxnId)).get();
+    tx.insert(setAsideRows)
+      .values({ ...held, candidateTxnId: match?.id ?? null })
+      .run();
+    deleteSetting(keptKey(held.id));
+    auditUndo(input.viewer, held, 'kept both', now);
+    return true;
+  });
+  if (!done) return { error: UNDO_STALE_ERROR };
+  catchUpLoans(touchedLoans, now);
+  return { ok: true };
+}
+
+function auditUndo(viewer: Viewer, record: typeof setAsideRows.$inferSelect, what: string, now: Date): void {
+  appendAudit({
+    userId: viewer.id,
+    action: 'undo_bulk_action',
+    entity: 'set_aside_rows',
+    entityId: record.id,
+    detail: `Undid: ${what}, ${auditDetail(record)}`,
+    at: nowIso(now),
+  });
 }
 
 /**
@@ -474,4 +639,36 @@ export function dismissSetAsideRow(input: {
     return true;
   });
   return done ? { ok: true } : { error: GONE_ERROR };
+}
+
+/**
+ * Undo after Delete this one: the row is held back again, and its match loses the tie to this
+ * import that the answer gave it, unless that is by now the only import the match has.
+ */
+export function undoDismissSetAsideRow(input: { id: number; viewer: Viewer; at?: Date }): UndoAnswerResult {
+  if (isSelfScoped(input.viewer)) return { error: SELF_SCOPED_ERROR };
+  const now = input.at ?? new Date();
+  const record = loadRecord(input.id);
+  // A deleted purchase leaves a dismissed record too. That was never a question.
+  if (record === undefined || record.state !== 'dismissed' || record.reason !== 'possible_duplicate') return { error: UNDO_NOTHING_ERROR };
+  if (record.decidedBy !== input.viewer.id) return { error: NOT_YOURS_ERROR };
+  if (undoIsOver(record.decidedAt, now)) return { error: UNDO_EXPIRED_ERROR };
+
+  const { importId, candidateTxnId, decidedAt } = record;
+  getDb().transaction((tx) => {
+    tx.update(setAsideRows).set({ state: 'waiting', decidedBy: null, decidedAt: null }).where(eq(setAsideRows.id, record.id)).run();
+    if (importId !== null && candidateTxnId !== null && decidedAt !== null) {
+      const tie = and(eq(transactionImports.transactionId, candidateTxnId), eq(transactionImports.importId, importId));
+      const another = tx
+        .select({ id: transactionImports.importId })
+        .from(transactionImports)
+        .where(and(eq(transactionImports.transactionId, candidateTxnId), ne(transactionImports.importId, importId)))
+        .limit(1)
+        .get();
+      // The same moment as the answer: a tie from any other time was not made by it.
+      if (another !== undefined) tx.delete(transactionImports).where(and(tie, eq(transactionImports.createdAt, decidedAt))).run();
+    }
+    auditUndo(input.viewer, record, 'deleted a possible duplicate', now);
+  });
+  return { ok: true };
 }

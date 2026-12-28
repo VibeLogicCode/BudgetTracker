@@ -4,8 +4,11 @@ import { accounts, loanPayments, settings, transactions, transactionSplits, user
 import { acceptsTransactions } from '@/lib/accounts';
 import { isSelfScoped, NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { REVIEW_WHERE, setTransferFlag } from '@/lib/categorize/engine';
+import { UNDO_EXPIRED_ERROR, UNDO_NOTHING_ERROR } from '@/lib/changes';
+import { nowIso } from '@/lib/clock';
 import { addDaysIso, daysBetweenIso } from '@/lib/dates';
-import { deleteSetting, setSetting } from '@/lib/settings';
+import { deleteSetting, getSetting, setSetting } from '@/lib/settings';
+import { undoIsOver } from '@/lib/undo-window';
 
 /**
  * v1.62.0 (plan lane C). Possible transfers: one outgoing and one incoming row of the same amount
@@ -34,7 +37,6 @@ export const TRANSFER_PAIR_STALE_ERROR = 'That pair has changed since it was sug
 
 const DISMISSED_PREFIX = 'transfer_pair_dismissed:';
 const DISMISSED_KEY = /^transfer_pair_dismissed:(\d+):(\d+)$/;
-const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface PairSide {
   id: number;
@@ -362,24 +364,40 @@ export function pruneTransferPairDismissals(): void {
   }
 }
 
-/** Remembers that this pair is not a transfer. The value is the household day it was said. */
-export function dismissTransferPair(input: {
+export interface PairAnswer {
   outId: number;
   inId: number;
   viewer: Viewer;
-  on: string;
-}): { ok: true } | { ok: false; error: string } {
-  if (isSelfScoped(input.viewer)) return { ok: false, error: NOT_YOURS_ERROR };
-  if (!ISO_DAY.test(input.on) || input.outId === input.inId) return { ok: false, error: TRANSFER_PAIR_STALE_ERROR };
-  const rows = new Map(readRowsById([input.outId, input.inId]).map((row) => [row.id, row]));
-  const out = rows.get(input.outId);
-  const inc = rows.get(input.inId);
-  // Only a pair the suggester could have offered is remembered; an earlier dismissal does not count against it.
+  at: Date;
+}
+
+/** Why this person cannot say anything about this pair, or null. A dismissal does not count against it. */
+function pairRefusal({ outId, inId, viewer }: PairAnswer): string | null {
+  if (isSelfScoped(viewer)) return NOT_YOURS_ERROR;
+  const rows = new Map(readRowsById([outId, inId]).map((row) => [row.id, row]));
+  const out = rows.get(outId);
+  const inc = rows.get(inId);
   const ctx: PairContext = { accounts: readAccounts(), dismissed: new Set() };
-  if (out === undefined || inc === undefined || !isPairCandidate(out, inc, ctx)) {
-    return { ok: false, error: TRANSFER_PAIR_STALE_ERROR };
-  }
-  setSetting(dismissalKey(input.outId, input.inId), input.on);
+  return out === undefined || inc === undefined || !isPairCandidate(out, inc, ctx) ? TRANSFER_PAIR_STALE_ERROR : null;
+}
+
+/** Remembers that this pair is not a transfer, and when that was said: Undo has 15 minutes. */
+export function dismissTransferPair(input: PairAnswer): { ok: true } | { ok: false; error: string } {
+  const error = pairRefusal(input);
+  if (error !== null) return { ok: false, error };
+  setSetting(dismissalKey(input.outId, input.inId), nowIso(input.at));
   pruneTransferPairDismissals();
+  return { ok: true };
+}
+
+/** Forgets that answer, so the pair is asked about again. */
+export function undoDismissTransferPair(input: PairAnswer): { ok: true } | { ok: false; error: string } {
+  const error = pairRefusal(input);
+  if (error !== null) return { ok: false, error };
+  const key = dismissalKey(input.outId, input.inId);
+  const said = getSetting(key);
+  if (said === null) return { ok: false, error: UNDO_NOTHING_ERROR };
+  if (undoIsOver(said, input.at)) return { ok: false, error: UNDO_EXPIRED_ERROR };
+  deleteSetting(key);
   return { ok: true };
 }

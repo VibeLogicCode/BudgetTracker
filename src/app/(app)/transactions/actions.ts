@@ -20,6 +20,7 @@ import {
 import { AMOUNT_BOUND_ORDER_ERROR, ruleOwnedError } from '@/lib/categorize/rules';
 import { purchaseAsks, storeName } from '@/lib/categorize/stores';
 import { captureBefore, recordChange } from '@/lib/changes';
+import { nowIso } from '@/lib/clock';
 import { isIsoDate } from '@/lib/dates';
 import { dismissSetAsideRow, releaseSetAsideRow } from '@/lib/import/set-aside';
 import { formatCents, parseAmountToCents } from '@/lib/money';
@@ -43,6 +44,8 @@ export interface ActionState {
   changeIds?: number[];
   /** The transaction it added. */
   rowId?: number;
+  /** When it was done, by the server's clock, when a page has to tell it from an older read. */
+  at?: string;
 }
 
 const SPLIT_ROW_ERROR = 'That transaction has splits and cannot be recategorized this way.';
@@ -185,11 +188,12 @@ export async function keepPossibleDuplicateAction(_prev: ActionState, formData: 
   const parsed = setAsideIdSchema.safeParse(formData.get('setAsideId'));
   if (!parsed.success) return { error: 'Invalid request.' };
 
-  const result = releaseSetAsideRow({ id: parsed.data, userId: user.id, viewer: user });
+  const at = new Date();
+  const result = releaseSetAsideRow({ id: parsed.data, userId: user.id, viewer: user, at });
   if ('error' in result) return { error: result.error };
 
   revalidateTransactionPages();
-  return { message: 'Kept both rows.' };
+  return { message: 'Kept both rows.', at: nowIso(at) };
 }
 
 /** "Delete this one": a purchase held back at import is left out for good, by later imports too. */
@@ -200,11 +204,12 @@ export async function dismissPossibleDuplicateAction(_prev: ActionState, formDat
   const parsed = setAsideIdSchema.safeParse(formData.get('setAsideId'));
   if (!parsed.success) return { error: 'Invalid request.' };
 
-  const result = dismissSetAsideRow({ id: parsed.data, userId: user.id, viewer: user });
+  const at = new Date();
+  const result = dismissSetAsideRow({ id: parsed.data, userId: user.id, viewer: user, at });
   if ('error' in result) return { error: result.error };
 
   revalidateTransactionPages();
-  return { message: 'Deleted the possible duplicate.' };
+  return { message: 'Deleted the possible duplicate.', at: nowIso(at) };
 }
 
 /** "1 transaction" / "2 transactions", so a sentence built from counts reads like English. */

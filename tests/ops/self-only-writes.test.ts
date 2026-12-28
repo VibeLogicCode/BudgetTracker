@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { insertTestAccount } from '../helpers/db';
 import { household, type Household } from '../helpers/ledger';
+import { recordSetAside, releaseSetAsideRow } from '@/lib/import/set-aside';
+import { dismissTransferPair } from '@/lib/transfer-pairs';
 import type { Viewer } from '@/lib/auth/viewer';
 import type { SessionUser } from '@/lib/auth/session';
 
@@ -59,8 +62,8 @@ const ALLOWED: Record<string, string> = {
   undoAction: 'taking back a change of their own',
 };
 
-/** One of everything a form can name, all of it the self-only member's own where it has an owner. */
-function seed(house: Household) {
+/** One of everything a form can name, all of it one member's own where it has an owner. */
+function seed(house: Household, me: Viewer = house.riley) {
   const { t, account, riley, sam, add, category } = house;
   const groceries = category('Groceries');
   const own = add('SNACK SHACK', -1250, { person: riley.id, categoryId: groceries, source: 'rule' });
@@ -90,7 +93,39 @@ function seed(house: Household) {
     goal,
     riley.id,
   );
-  return { account, groceries, gifts: category('Gifts'), own, guessed, linked, theirs, loan, bill, installment, goal, contribution };
+  return { ...answered(house, me), account, groceries, gifts: category('Gifts'), own, guessed, linked, theirs, loan, bill, installment, goal, contribution };
+}
+
+/** Answers about two entries that `me` gave just now, while they could still see everything. */
+function answered({ t, account, add }: Household, me: Viewer) {
+  const viewer: Viewer = { ...me, visibility: 'household' };
+  const at = new Date();
+  const savings = insertTestAccount(t.db, { name: 'Savings', type: 'savings' });
+  const pair = { outId: add('HARBOUR CREDIT UNION', -50000), inId: add('DEPOSIT', 50000) };
+  t.sqlite.prepare('update transactions set account_id = ? where id = ?').run(savings, pair.inId);
+  const held = (dedupHash: string, state: 'waiting' | 'dismissed') =>
+    recordSetAside({
+      accountId: account,
+      importId: null,
+      state,
+      reason: 'possible_duplicate',
+      origin: 'csv',
+      date: '2026-03-09',
+      amountCents: -4217,
+      rawDescription: 'MAPLE GROCER',
+      attributedUserId: me.id,
+      dedupHash,
+      externalId: null,
+      hashVersion: 1,
+      candidateTxnId: null,
+      decidedBy: me.id,
+      at,
+    });
+  const [kept, dropped] = [held('kept', 'waiting'), held('dropped', 'dismissed')];
+  if (!dismissTransferPair({ ...pair, viewer, at }).ok || !('ok' in releaseSetAsideRow({ id: kept, userId: me.id, viewer, at }))) {
+    throw new Error('fixture');
+  }
+  return { pair, kept, dropped };
 }
 
 type Seeded = ReturnType<typeof seed>;
@@ -155,6 +190,9 @@ const PLAIN: Record<string, (s: Seeded) => unknown> = {
   fileReviewAction: (s) => ({ items: [{ rowIds: [s.guessed], categoryId: s.gifts, nextTime: 'file' }] }),
   setReviewPersonAction: (s) => ({ rowIds: [s.own], personId: null }),
   setReviewNextTimeAction: () => ({ storeKey: 'SNACK SHACK', nextTime: { mode: 'ask' } }),
+  undoNotATransferAction: (s) => s.pair,
+  undoKeepBothAction: (s) => ({ setAsideId: s.kept }),
+  undoDeleteOneAction: (s) => ({ setAsideId: s.dropped }),
 };
 
 /** Redirects and refusals throw or return; either way the database is the answer. */
@@ -188,6 +226,9 @@ const PROVEN = [
   'fileReviewAction',
   'setReviewPersonAction',
   'setReviewNextTimeAction',
+  'undoNotATransferAction',
+  'undoKeepBothAction',
+  'undoDeleteOneAction',
   'manualEntryAction',
   'saveSplitsAction',
   'deleteTransactionAction',
@@ -233,7 +274,7 @@ describe('what a self-only member can write', () => {
       for (const [name, action] of await actionsOf(file)) {
         if (!PROVEN.includes(name)) continue;
         const house = (h = household());
-        const seeded = seed(house);
+        const seeded = seed(house, house.alex);
         as(house.alex, 'Alex');
         const before = JSON.stringify(dump(house));
         const result = await call(name, action, seeded, house.alex);
