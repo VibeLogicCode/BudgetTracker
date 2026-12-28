@@ -93,7 +93,8 @@ export function isStoreRule(rule: Pick<MerchantRuleRecord, 'matchType' | 'ruleKi
   return rule.matchType === 'exact' && (rule.ruleKind === 'category' || rule.ruleKind === 'always_ask') && rule.packSource === null;
 }
 
-function canFire(rule: MerchantRuleRecord): boolean {
+/** On, with an outcome that can still be filed under. */
+export function canFire(rule: MerchantRuleRecord): boolean {
   return rule.disabledAt === null && !ruleOutcomeMissing(rule) && !ruleCategoryArchived(rule);
 }
 

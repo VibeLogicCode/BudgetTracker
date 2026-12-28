@@ -8,7 +8,7 @@ import { categoryLabel, createCategory, listCategories, type CategoryRecord } fr
 // applyRenameRules/buildContext: required care item 2 -- an imported rename has to be applied
 // retroactively, exactly as upsertRenameRule does for the form path (src/lib/categorize/engine.ts).
 import { isBounded } from '@/lib/categorize/amount-bounds';
-import { applyRenameRules, buildContext } from '@/lib/categorize/engine';
+import { buildContext, renamesChanged } from '@/lib/categorize/engine';
 import {
   CATEGORY_RULE_NEEDS_CATEGORY_ERROR,
   listRules,
@@ -1103,6 +1103,7 @@ function importRulesPackWithin(
   // single time after the loop, rather than per-row, so a pack with many renames pays for one
   // full pass instead of one per rule.
   let renameRulesWritten = false;
+  const before = buildContext();
 
   for (const rule of pack.rules) {
     if (!isImportableRule(rule)) continue;
@@ -1209,7 +1210,7 @@ function importRulesPackWithin(
   // (src/lib/categorize/engine.ts) already refuses to touch a display_source = 'manual' row --
   // the household's own hand-typed rename always wins over an imported rule, with no special
   // case needed here.
-  if (renameRulesWritten) applyRenameRules(undefined, buildContext());
+  if (renameRulesWritten) renamesChanged(before);
 
   return {
     rulesAdded,

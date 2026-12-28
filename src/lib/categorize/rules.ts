@@ -891,6 +891,7 @@ export function restoreExactRules(input: {
         .run();
       removed = Number(result.changes ?? 0);
     }
+    parkRules(input.before.map((row) => row.id));
     let restored = 0;
     for (const row of input.before) {
       const { id, ...columns } = row;
@@ -901,6 +902,36 @@ export function restoreExactRules(input: {
     }
     return { removed, restored };
   });
+}
+
+/**
+ * Moves exact rules to other texts, for a store whose key changed (store-moves.ts): `drop` goes,
+ * `move` keeps its id and every other column, `copy` is a second rule saying the same. Nothing here
+ * changes what a rule says.
+ */
+export function rekeyExactRules(input: {
+  drop: readonly number[];
+  move: readonly { id: number; pattern: string }[];
+  copy: readonly { id: number; pattern: string }[];
+}): void {
+  if (input.drop.length + input.move.length + input.copy.length === 0) return;
+  getDb().transaction((tx) => {
+    // Read before anything moves: a copy and the rule it is made from can swap places.
+    const copies = input.copy.map(({ id, pattern }) => {
+      const { id: _id, ...row } = tx.select().from(merchantRules).where(eq(merchantRules.id, id)).get() as ExactRuleRow;
+      return { ...row, pattern, hitCount: 0, lastUsedAt: null };
+    });
+    for (const id of input.drop) deleteRule(id);
+    parkRules(input.move.map((rule) => rule.id));
+    for (const { id, pattern } of input.move) tx.update(merchantRules).set({ pattern }).where(eq(merchantRules.id, id)).run();
+    for (const row of copies) tx.insert(merchantRules).values(row).run();
+  });
+}
+
+/** Takes these rules off their texts, so that rules trading texts never meet on the unique index. */
+function parkRules(ids: readonly number[]): void {
+  const db = getDb();
+  for (const id of ids) db.update(merchantRules).set({ pattern: `\u0000${id}` }).where(eq(merchantRules.id, id)).run();
 }
 
 export function bumpRuleUsage(id: number, at: Date = new Date()): void {

@@ -23,7 +23,7 @@ import {
 } from '@/lib/categorize/rules';
 // v1.31.0 R-10: deleteRules replaces this file's former per-rule deleteRule/deleteRenameRule
 // calls -- one retroactive rename pass for a whole removal set instead of one per rename rule.
-import { applyRenameRules, buildContext, deleteRules, ruleImpactCounts } from '@/lib/categorize/engine';
+import { buildContext, deleteRules, renamesChanged, ruleImpactCounts } from '@/lib/categorize/engine';
 import { nowIso } from '@/lib/clock';
 import { getSetting, setSetting } from '@/lib/settings';
 import { adminUserIds } from '@/lib/notify/config';
@@ -557,12 +557,18 @@ export interface CanadianPackUpdateResult {
  * `pack`/`toVersion` default to the real bundle -- see canadianPackState's docblock for why they
  * are overridable at all (tests only; no production call site ever passes either).
  */
-export function applyCanadianPackUpdate(input: {
+export function applyCanadianPackUpdate(input: CanadianPackUpdateInput): CanadianPackUpdateResult {
+  return getDb().transaction(() => applyCanadianPackUpdateWithin(input));
+}
+
+interface CanadianPackUpdateInput {
   deleteRemoved: boolean;
   at?: Date;
   pack?: RulesPack;
   toVersion?: number;
-}): CanadianPackUpdateResult {
+}
+
+function applyCanadianPackUpdateWithin(input: CanadianPackUpdateInput): CanadianPackUpdateResult {
   const at = input.at ?? new Date();
   const installedAt = nowIso(at);
   const pack = input.pack ?? canadianRulesPack();
@@ -609,6 +615,7 @@ export function applyCanadianPackUpdate(input: {
   const transactionsReverted = removal.rowsCleared;
 
   let renameTouched = false;
+  const before = buildContext();
 
   for (const rule of walk.added) {
     upsertStamped(rule, stamp);
@@ -637,7 +644,7 @@ export function applyCanadianPackUpdate(input: {
   // Its own origin, if it had one, is untouched: rememberPackOrigin only ever fills in a NULL.
   rememberPackOrigin(CANADIAN_PACK_ID);
 
-  if (renameTouched) applyRenameRules(undefined, buildContext());
+  if (renameTouched) renamesChanged(before);
 
   return {
     added: walk.added.length,

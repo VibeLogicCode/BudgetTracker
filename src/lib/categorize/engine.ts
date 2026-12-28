@@ -29,6 +29,7 @@ import {
   type MerchantRuleRecord,
   type RuleKind,
 } from './rules';
+import { moveStoreMemory } from './store-moves';
 import { askRuleFor, householdRuleFor, isStoreRule, purchaseAsks, storeIsSettled, storeKey, storeWaits, writeStoreRule } from './stores';
 
 /**
@@ -829,11 +830,13 @@ function applyAttributionRule(rule: MerchantRuleRecord, scope: RuleScope): Engin
  * decision, and disabling the rule that originally suggested it is not un-deciding anything.
  */
 export function setRuleDisabled(input: { ruleId: number; disabled: boolean; at?: Date }): { rowsChanged: number } {
-  const rule = listRules().find((r) => r.id === input.ruleId);
-  if (!rule) return { rowsChanged: 0 };
-  setRuleDisabledFlag(input.ruleId, input.disabled, input.at);
-  if (rule.ruleKind !== 'rename') return { rowsChanged: 0 };
-  return { rowsChanged: applyRenameRules(undefined, buildContext()) };
+  return getDb().transaction(() => {
+    const before = buildContext();
+    const rule = before.rules.find((r) => r.id === input.ruleId);
+    if (!rule) return { rowsChanged: 0 };
+    setRuleDisabledFlag(input.ruleId, input.disabled, input.at);
+    return { rowsChanged: rule.ruleKind === 'rename' ? renamesChanged(before) : 0 };
+  });
 }
 
 /**
@@ -2567,6 +2570,17 @@ export function setTransactionDisplayName(input: {
 }
 
 /**
+ * After rename rules were written, changed, removed or switched, with the rules as they were
+ * before: what each store does next time moves to the key it has now, and every row shows the name
+ * that applies. Call it in the transaction that changed the rules. Returns how many rows changed.
+ */
+export function renamesChanged(before: CategorizeContext): number {
+  const after = buildContext();
+  moveStoreMemory(before, after);
+  return applyRenameRules(undefined, after);
+}
+
+/**
  * "All matching + future": create/update the rule, then bulk-apply it retroactively.
  *
  * v1.13.0 ruling R4 (item AH / SEC-6). Now threads `actorRole` through to `upsertRuleFromCorrection`
@@ -2586,30 +2600,36 @@ export function upsertRenameRule(input: {
   if (renameTo.length === 0) throw new Error('A rename rule needs a non-empty display name');
   if (input.pattern.trim().length === 0) throw new Error('A rename rule needs a pattern');
 
-  const result = upsertRuleFromCorrection({
-    pattern: input.pattern,
-    matchType: input.matchType,
-    ruleKind: 'rename',
-    categoryId: null,
-    renameTo,
-    createdBy: input.userId,
-    actorRole: input.actorRole,
-    at: input.at,
+  return getDb().transaction(() => {
+    const before = buildContext();
+    const result = upsertRuleFromCorrection({
+      pattern: input.pattern,
+      matchType: input.matchType,
+      ruleKind: 'rename',
+      categoryId: null,
+      renameTo,
+      createdBy: input.userId,
+      actorRole: input.actorRole,
+      at: input.at,
+    });
+    if (!result.ok) return result;
+    return { ok: true as const, ruleId: result.ruleId, rowsUpdated: renamesChanged(before) };
   });
-  if (!result.ok) return result;
-  const rowsUpdated = applyRenameRules(undefined, buildContext());
-  return { ok: true, ruleId: result.ruleId, rowsUpdated };
 }
 
 export function deleteRenameRule(input: { pattern: string; matchType: MatchType }): {
   ruleId: number | null;
   rowsCleared: number;
 } {
-  const existing = listRules('rename').find((rule) => rule.pattern === input.pattern && rule.matchType === input.matchType);
-  if (!existing) return { ruleId: null, rowsCleared: 0 };
-  deleteRule(existing.id);
-  const rowsCleared = applyRenameRules(undefined, buildContext());
-  return { ruleId: existing.id, rowsCleared };
+  return getDb().transaction(() => {
+    const before = buildContext();
+    const existing = before.rules.find(
+      (rule) => rule.ruleKind === 'rename' && rule.pattern === input.pattern && rule.matchType === input.matchType,
+    );
+    if (!existing) return { ruleId: null, rowsCleared: 0 };
+    deleteRule(existing.id);
+    return { ruleId: existing.id, rowsCleared: renamesChanged(before) };
+  });
 }
 
 // ------------------------------------------- many rules at once (v1.31.0 R-10)
@@ -2659,11 +2679,11 @@ export function deleteRenameRule(input: { pattern: string; matchType: MatchType 
 export function deleteRules(ruleIds: number[]): { deleted: number; rowsCleared: number } {
   if (ruleIds.length === 0) return { deleted: 0, rowsCleared: 0 };
   return getDb().transaction(() => {
-    const known = listRules();
+    const before = buildContext();
     let deleted = 0;
     let renameDeleted = false;
     for (const id of ruleIds) {
-      const rule = known.find((candidate) => candidate.id === id);
+      const rule = before.rules.find((candidate) => candidate.id === id);
       if (!rule) continue;
       deleteRule(rule.id);
       if (rule.ruleKind === 'rename') renameDeleted = true;
@@ -2671,6 +2691,6 @@ export function deleteRules(ruleIds: number[]): { deleted: number; rowsCleared: 
     }
     // Only when a rename actually went: for a batch of category/transfer rules there is nothing
     // retroactive to do, exactly as setRuleDisabled and clearRuleFromTransactions already argue.
-    return { deleted, rowsCleared: renameDeleted ? applyRenameRules(undefined, buildContext()) : 0 };
+    return { deleted, rowsCleared: renameDeleted ? renamesChanged(before) : 0 };
   });
 }

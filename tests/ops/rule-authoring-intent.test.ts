@@ -111,6 +111,8 @@ const RULE_AUTHORING_HELPERS: readonly string[] = [
   'setAlwaysAskRule',
   // v1.62.0 (undo): deletes, re-inserts and rewrites exact rules from a snapshot.
   'restoreExactRules',
+  // Moves exact rules to another text, copies them there, or drops the one that gives way.
+  'rekeyExactRules',
   // What a store does next time: its one exact rule, and the app's own switch to asking.
   'writeStoreRule',
   'setStoreRuleState',
@@ -444,6 +446,12 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
       'src/lib/categorize/stores.ts',
       'Owns the one exact rule that says what a store does next time. writeStoreRule is the only place that ' +
         'writes it, for every caller, with the ownership refusal and the clean-up of other spellings beside it.',
+    ],
+    [
+      'src/lib/categorize/store-moves.ts',
+      'What a store does next time, moved to the name the store has now. It runs only behind a rename a person or ' +
+        'a pack wrote, through rekeyExactRules, and changes what no rule says: where two stores become one, one of ' +
+        'their two answers is kept as it was.',
     ],
     [
       'src/lib/categorize/next-time.ts',

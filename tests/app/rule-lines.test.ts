@@ -132,9 +132,10 @@ describe('Remembered rules: stores', () => {
 
   it('names the spelling a rule is about when it is not the whole store', () => {
     const home = household();
-    home.rule('BISTRO 0012', 'exact', 'category', { categoryId: home.category('Coffee') });
     const written = upsertRenameRule({ pattern: 'BISTRO', matchType: 'contains', renameTo: 'Bistro', userId: home.alex, actorRole: 'admin' });
     if (!written.ok) throw new Error('unexpected refusal');
+    // Written after the rename: one that was there before it goes to the store with it.
+    home.rule('BISTRO 0012', 'exact', 'category', { categoryId: home.category('Coffee') });
     expect(read().file).toMatchObject([{ name: 'Bistro', merchant: 'BISTRO 0012', detail: 'Only for “BISTRO 0012”' }]);
   });
 });

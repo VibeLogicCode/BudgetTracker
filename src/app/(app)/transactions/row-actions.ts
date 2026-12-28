@@ -236,7 +236,7 @@ export async function renameRowAction(input: z.infer<typeof renameInput>): Promi
   const at = new Date();
 
   const done = together(() => {
-    const before = captureBefore({ rowIds: everywhere ? [rowId, ...merchantRowIds(merchant)] : [rowId], merchants: everywhere ? [merchant] : [] });
+    const before = captureBefore({ rowIds: everywhere ? [rowId, ...merchantRowIds(merchant)] : [rowId], merchants: everywhere ? [merchant, name] : [] });
     // For all of them, a name typed on this one alone would otherwise stay.
     setTransactionDisplayName({ transactionId: rowId, displayDescription: everywhere || name === '' ? null : name, userId: user.id, at });
     if (everywhere) {

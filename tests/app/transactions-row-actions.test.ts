@@ -209,6 +209,25 @@ describe('saving one thing, and taking it back', () => {
   });
 });
 
+describe('a new name for the whole store', () => {
+  it('takes what the store does along, and one Undo puts both back', async () => {
+    const { add, memories, category } = h;
+    const [bistro, other] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];
+    await renameRowAction({ rowId: bistro, name: 'The Bistro', all: true });
+    await saveNextTimeAction({ rowId: bistro, nextTime: { mode: 'ask' } });
+    // works() undoes it once and compares every rule.
+    const renamed = await works(() => renameRowAction({ rowId: bistro, name: 'Bistro on Main', all: true }), bistro);
+    expect(renamed.store).toMatchObject({ name: 'Bistro on Main', nextTime: { mode: 'ask' } });
+    expect(memories().map((rule) => rule.pattern)).toEqual(['BISTRO ON MAIN']);
+
+    // The name another store already has: the two become one, and the older answer gives way.
+    vi.setSystemTime(new Date(AT.getTime() + 60_000));
+    await saveNextTimeAction({ rowId: other, nextTime: { mode: 'file', categoryId: category('Shopping') } });
+    await works(() => renameRowAction({ rowId: bistro, name: 'Lake Outfitters', all: true }), bistro);
+    expect(memories()).toEqual([expect.objectContaining({ pattern: 'LAKE OUTFITTERS', kind: 'category' })]);
+  });
+});
+
 describe('what a transaction is part of', () => {
   const balance = (itemId: number) =>
     (h.t.sqlite.prepare('select current_balance_cents as c from warranty_items where id = ?').get(itemId) as { c: number }).c;

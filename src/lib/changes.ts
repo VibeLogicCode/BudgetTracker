@@ -379,7 +379,8 @@ export function recordChange(
     }),
   } satisfies Partial<UndoRecord>;
 
-  const changedRules = [...rules.created, ...rules.removed, ...rules.modified.map((pair) => pair.after)];
+  // Both sides of a rewritten rule: a rename moves one from the store's old key to its new one.
+  const changedRules = [...rules.created, ...rules.removed, ...rules.modified.flatMap((pair) => [pair.before, pair.after])];
   if (rows.length === 0 && changedRules.length === 0 && Object.values(moved).every((list) => list.length === 0)) return null;
 
   const storesDecided = [...new Set(changedRules.map((rule) => storeKey(rule.pattern, context)))];

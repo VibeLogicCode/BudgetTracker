@@ -14,7 +14,9 @@ export type StoreCount = typeof storeCorrections.$inferSelect;
 /** SQLite binds at most 999 values to one statement. */
 const KEY_CHUNK = 400;
 
-export function storeCounts(keys: readonly string[]): StoreCount[] {
+/** The counts on these stores, or every count there is. */
+export function storeCounts(keys?: readonly string[]): StoreCount[] {
+  if (keys === undefined) return getDb().select().from(storeCorrections).all();
   const wanted = [...new Set(keys)];
   const out: StoreCount[] = [];
   for (let offset = 0; offset < wanted.length; offset += KEY_CHUNK) {
@@ -44,6 +46,13 @@ export function dropStoreCounts(key: string): void {
   getDb().delete(storeCorrections).where(eq(storeCorrections.storeKey, key)).run();
 }
 
+export function dropStoreCount(count: StoreCount): void {
+  getDb()
+    .delete(storeCorrections)
+    .where(and(eq(storeCorrections.ruleId, count.ruleId), eq(storeCorrections.storeKey, count.storeKey)))
+    .run();
+}
+
 const sameStore = (a: StoreCount) => (b: StoreCount) => a.ruleId === b.ruleId && a.storeKey === b.storeKey;
 const sameCount = (a: StoreCount | undefined, b: StoreCount | undefined) => a?.categoryId === b?.categoryId && a?.corrections === b?.corrections;
 
@@ -57,13 +66,10 @@ export function countsMoved(before: readonly StoreCount[], after: readonly Store
 
 /** Puts counts back as they were. A count that moved since is newer than the undo, and stays. */
 export function restoreStoreCounts(moved: { before: readonly StoreCount[]; after: readonly StoreCount[] }): void {
-  const db = getDb();
   const now = storeCounts([...moved.before, ...moved.after].map((count) => count.storeKey));
   for (const count of moved.after) {
     if (!sameCount(count, now.find(sameStore(count))) || moved.before.some(sameStore(count))) continue;
-    db.delete(storeCorrections)
-      .where(and(eq(storeCorrections.ruleId, count.ruleId), eq(storeCorrections.storeKey, count.storeKey)))
-      .run();
+    dropStoreCount(count);
   }
   if (moved.before.length === 0) return;
   // A rule deleted since took its counts with it.
