@@ -2357,7 +2357,7 @@ describe('DashboardPage — v1.62.0: where the month is heading, and what it kee
     vi.setSystemTime(new Date('2026-03-18T16:00:00.000Z'));
   });
 
-  async function setup(opts: { firstRow?: string; marchPay?: number; marchMoneyIn?: number } = {}) {
+  async function setup(opts: { firstRow?: string; marchPay?: number; marchMoneyIn?: number; varyingBill?: boolean } = {}) {
     vi.setSystemTime(new Date('2026-03-07T16:00:00.000Z'));
     t = createTestDb();
     const alex = await createUser({ name: 'Alex', username: 'alex', password: 'correct horse battery', role: 'admin' });
@@ -2385,6 +2385,11 @@ describe('DashboardPage — v1.62.0: where the month is heading, and what it kee
     }
     add('2026-03-01', 'CEDAR PROPERTY MGMT', -200000, rent, alex.id);
     add('2026-03-03', 'MAPLE GROCER', -10000, groceries, sam.id);
+    if (opts.varyingBill) {
+      for (const [date, cents] of [['2025-12-10', -9000], ['2026-01-10', -2200], ['2026-02-10', -4500]] as const) {
+        add(date, 'LAKE HYDRO', cents, rent, alex.id);
+      }
+    }
     if (opts.marchPay !== undefined) add('2026-03-03', 'PAYROLL', opts.marchPay, pay, alex.id);
     if (opts.marchMoneyIn !== undefined) add('2026-03-05', 'E-TRANSFER 4417', opts.marchMoneyIn, null, alex.id);
     const typeId = t.db.get<{ id: number }>(sql`
@@ -2487,21 +2492,21 @@ describe('DashboardPage — v1.62.0: where the month is heading, and what it kee
     expect(container.querySelector('[data-recurring-count]')).toBeNull();
   });
 
-  it('plan item E4: counts the charge still due and links the rhythms nobody marked', async () => {
-    const { alexId } = await setup();
+  it('plan item E4: counts the charges it knows and links the rhythms nobody marked', async () => {
+    const { alexId } = await setup({ varyingBill: true });
     const { container } = await renderAs({ id: alexId, name: 'Alex', role: 'admin', visibility: 'household' });
-    // Due: Alex's subscription. Looks recurring: the rent on the 1st, which nobody marked. The pay
-    // is money in, and March's early groceries broke that rhythm.
+    // Counted: Alex's subscription, and the rent, the same every month. Looks recurring: the hydro
+    // bill, whose amount varies. The pay is money in, and March's early groceries broke that rhythm.
     const line = container.querySelector('[data-recurring-count]');
-    expect(line?.textContent).toBe('Counting 1 recurring charge · 1 more looks recurring');
+    expect(line?.textContent).toBe('Counting 2 recurring charges · 1 more looks recurring');
     expect(line?.querySelector('a')?.getAttribute('href')).toBe('/insights#sharper');
   });
 
   it("plan item E4: a person pill's link carries the pill, so Insights lists the merchants it counted", async () => {
-    const { alexId } = await setup();
+    const { alexId } = await setup({ varyingBill: true });
     const { container } = await renderAs({ id: alexId, name: 'Alex', role: 'admin', visibility: 'household' }, { person: String(alexId) });
     const line = container.querySelector('[data-recurring-count]');
-    expect(line?.textContent).toBe('Counting 1 recurring charge · 1 more looks recurring');
+    expect(line?.textContent).toBe('Counting 2 recurring charges · 1 more looks recurring');
     expect(line?.querySelector('a')?.getAttribute('href')).toBe(`/insights?person=${alexId}#sharper`);
   });
 });

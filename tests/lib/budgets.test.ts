@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
-import { budgetProgress, budgetTotals, categorySpend, categorySpendWithRollupSeries, categoryTransactions, uncategorizedSpend, clearBudget, copyBudgetsFromPreviousMonth, effectiveBudget, flattenBudgetRows, resolveBudget, setRollover, upsertBudget } from '@/lib/budgets';
+import { budgetFigureSeries, budgetLines, budgetProgress, budgetTotals, categorySpend, categorySpendWithRollupSeries, categoryTransactions, uncategorizedSpend, clearBudget, copyBudgetsFromPreviousMonth, effectiveBudget, flattenBudgetRows, resolveBudget, saveBudgetRow, setRollover, upsertBudget } from '@/lib/budgets';
 import { archiveCategory } from '@/lib/categories';
 import { nowIso } from '@/lib/clock';
 import { assignTransactionToLoan } from '@/lib/loans';
@@ -907,6 +907,236 @@ describe('budgetTotals counts limits set on sub-categories (item S / MON-1, ruli
 
     const food = budgetProgress('2026-03').find((row) => row.categoryName === 'Food');
     expect(food?.children.map((child) => child.categoryName)).not.toContain('Coffee');
+  });
+});
+
+/** A parent is the sum of the rows under it, and its own stored limit is the "Everything else" row. */
+describe('one budget total: the "Everything else" row', () => {
+  const MONTH = '2026-03';
+  const HOUSEHOLD = { scope: 'household' as const, userId: null };
+
+  function family() {
+    const ctx = setup();
+    const ids = {
+      food: categoryIdByName(ctx.db, 'Food'),
+      groceries: categoryIdByName(ctx.db, 'Groceries'),
+      restaurants: categoryIdByName(ctx.db, 'Restaurants'),
+      coffee: categoryIdByName(ctx.db, 'Coffee'),
+    };
+    const stored = (categoryId: number, amountCents: number | null, month = MONTH) =>
+      upsertBudget({ ...HOUSEHOLD, categoryId, month, amountCents });
+    const save = (categoryId: number, amountCents: number | null, month = MONTH) =>
+      saveBudgetRow({ ...HOUSEHOLD, categoryId, month, amountCents });
+    const read = (month = MONTH) => {
+      const rows = budgetProgress(month);
+      const parent = rows.find((row) => row.categoryId === ids.food)!;
+      const child = (id: number) => parent.children.find((row) => row.categoryId === id)?.limitCents ?? null;
+      return {
+        rows,
+        parent,
+        rest: parent.everythingElse,
+        // The figures a person sees: Groceries, Restaurants, Everything else, and the parent's sum.
+        figures: [child(ids.groceries), child(ids.restaurants), parent.everythingElse?.limitCents ?? null, parent.limitCents],
+        total: budgetTotals(rows).budgetedLimitCents,
+      };
+    };
+    return { ...ctx, ...ids, stored, save, read };
+  }
+
+  it('a parent limit above its children becomes a row holding the difference', () => {
+    const f = family();
+    f.stored(f.food, 110_000);
+    f.stored(f.groceries, 80_000);
+    f.stored(f.restaurants, 20_000);
+    const { figures, total, rest } = f.read();
+    expect(figures).toEqual([80_000, 20_000, 10_000, 110_000]);
+    expect(total).toBe(110_000);
+    expect(rest).toMatchObject({ categoryId: f.food, parentId: f.food, categoryName: 'Everything else in Food', children: [] });
+  });
+
+  it('children that already pass the parent limit speak for themselves', () => {
+    const f = family();
+    f.stored(f.food, 90_000);
+    f.stored(f.groceries, 80_000);
+    f.stored(f.restaurants, 20_000);
+    expect(f.read().figures).toEqual([80_000, 20_000, null, 100_000]);
+    expect(f.read().total).toBe(100_000);
+  });
+
+  it('children that add up to exactly the parent limit leave no row', () => {
+    const f = family();
+    f.stored(f.food, 100_000);
+    f.stored(f.groceries, 100_000);
+    expect(f.read().figures).toEqual([100_000, null, null, 100_000]);
+  });
+
+  it('a parent with a limit and no budgeted child keeps it through the row', () => {
+    const f = family();
+    f.stored(f.food, 90_000);
+    f.spend({ categoryId: f.food, amountCents: -1_000 });
+    f.spend({ categoryId: f.groceries, amountCents: -7_000 });
+    const { figures, rest, parent, total } = f.read();
+    expect(figures).toEqual([null, null, 90_000, 90_000]);
+    expect(rest).toMatchObject({ spentCents: 8_000, remainingCents: 82_000 });
+    expect(parent).toMatchObject({ spentCents: 8_000, remainingCents: 82_000 });
+    expect(total).toBe(90_000);
+  });
+
+  it('a category with no children keeps its own limit on itself', () => {
+    const { db } = setup();
+    const solo = db.get<{ id: number }>(sql`insert into categories (name, parent_id, is_income, is_archived) values ('Solo', null, 0, 0) returning id`).id;
+    saveBudgetRow({ ...HOUSEHOLD, categoryId: solo, month: MONTH, amountCents: 5_000 });
+    const row = budgetProgress(MONTH).find((r) => r.categoryId === solo)!;
+    expect(row).toMatchObject({ limitCents: 5_000, everythingElse: null, children: [] });
+  });
+
+  it('the row measures spending filed straight to the parent and in children with no budget', () => {
+    const f = family();
+    f.stored(f.food, 100_000);
+    f.stored(f.groceries, 60_000);
+    f.spend({ categoryId: f.food, amountCents: -1_000 });
+    f.spend({ categoryId: f.groceries, amountCents: -20_000 });
+    f.spend({ categoryId: f.coffee, amountCents: -3_000 });
+    const { rest, parent, rows } = f.read();
+    expect(rest).toMatchObject({ limitCents: 40_000, spentCents: 4_000 });
+    expect(parent.spentCents).toBe(24_000);
+    // Every dollar is in one line, so the lines and the total cannot disagree.
+    const lines = budgetLines(rows);
+    expect(lines.map((line) => line.categoryName)).toEqual(['Groceries', 'Everything else in Food']);
+    expect(budgetTotals(rows)).toEqual({ budgetedLimitCents: 100_000, budgetedSpentCents: 24_000, totalSpentCents: 24_000 });
+  });
+
+  it('with no such row, spending no row covers stays out of the budgeted figure', () => {
+    const f = family();
+    f.stored(f.groceries, 60_000);
+    f.spend({ categoryId: f.groceries, amountCents: -20_000 });
+    f.spend({ categoryId: f.coffee, amountCents: -3_000 });
+    expect(budgetTotals(f.read().rows)).toEqual({ budgetedLimitCents: 60_000, budgetedSpentCents: 20_000, totalSpentCents: 23_000 });
+  });
+
+  it('an archived child with a limit still counts', () => {
+    const f = family();
+    f.stored(f.food, 100_000);
+    f.stored(f.groceries, 60_000);
+    f.stored(f.restaurants, 30_000);
+    archiveCategory(f.restaurants, true);
+    expect(f.read().figures).toEqual([60_000, 30_000, 10_000, 100_000]);
+    expect(f.read().total).toBe(100_000);
+  });
+
+  it('typing $100 for everything else over children that sum to $1,000 makes the parent $1,100', () => {
+    const f = family();
+    f.save(f.groceries, 80_000);
+    f.save(f.restaurants, 20_000);
+    f.save(f.food, 10_000);
+    expect(f.read().figures).toEqual([80_000, 20_000, 10_000, 110_000]);
+    f.save(f.food, null);
+    expect(f.read().figures).toEqual([80_000, 20_000, null, 100_000]);
+  });
+
+  it('typing in a child moves only that child', () => {
+    const f = family();
+    f.stored(f.food, 110_000);
+    f.stored(f.groceries, 80_000);
+    f.stored(f.restaurants, 20_000);
+    f.save(f.groceries, 30_000);
+    expect(f.read().figures).toEqual([30_000, 20_000, 10_000, 60_000]);
+    f.save(f.groceries, 95_000);
+    expect(f.read().figures).toEqual([95_000, 20_000, 10_000, 125_000]);
+    f.save(f.groceries, null);
+    expect(f.read().figures).toEqual([null, 20_000, 10_000, 30_000]);
+  });
+
+  it('lowering a child never brings back a parent limit the children had passed', () => {
+    const f = family();
+    f.stored(f.food, 50_000);
+    f.stored(f.groceries, 80_000);
+    f.save(f.groceries, 30_000);
+    expect(f.read().figures).toEqual([30_000, null, null, 30_000]);
+    f.save(f.groceries, null);
+    expect(f.read().figures).toEqual([null, null, null, null]);
+  });
+
+  it('the first child budget leaves a parent-only limit as it was', () => {
+    const f = family();
+    f.stored(f.food, 90_000);
+    f.save(f.groceries, 60_000);
+    expect(f.read().figures).toEqual([60_000, null, 90_000, 150_000]);
+  });
+
+  it('a change now leaves earlier months and later months already set alone', () => {
+    const f = family();
+    f.stored(f.food, 100_000, '2026-01');
+    f.stored(f.groceries, 60_000, '2026-01');
+    f.stored(f.groceries, 70_000, '2026-05');
+    f.stored(f.food, 120_000, '2026-06');
+    const at = (month: string) => f.read(month).figures;
+    expect(at('2026-05')).toEqual([70_000, null, 30_000, 100_000]);
+
+    f.save(f.restaurants, 25_000, '2026-03');
+    expect(at('2026-02')).toEqual([60_000, null, 40_000, 100_000]);
+    expect(at('2026-03')).toEqual([60_000, 25_000, 40_000, 125_000]);
+    expect(at('2026-05')).toEqual([70_000, 25_000, 30_000, 125_000]);
+    expect(at('2026-06')).toEqual([70_000, 25_000, 50_000, 145_000]);
+
+    f.save(f.food, 5_000, '2026-03');
+    expect(at('2026-02')).toEqual([60_000, null, 40_000, 100_000]);
+    expect(at('2026-03')).toEqual([60_000, 25_000, 5_000, 90_000]);
+  });
+
+  it('everything else typed now holds its figure when a child is already set to change later', () => {
+    const f = family();
+    f.stored(f.groceries, 60_000, '2026-01');
+    f.stored(f.groceries, 70_000, '2026-05');
+    f.save(f.food, 5_000, '2026-03');
+    expect(f.read('2026-04').figures).toEqual([60_000, null, 5_000, 65_000]);
+    expect(f.read('2026-06').figures).toEqual([70_000, null, 5_000, 75_000]);
+  });
+
+  it('personal and household rows stay apart', () => {
+    const f = family();
+    f.save(f.food, 10_000);
+    saveBudgetRow({ scope: 'personal', userId: f.alice, categoryId: f.food, month: MONTH, amountCents: 2_000 });
+    expect(f.read().figures[2]).toBe(10_000);
+    expect(budgetTotals(budgetProgress(MONTH, 'personal', f.alice)).budgetedLimitCents).toBe(2_000);
+  });
+
+  it('copying last month brings each row over beside a child budgeted this month', () => {
+    const f = family();
+    f.stored(f.food, 100_000, '2026-02');
+    f.stored(f.groceries, 60_000, '2026-02');
+    f.save(f.groceries, null, MONTH);
+    f.save(f.food, null, MONTH);
+    f.save(f.restaurants, 25_000, MONTH);
+    expect(copyBudgetsFromPreviousMonth(MONTH, 'household', null)).toBe(2);
+    expect(f.read().figures).toEqual([60_000, 25_000, 40_000, 125_000]);
+  });
+
+  it('rollover on a parent saves up for its own row, not for its children', () => {
+    const f = family();
+    f.stored(f.food, 100_000, '2026-01');
+    f.stored(f.groceries, 60_000, '2026-01');
+    setRollover({ ...HOUSEHOLD, categoryId: f.food, enabled: true, startMonth: '2026-01' });
+    f.spend({ categoryId: f.groceries, amountCents: -10_000, date: '2026-02-10' });
+    f.spend({ categoryId: f.coffee, amountCents: -15_000, date: '2026-02-10' });
+    f.spend({ categoryId: f.food, amountCents: -40_000, date: '2026-01-10' });
+    const { rest, parent, total } = f.read();
+    // January spent all of its $400 straight on Food; February left $250.
+    expect(rest).toMatchObject({ baseLimitCents: 40_000, carryCents: 25_000, limitCents: 65_000 });
+    expect(parent).toMatchObject({ baseLimitCents: 100_000, carryCents: 25_000, limitCents: 125_000 });
+    expect(total).toBe(125_000);
+  });
+
+  it('budgetFigureSeries reads the same figure the parent line shows, month by month', () => {
+    const f = family();
+    f.stored(f.food, 100_000, '2026-01');
+    f.stored(f.groceries, 60_000, '2026-02');
+    f.stored(f.restaurants, 70_000, '2026-03');
+    const months = ['2025-12', '2026-01', '2026-02', '2026-03'];
+    const series = budgetFigureSeries('household', null, f.food, months);
+    expect([...series.values()]).toEqual([null, 100_000, 100_000, 130_000]);
+    for (const month of months) expect(series.get(month)).toBe(f.read(month).parent.limitCents);
+    expect([...budgetFigureSeries('household', null, f.groceries, months).values()]).toEqual([null, null, 60_000, 60_000]);
   });
 });
 

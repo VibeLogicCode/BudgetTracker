@@ -54,6 +54,8 @@ interface Ctx {
     cents?: number;
     person?: number;
     accountId?: number;
+    /** Amounts swing (double, half, `cents` itself last), so the rhythm is only ever asked about. */
+    varies?: boolean;
   }): number[];
   spend(input: { merchant: string; date: string; cents: number; person?: number; isTransfer?: boolean; accountId?: number }): number;
   mark(merchant: string, mark: 'recurring' | 'not_recurring' | null): void;
@@ -112,7 +114,7 @@ async function setup(): Promise<Ctx> {
         spend({
           merchant: input.merchant,
           date: addDaysIso(TODAY, -endsDaysAgo - (count - 1 - index) * gapDays),
-          cents: -(input.cents ?? 1649),
+          cents: -Math.round((input.cents ?? 1649) * (input.varies ? [1, 2, 0.5][(count - 1 - index) % 3]! : 1)),
           person: input.person,
           accountId: input.accountId,
         }),
@@ -152,7 +154,7 @@ const read = (ctx: Ctx, over: Partial<Parameters<typeof recurringCharges>[0]> = 
 describe('recurringCharges: what a person reads on the card', () => {
   it('names the merchant, the cadence, the last charge and how many charges it read', async () => {
     const ctx = await setup();
-    const ids = ctx.cadence({ merchant: 'NETFLIX', cents: 1649 });
+    const ids = ctx.cadence({ merchant: 'NETFLIX', cents: 1649, varies: true });
     const result = recurringCharges({ today: TODAY, ownerUserId: null, viewer: household(ctx.adultId), accountId: null });
     expect(result.known).toEqual([]);
     expect(result.looks).toEqual([
@@ -201,8 +203,8 @@ describe('recurringCharges: what a person reads on the card', () => {
 
   it('puts a recorded rhythm under Known, and the rest under Looks by the biggest charge', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'SMALL THING', cents: 500 });
-    ctx.cadence({ merchant: 'BIG THING', cents: 9900 });
+    ctx.cadence({ merchant: 'SMALL THING', cents: 500, varies: true });
+    ctx.cadence({ merchant: 'BIG THING', cents: 9900, varies: true });
     ctx.cadence({ merchant: 'RECORDED THING', cents: 20000 });
     ctx.item({ name: 'Recorded Thing', typeId: ctx.itemType('Subscription', 'subscription') });
     const result = read(ctx);
@@ -214,7 +216,7 @@ describe('recurringCharges: what a person reads on the card', () => {
   it('lists every Looks row: there is no cap', async () => {
     const ctx = await setup();
     for (let n = 0; n < 16; n += 1) {
-      ctx.cadence({ merchant: `MERCHANT ${String(n).padStart(2, '0')}`, count: 4, cents: 1000 + n });
+      ctx.cadence({ merchant: `MERCHANT ${String(n).padStart(2, '0')}`, count: 4, cents: 1000 + n, varies: true });
     }
     expect(read(ctx).looks).toHaveLength(16);
     expect(read(ctx).known).toEqual([]);
@@ -464,7 +466,7 @@ describe('recurringCharges: two tiers', () => {
   /** Review Focus 4. */
   it('drops a not_recurring merchant from every tier', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', cents: 6200 });
+    ctx.cadence({ merchant: 'CEDAR PHONE CO', cents: 6200, varies: true });
     ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 2, cents: 13400 });
     ctx.mark('CEDAR PHONE CO', 'not_recurring');
     ctx.mark('HARBOUR INSURANCE', 'not_recurring');
@@ -499,10 +501,67 @@ describe('recurringCharges: two tiers', () => {
 });
 
 /** Spec 2026-10-05 §2.4. The accounts a merchant charged, and the filter that makes the card-replacement list. */
+/** A steady charge counts on its own: the same amount every month, still running, and nobody said no. */
+describe('recurringCharges: a steady charge is Known without a mark', () => {
+  const amounts = (ctx: Ctx, merchant: string, cents: number[], endsDaysAgo = 3, gapDays = 30) =>
+    cents.forEach((amount, index) =>
+      ctx.spend({ merchant, date: addDaysIso(TODAY, -endsDaysAgo - (cents.length - 1 - index) * gapDays), cents: -amount }),
+    );
+  const names = (rows: { merchant: string }[]) => rows.map((row) => row.merchant);
+
+  it('takes three monthly charges, each within 5% or $2 of the middle one', async () => {
+    const ctx = await setup();
+    amounts(ctx, 'WITHIN TWO DOLLARS', [1000, 1200, 1100]);
+    amounts(ctx, 'WITHIN FIVE PERCENT', [100000, 105000, 101000]);
+    amounts(ctx, 'JUST OUTSIDE', [1000, 1301, 1100]);
+    amounts(ctx, 'TOO FEW', [1500, 1500]);
+    const result = read(ctx);
+    expect(result.known.map((row) => [row.merchant, row.knownBy, row.tracked])).toEqual([
+      ['WITHIN FIVE PERCENT', 'steady', null],
+      ['WITHIN TWO DOLLARS', 'steady', null],
+    ]);
+    expect(names(result.looks)).toEqual(['JUST OUTSIDE']);
+    expect(names(result.forming)).toEqual(['TOO FEW']);
+  });
+
+  it('is never yearly: a yearly charge is asked about however steady it is', async () => {
+    const ctx = await setup();
+    amounts(ctx, 'DOMAIN HOST', [2200, 2200, 2200], 6, 365);
+    expect(names(read(ctx).looks)).toEqual(['DOMAIN HOST']);
+  });
+
+  it('stays counted, at the new price, after a rise', async () => {
+    const ctx = await setup();
+    amounts(ctx, 'STREAMBOX', [1899, 1899, 1899, 2199]);
+    expect(read(ctx).known).toMatchObject([{ merchant: 'STREAMBOX', typicalCents: 2199, priceRise: { fromCents: 1899, toCents: 2199 } }]);
+    // Read later, with the next charge not in yet, the price is still the new one.
+    expect(read(ctx, { today: addDaysIso(TODAY, 38) }).known).toMatchObject([{ merchant: 'STREAMBOX', typicalCents: 2199, priceRise: null }]);
+  });
+
+  it('ends when its account has news past the next charge, not when an import is late', async () => {
+    const ctx = await setup();
+    amounts(ctx, 'STREAMBOX', [1899, 1899, 1899], 50);
+    expect(names(read(ctx).known)).toEqual(['STREAMBOX']);
+    ctx.spend({ merchant: 'MAPLE GROCER', date: addDaysIso(TODAY, -2), cents: -2300, accountId: ctx.visaId });
+    expect(names(read(ctx).known)).toEqual(['STREAMBOX']);
+    ctx.spend({ merchant: 'MAPLE GROCER', date: addDaysIso(TODAY, -2), cents: -2300 });
+    expect(read(ctx).known).toEqual([]);
+  });
+
+  it('Not recurring removes it, and an item that covers it is named', async () => {
+    const ctx = await setup();
+    amounts(ctx, 'STREAMBOX', [1899, 1899, 1899]);
+    ctx.item({ name: 'Streambox', typeId: ctx.itemType('Subscription', 'subscription') });
+    expect(read(ctx).known).toMatchObject([{ merchant: 'STREAMBOX', knownBy: 'tracked' }]);
+    ctx.mark('STREAMBOX', 'not_recurring');
+    expect(rowsOf(read(ctx))).toEqual([]);
+  });
+});
+
 describe('recurringCharges: accounts and the account filter', () => {
   const movedCard = (ctx: Ctx) => {
     // Three charges on Chequing, then the newest on Travel Visa -- still 30 days apart.
-    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 3, endsDaysAgo: 33, cents: 1349 });
+    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 3, endsDaysAgo: 33, cents: 1349, varies: true });
     ctx.spend({ merchant: 'MAPLE STREAMING', date: addDaysIso(TODAY, -3), cents: -1349, accountId: ctx.visaId });
   };
 
@@ -547,7 +606,7 @@ describe('recurringCharges: accounts and the account filter', () => {
 
   it('reads an account no listed row charged as every account', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', cents: 6200 });
+    ctx.cadence({ merchant: 'CEDAR PHONE CO', cents: 6200, varies: true });
     for (const asked of [ctx.visaId, 99999]) {
       const result = read(ctx, { accountId: asked });
       expect(result.accountId).toBeNull();
@@ -570,7 +629,7 @@ describe('recurringCharges: accounts and the account filter', () => {
   it('a self viewer is offered an account their own charges landed on, though they do not own it', async () => {
     const ctx = await setup();
     // Travel Visa belongs to the adult; the child's own charges landed on it (a joint card).
-    ctx.cadence({ merchant: 'MAPLE STREAMING', cents: 1349, person: ctx.childId, accountId: ctx.visaId });
+    ctx.cadence({ merchant: 'MAPLE STREAMING', cents: 1349, person: ctx.childId, accountId: ctx.visaId, varies: true });
     ctx.cadence({ merchant: 'CEDAR PHONE CO', cents: 6200, person: ctx.adultId });
     const result = read(ctx, { viewer: selfOnly(ctx.childId), accountId: ctx.visaId });
     expect(result.accounts).toEqual([{ id: ctx.visaId, name: 'Travel Visa' }]);
@@ -659,7 +718,7 @@ describe('recurringCharges: next expected and late', () => {
 
   it('never calls a Looks or Forming row late', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'MAPLE STREAMING', endsDaysAgo: 40, cents: 1349 });
+    ctx.cadence({ merchant: 'MAPLE STREAMING', endsDaysAgo: 40, cents: 1349, varies: true });
     ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 2, endsDaysAgo: 40, cents: 13400 });
     const result = read(ctx);
     expect(result.looks.map((row) => [row.merchant, row.nextExpected, row.late])).toEqual([['MAPLE STREAMING', addDaysIso(TODAY, -10), false]]);
@@ -684,6 +743,8 @@ describe('recurringCharges: next expected and late', () => {
     for (const daysAgo of [290, 260, 230, 170, 140, 110, 80, 50]) {
       ctx.spend({ merchant: 'RIVERSIDE GYM', date: addDaysIso(TODAY, -daysAgo), cents: -4500 });
     }
+    // The account's own news runs to yesterday, so the silence is real.
+    ctx.spend({ merchant: 'MAPLE GROCER', date: addDaysIso(TODAY, -1), cents: -2300 });
     const result = read(ctx);
     expect([...result.known, ...result.looks, ...result.forming]).toEqual([]);
   });
@@ -693,7 +754,7 @@ describe('recurringCharges: next expected and late', () => {
 describe('recurringCharges: the monthly figure and the price rise', () => {
   it('states a monthly equivalent: the typical charge, or a twelfth of a yearly one', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'MAPLE STREAMING', cents: 1349 });
+    ctx.cadence({ merchant: 'MAPLE STREAMING', cents: 1349, varies: true });
     ctx.cadence({ merchant: 'LAKESIDE DOMAIN', count: 3, gapDays: 365, endsDaysAgo: 6, cents: 2500 });
     expect(read(ctx).looks.map((row) => [row.merchant, row.monthlyCents])).toEqual([
       ['LAKESIDE DOMAIN', 208],
@@ -708,8 +769,8 @@ describe('recurringCharges: the monthly figure and the price rise', () => {
     }
     ctx.cadence({ merchant: 'CEDAR PHONE CO', cents: 6200 });
     const result = read(ctx);
-    expect(result.looks.find((row) => row.merchant === 'MAPLE STREAMING')?.priceRise).toEqual({ fromCents: 1349, toCents: 1599 });
-    expect(result.looks.find((row) => row.merchant === 'CEDAR PHONE CO')?.priceRise).toBeNull();
+    expect(result.known.find((row) => row.merchant === 'MAPLE STREAMING')?.priceRise).toEqual({ fromCents: 1349, toCents: 1599 });
+    expect(result.known.find((row) => row.merchant === 'CEDAR PHONE CO')?.priceRise).toBeNull();
   });
 
   it('uses the new price once a rise is found: typical, monthly and the Expected row', async () => {
@@ -828,7 +889,7 @@ describe('expectedRecurringCharges', () => {
   /** Review Focus 5. */
   it('leaves out Looks and Forming merchants, and a marked merchant with no rhythm', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 4, endsDaysAgo: 10, cents: 1349 });
+    ctx.cadence({ merchant: 'MAPLE STREAMING', count: 4, endsDaysAgo: 10, cents: 1349, varies: true });
     ctx.cadence({ merchant: 'HARBOUR INSURANCE', count: 2, endsDaysAgo: 10, cents: 13400 });
     ctx.spend({ merchant: 'CEDAR PHONE CO', date: addDaysIso(TODAY, -4), cents: -6200 });
     ctx.mark('CEDAR PHONE CO', 'recurring');
@@ -893,8 +954,9 @@ describe('expectedRecurringCharges', () => {
     for (const merchant of ['RIVERSIDE GYM', 'CEDAR PHONE CO', 'MAPLE STREAMING', 'HARBOUR INSURANCE', 'PINE VIDEO']) {
       ctx.mark(merchant, 'recurring');
     }
-    // Looks only, and a merchant the household said is not recurring.
+    // Steady and marked by nobody, Looks only, and one the household said is not recurring.
     ctx.cadence({ merchant: 'ASPEN BAKERY', count: 4, endsDaysAgo: 8, cents: 900 });
+    ctx.cadence({ merchant: 'LAKE HYDRO', count: 4, endsDaysAgo: 8, cents: 9000, varies: true });
     ctx.cadence({ merchant: 'BIRCH MARKET', count: 4, endsDaysAgo: 9, cents: 2500 });
     ctx.mark('BIRCH MARKET', 'not_recurring');
 
@@ -902,8 +964,7 @@ describe('expectedRecurringCharges', () => {
     const bills = upcomingBills({ today: TODAY, days: 30, includeOverdue: true, viewer });
     const windowEnd = addDaysIso(TODAY, 30);
     const fromFull = read(ctx)
-      .known.filter((row) => row.knownBy === 'mark')
-      .filter((row) => !bills.some((bill) => bill.name.toUpperCase() === 'HARBOUR INSURANCE' && row.merchant.includes(bill.name.toUpperCase())))
+      .known.filter((row) => !bills.some((bill) => bill.name.toUpperCase() === 'HARBOUR INSURANCE' && row.merchant.includes(bill.name.toUpperCase())))
       .filter((row) => row.nextExpected !== null && row.typicalCents !== null && row.nextExpected <= windowEnd)
       .map((row) => ({
         merchant: row.merchant,
@@ -916,7 +977,7 @@ describe('expectedRecurringCharges', () => {
       .sort((a, b) => (a.expectedDate < b.expectedDate ? -1 : a.expectedDate > b.expectedDate ? 1 : a.merchant < b.merchant ? -1 : a.merchant > b.merchant ? 1 : 0));
 
     const lean = expectedRecurringCharges({ today: TODAY, days: 30, viewer, bills });
-    expect(lean.map((charge) => charge.merchant)).toEqual(['RIVERSIDE GYM', 'MAPLE STREAMING', 'CEDAR PHONE CO', 'PINE VIDEO']);
+    expect(lean.map((charge) => charge.merchant)).toEqual(['RIVERSIDE GYM', 'MAPLE STREAMING', 'CEDAR PHONE CO', 'ASPEN BAKERY', 'PINE VIDEO']);
     expect(lean.find((charge) => charge.merchant === 'PINE VIDEO')?.typicalCents).toBe(2399);
     expect(lean).toEqual(fromFull);
     expect(expected(ctx)).toEqual(fromFull);
@@ -925,11 +986,10 @@ describe('expectedRecurringCharges', () => {
 
 /**
  * v1.60.0 item 13c. The Dashboard's Coming up card runs this lean read on every visit, and it used to
- * scan 1,200 days of every merchant's charges to list the handful a household marked. It now reads
- * nothing when no rule marks anything recurring, and otherwise only the marked merchants' charges --
- * with exactly the rows the full model gives.
+ * scan 1,200 days of every merchant's charges to list a handful. It reads the marked merchants and
+ * the ones whose dates could be a live rhythm, with exactly the rows the full model gives.
  */
-describe('expectedRecurringCharges: the lean read reads only marked merchants (v1.60.0 item 13c)', () => {
+describe('expectedRecurringCharges: the lean read gives what the full model gives (v1.60.0 item 13c)', () => {
   /** The SQL of every statement prepared while `run` executes -- better-sqlite3 exposes no log. */
   function statements(run: () => void): string[] {
     const sqlite = current!.sqlite;
@@ -946,15 +1006,14 @@ describe('expectedRecurringCharges: the lean read reads only marked merchants (v
     }
     return prepared;
   }
-  /** The charge read: the only statement on transactions that reads each charge's account. */
-  const chargeReads = (texts: string[]) => texts.filter((text) => /from "transactions"/.test(text) && /"account_id"/.test(text));
+  /** The charge read: the only statement on transactions that reads each charge's account and amount. */
+  const chargeReads = (texts: string[]) => texts.filter((text) => /from "transactions"/.test(text) && /"account_id"/.test(text) && /"amount_cents"/.test(text));
   const lean = (viewer: Viewer) => expectedRecurringCharges({ today: TODAY, days: 30, viewer, bills: [] });
   /** v1.59.1's answer, from the full model, which still reads every charge. No bills, so nothing stands for a row. */
   const oracle = (ctx: Ctx, viewer: Viewer) => {
     const windowEnd = addDaysIso(TODAY, 30);
     return read(ctx, { viewer })
-      .known.filter((row) => row.knownBy === 'mark')
-      .filter((row) => row.nextExpected !== null && row.typicalCents !== null && row.nextExpected <= windowEnd)
+      .known.filter((row) => row.nextExpected !== null && row.typicalCents !== null && row.nextExpected <= windowEnd)
       .map((row) => ({
         merchant: row.merchant,
         expectedDate: row.nextExpected as string,
@@ -966,11 +1025,12 @@ describe('expectedRecurringCharges: the lean read reads only marked merchants (v
       .sort((a, b) => (a.expectedDate < b.expectedDate ? -1 : a.expectedDate > b.expectedDate ? 1 : a.merchant < b.merchant ? -1 : a.merchant > b.merchant ? 1 : 0));
   };
 
-  it('reads no charges when no rule marks anything recurring -- not even a disabled one', async () => {
+  it('with nothing marked, lists the steady charges alone; a disabled mark is no mark', async () => {
     const ctx = await setup();
-    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200 });
+    ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, varies: true });
     ctx.cadence({ merchant: 'ASPEN BAKERY', count: 4, endsDaysAgo: 8, cents: 900 });
     ctx.cadence({ merchant: 'BIRCH MARKET', count: 4, endsDaysAgo: 9, cents: 2500 });
+    ctx.cadence({ merchant: 'MAPLE GROCER', count: 30, gapDays: 7, endsDaysAgo: 2, cents: 8000 });
     ctx.mark('BIRCH MARKET', 'not_recurring');
     ctx.mark('CEDAR PHONE CO', 'recurring');
     setRuleDisabledFlag(listRules('recurring')[0]!.id, true);
@@ -979,12 +1039,12 @@ describe('expectedRecurringCharges: the lean read reads only marked merchants (v
     const texts = statements(() => {
       rows = lean(household(ctx.adultId));
     });
-    expect(rows).toEqual([]);
+    expect(rows.map((row) => row.merchant)).toEqual(['ASPEN BAKERY']);
     expect(rows).toEqual(oracle(ctx, household(ctx.adultId)));
-    expect(texts.filter((text) => /from "transactions"/.test(text))).toEqual([]);
+    expect(chargeReads(texts)).toHaveLength(1);
   });
 
-  it('reads charges only for merchants whose mark resolves to recurring, and lists what the full model lists', async () => {
+  it('binds only the marked merchants by name, and lists what the full model lists', async () => {
     const ctx = await setup();
     // Marked exactly; marked by a contains pattern; unmarked; marked not recurring; a late one; a self viewer's own.
     ctx.cadence({ merchant: 'CEDAR PHONE CO', count: 4, endsDaysAgo: 10, cents: 6200, accountId: ctx.visaId });
@@ -1005,7 +1065,7 @@ describe('expectedRecurringCharges: the lean read reads only marked merchants (v
     const texts = statements(() => {
       rows = lean(viewer);
     });
-    expect(rows.map((row) => row.merchant)).toEqual(['RIVERSIDE GYM', 'HARBOUR PHONE PLAN', 'CEDAR PHONE CO', 'PINE VIDEO']);
+    expect(rows.map((row) => row.merchant)).toEqual(['RIVERSIDE GYM', 'HARBOUR PHONE PLAN', 'CEDAR PHONE CO', 'ASPEN BAKERY', 'PINE VIDEO']);
     expect(rows).toEqual(oracle(ctx, viewer));
     const reads = chargeReads(texts);
     expect(reads).toHaveLength(1);

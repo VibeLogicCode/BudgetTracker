@@ -1,4 +1,4 @@
-import { budgetProgress, budgetScopeFor, budgetTotals, resolveBudget } from '@/lib/budgets';
+import { budgetFigureSeries, budgetProgress, budgetScopeFor, budgetTotals } from '@/lib/budgets';
 import { viewerFor } from '@/lib/auth/users';
 import { HOUSEHOLD_VIEWER, isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { listCategories } from '@/lib/categories';
@@ -213,7 +213,7 @@ function refreshFor(month: string, scope: 'household' | 'personal', userId: numb
   for (const [categoryId, result] of suggestionsFor({ targetMonth: month, scope, userId }).byCategory) {
     if (!('suggestion' in result)) continue;
     const nowCents = result.suggestion.suggestedCents;
-    const wasCents = resolveBudget(scope, userId, categoryId, month);
+    const wasCents = budgetFigureSeries(scope, userId, categoryId, [month]).get(month) ?? null;
     if (wasCents !== null) {
       const delta = Math.abs(nowCents - wasCents);
       if (delta * 100 < Math.abs(wasCents) * SUGGEST_REFRESH_MIN_DELTA_PCT) continue;
@@ -439,10 +439,8 @@ export function evaluateMonthBoundary(input: { userId: number | null; now: Date;
    * statements arrive after the 3rd — which is most of them. The reported is imported by hand on
    * Sundays, so a September summary sent on October 1st routinely described about three weeks.
    *
-   * Nothing fires until the month is closed (src/lib/month-close.ts). A month nobody ever closes
-   * produces no summary at all, which is deliberate: a monthly report is sent once and cannot be
-   * corrected afterwards, so late and right beats punctual and wrong. The weekly summary carries a
-   * standing reminder for any open month, so silence is never the only signal.
+   * Nothing fires until the month is closed (src/lib/month-close.ts), which it does by itself within
+   * a week of ending: the report is sent once and cannot be corrected afterwards.
    *
    * THIS FUNCTION DOES NOT MARK THE MONTH SENT, and that is load-bearing. It is called once PER
    * RECIPIENT, so marking here would mark the month the moment the first member was evaluated and
@@ -483,8 +481,7 @@ export function evaluateMonthBoundary(input: { userId: number | null; now: Date;
  * arrive on consecutive ticks in the order they happened, rather than as two messages at once.
  *
  * The daily slot no longer gates any of this, and does not need to: the trigger is the month being
- * CLOSED, which is either a person pressing a button or closeMonthsAutomatically deciding every
- * account is synced. Both are already deliberate acts. Waiting for a slot after one of them only
+ * CLOSED (closeMonthsAutomatically, or a person doing it early). Waiting for a slot after that only
  * delayed the summary.
  */
 export function flushMonthSummaries(now: Date, tz: string): number {

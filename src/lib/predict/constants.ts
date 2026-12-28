@@ -94,6 +94,24 @@ export const RECURRING_STALE_GRACE_DAYS = 10;
  */
 export const RECURRING_LATE_GRACE_DAYS = 7;
 
+/**
+ * A steady charge: this many monthly charges in a row, each within the larger of the two tolerances
+ * of the middle one. It counts as recurring without anybody marking it.
+ */
+export const STEADY_MIN_CHARGES = 3;
+export const STEADY_TOLERANCE_PCT = 5;
+export const STEADY_TOLERANCE_CENTS = 200; // $2
+/**
+ * How far an account's newest row may trail today before a silence on it says nothing. A household
+ * that imports once a month has no December rows on December 28, and its subscriptions did not end.
+ */
+export const RECURRING_IMPORT_LAG_DAYS = 60;
+/**
+ * A typed bill and an unmarked steady charge of exactly the same amount, this many days apart or
+ * fewer, are one bill the bank calls something else.
+ */
+export const SAME_BILL_DAYS = 5;
+
 // Duplicate charge (spec section 9.5)
 export const DUPLICATE_WINDOW_DAYS = 3;
 export const DUPLICATE_LOOKBACK_DAYS = 14;

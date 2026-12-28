@@ -7,7 +7,7 @@ import { budgetProgress, upsertBudget } from '@/lib/budgets';
 import { setRecurringMarks } from '@/lib/categorize/rules';
 import { nowIso } from '@/lib/clock';
 import { saveLoanRule } from '@/lib/loans';
-import { monthCheckIn, recurringCountLine, type MonthCheckIn } from '@/lib/month-checkin';
+import { checkInOf, monthCheckIn, recurringCountLine, type MonthCheckIn } from '@/lib/month-checkin';
 import { expectedRecurringCharges } from '@/lib/recurring';
 
 /**
@@ -125,6 +125,25 @@ describe('v1.62.0: the month check-in through the database', () => {
     });
     expect(checkIn.monthsUsed).toBe(3);
     expect(checkIn.total).toEqual({ spentCents: 15000, dueCents: 0, everydayCents: 48000, projectedCents: 63000 });
+  });
+
+  it('an Everything else row reads its own part of the month, apart from the budgeted children', () => {
+    const { cat, row, limit, read, item, itemType, alex } = setup();
+    limit('Food', 90000);
+    limit('Groceries', 50000);
+    row({ date: '2026-03-03', cents: -15000, category: 'Groceries' });
+    row({ date: '2026-03-04', cents: -2000, category: 'Coffee' });
+    for (const month of ['2025-12', '2026-01', '2026-02']) {
+      row({ date: `${month}-12`, cents: -30000, category: 'Groceries' });
+      row({ date: `${month}-13`, cents: -4000, category: 'Coffee' });
+    }
+    item({ name: 'Snack box', typeId: itemType('Club', 'subscription'), owner: alex, billingCycle: 'monthly', billingAmountCents: 1100, category: 'Food' });
+    const checkIn = read();
+    const food = budgetProgress(MONTH).find((line) => line.categoryId === cat('Food'))!;
+    const rest = checkInOf(checkIn, food.everythingElse!)!;
+    const groceries = checkInOf(checkIn, food.children.find((line) => line.categoryId === cat('Groceries'))!)!;
+    expect(rest).toMatchObject({ spentCents: 2000, dueCents: 1100, everydayCents: 4000, projectedCents: 7100 });
+    expect(checkInOf(checkIn, food)!.projectedCents).toBe(rest.projectedCents + groceries.projectedCents);
   });
 
   it('an Insurance bill due on the 20th counts once: last month’s paid installment is not usual spending', () => {
@@ -252,7 +271,7 @@ describe('v1.62.0: the month check-in through the database', () => {
     expect(read({ today: '2026-03-01' }).total).toEqual({ spentCents: 0, dueCents: 240000, everydayCents: 0, projectedCents: 240000 });
   });
 
-  it('a merchant only a loan rule covers stays in the history, since the due side cannot count it', () => {
+  it('a mortgage only a loan rule covers is due once, and its history stays out', () => {
     const { alex, cat, row, itemType, item, limit, read } = setup();
     const loanId = item({ name: 'Mortgage', typeId: itemType('Home loan', 'loan'), owner: alex, balanceCents: 30_000_000 });
     saveLoanRule({ itemId: loanId, merchantContains: 'CEDAR MORTGAGE', accountId: null, enabled: true });
@@ -260,14 +279,20 @@ describe('v1.62.0: the month check-in through the database', () => {
       row({ date, cents: -150000, category: 'Rent/Mortgage', merchant: 'CEDAR MORTGAGE' });
     }
     limit('Rent/Mortgage', 160000);
-    const checkIn = read();
-    // Feb's 150000 over 21 days scales to 171429; the median is 150000.
-    expect(checkIn.byCategory.get(cat('Rent/Mortgage'))).toEqual({
+    expect(read().byCategory.get(cat('Rent/Mortgage'))).toEqual({
       spentCents: 0,
-      dueCents: 0,
-      everydayCents: 150000,
+      dueCents: 150000,
+      everydayCents: 0,
       projectedCents: 150000,
     });
+  });
+
+  it('a charge of the same amount every month is due without a mark', () => {
+    const { row, read } = setup();
+    for (const date of ['2025-12-15', '2026-01-15', '2026-02-15']) {
+      row({ date, cents: -1699, category: 'Subscriptions', merchant: 'STREAMBOX' });
+    }
+    expect(read().total).toEqual({ spentCents: 0, dueCents: 1699, everydayCents: 0, projectedCents: 1699 });
   });
 
   it('Sam’s bill is absent from Alex’s personal check-in, and the household has both', () => {
@@ -305,7 +330,7 @@ describe('v1.62.0: the month check-in through the database', () => {
   it('gives no check-in before one complete month of history', () => {
     const { row, read } = setup({ firstRow: '2026-02-10' });
     row({ date: '2026-03-02', cents: -5000, category: 'Groceries' });
-    expect(read()).toEqual({ total: null, byCategory: new Map(), monthsUsed: 0, dueCount: 0, recurringCount: 0 });
+    expect(read()).toEqual({ total: null, byCategory: new Map(), everythingElse: new Map(), monthsUsed: 0, dueCount: 0, recurringCount: 0 });
   });
 
   it('gives nothing at all for a month that is not the current one', () => {
@@ -339,9 +364,9 @@ describe('v1.62.0 (plan item E4): Counting N recurring charges · M more look re
       billingCycle: 'monthly',
       billingAmountCents: 1500,
     });
-    // An unmarked monthly rhythm: Looks recurring.
-    for (const date of ['2025-12-10', '2026-01-10', '2026-02-10']) {
-      row({ date, cents: -4500, category: 'Fitness', merchant: 'RIVERSIDE GYM' });
+    // An unmarked monthly rhythm whose amount varies: Looks recurring.
+    for (const [date, cents] of [['2025-12-10', -9000], ['2026-01-10', -2200], ['2026-02-10', -4500]] as const) {
+      row({ date, cents, category: 'Fitness', merchant: 'RIVERSIDE GYM' });
     }
     const checkIn = read();
     expect(checkIn.dueCount).toBe(2);
@@ -361,8 +386,8 @@ describe('v1.62.0 (plan item E4): Counting N recurring charges · M more look re
 
   it('a self viewer counts only their own', () => {
     const { alex, sam, row, read } = setup();
-    for (const date of ['2025-12-10', '2026-01-10', '2026-02-10']) {
-      row({ date, cents: -4500, category: 'Fitness', merchant: 'RIVERSIDE GYM', person: alex });
+    for (const [date, cents] of [['2025-12-10', -9000], ['2026-01-10', -2200], ['2026-02-10', -4500]] as const) {
+      row({ date, cents, category: 'Fitness', merchant: 'RIVERSIDE GYM', person: alex });
     }
     const viewer = selfOnly(sam);
     expect(recurringCountLine({ checkIn: read({ viewer }), today: TODAY, ownerUserId: sam, viewer })).toBeNull();

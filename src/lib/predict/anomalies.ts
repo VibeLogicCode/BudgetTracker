@@ -11,8 +11,12 @@ import {
   DUPLICATE_LOOKBACK_DAYS,
   DUPLICATE_MIN_ABS_CENTS,
   DUPLICATE_WINDOW_DAYS,
+  RECURRING_IMPORT_LAG_DAYS,
   RECURRING_MIN_CHARGES,
   RECURRING_STALE_GRACE_DAYS,
+  STEADY_MIN_CHARGES,
+  STEADY_TOLERANCE_CENTS,
+  STEADY_TOLERANCE_PCT,
   UNUSUAL_MIN_ABS_CENTS,
   UNUSUAL_MIN_HOUSEHOLD_HISTORY_DAYS,
   UNUSUAL_MIN_SAMPLES,
@@ -227,6 +231,51 @@ export function trailingRhythm(input: { charges: SpendRow[]; today: string }): T
   const medianGapDays = medianCents(run);
   if (medianGapDays === null) return null;
   return { cadence, medianGapDays, chargeCount: run.length + 1 };
+}
+
+/** Are two amounts the same price, give or take the steady tolerance? Signs are ignored. */
+export function samePrice(aCents: number, bCents: number): boolean {
+  const a = Math.abs(aCents);
+  const b = Math.abs(bCents);
+  const gap = Math.abs(a - b);
+  return gap <= STEADY_TOLERANCE_CENTS || gap * 100 <= b * STEADY_TOLERANCE_PCT;
+}
+
+/**
+ * Does this merchant charge the same amount every month? True when any STEADY_MIN_CHARGES charges in
+ * a row, inside the run it is charging on now, are each the same price as the middle one. ANY three
+ * and not the newest three, so a price rise does not turn a counted charge back into a question.
+ */
+export function steadyMonthly(input: { charges: SpendRow[]; today: string }): boolean {
+  const rhythm = trailingRhythm(input);
+  if (rhythm === null || rhythm.cadence !== 'monthly') return false;
+  const run = chargesAsOf(input.charges, input.today)
+    .slice(-rhythm.chargeCount)
+    .map((charge) => Math.abs(charge.amountCents));
+  for (let start = 0; start + STEADY_MIN_CHARGES <= run.length; start += 1) {
+    const three = run.slice(start, start + STEADY_MIN_CHARGES);
+    const middle = medianCents(three) as number;
+    if (three.every((cents) => samePrice(cents, middle))) return true;
+  }
+  return false;
+}
+
+/**
+ * Is a charge last seen on `lastDate` still running? Judged by how far the bank's news on its
+ * account reaches (`readThrough`), so a late import never ends a subscription, up to
+ * RECURRING_IMPORT_LAG_DAYS of silence.
+ */
+export function stillCharging(input: {
+  lastDate: string;
+  cadence: RecurringCadence;
+  today: string;
+  readThrough: string;
+}): boolean {
+  const allowed = bandMaxDays(input.cadence) + RECURRING_STALE_GRACE_DAYS;
+  return (
+    daysBetweenIso(input.lastDate, input.readThrough) <= allowed &&
+    daysBetweenIso(input.lastDate, input.today) <= allowed + RECURRING_IMPORT_LAG_DAYS
+  );
 }
 
 /**

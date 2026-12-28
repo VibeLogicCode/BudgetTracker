@@ -1,4 +1,4 @@
-import { budgetProgress, budgetScopeFor, budgetTotals, type BudgetRow } from '@/lib/budgets';
+import { budgetLines, budgetProgress, budgetScopeFor, budgetTotals, type BudgetRow } from '@/lib/budgets';
 import { listUsers, viewerFor } from '@/lib/auth/users';
 import { HOUSEHOLD_VIEWER, isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { reviewQueueCount } from '@/lib/categorize/engine';
@@ -8,9 +8,8 @@ import { categoryBreakdown, topMerchants } from '@/lib/reports';
 import { householdWeeklyDigestKey, weeklyDigestKey } from '@/lib/notify/events';
 import { mondayOfIsoWeek } from '@/lib/notify/evaluate/slots';
 import { householdRoutedChannels } from '@/lib/notify/household';
-import { openMonths } from '@/lib/month-close';
 import { enqueue, enqueuedAnything } from '@/lib/notify/outbox';
-import { monthCheckIn, type CheckIn } from '@/lib/month-checkin';
+import { checkInOf, monthCheckIn, type MonthCheckIn } from '@/lib/month-checkin';
 import { PACE_MIN_DAY_OF_MONTH, PACE_OVERSHOOT_MIN_PCT } from '@/lib/predict/constants';
 import {
   renderEvent,
@@ -60,11 +59,11 @@ interface BudgetAccumulator {
 
 function collectBudgets(
   rows: BudgetRow[],
-  at: { dayOfMonth: number; checkIns: ReadonlyMap<number, CheckIn> },
-  acc?: BudgetAccumulator,
+  at: { dayOfMonth: number; checkIn: MonthCheckIn | null },
 ): BudgetSummary {
-  const out: BudgetAccumulator = acc ?? { over: [], pace: [], close: [] };
-  for (const row of rows) {
+  const out: BudgetAccumulator = { over: [], pace: [], close: [] };
+  // budgetLines: a parent is the sum of its rows, so naming it too would say the same thing twice.
+  for (const row of budgetLines(rows)) {
     if (row.limitCents !== null && row.limitCents > 0) {
       const standing: BudgetStanding = {
         name: row.categoryName,
@@ -79,7 +78,7 @@ function collectBudgets(
         // MUST-9.6 condition 1, the alert's own floor: nothing is called heading over before
         // PACE_MIN_DAY_OF_MONTH. The figure itself is the row's check-in.
         const projectedCents =
-          at.dayOfMonth < PACE_MIN_DAY_OF_MONTH ? null : (at.checkIns.get(row.categoryId)?.projectedCents ?? null);
+          at.dayOfMonth < PACE_MIN_DAY_OF_MONTH ? null : (checkInOf(at.checkIn, row)?.projectedCents ?? null);
         // Integer comparison, no float ratio (MUST-3.5). A projected 3 percent overshoot on the
         // 7th is noise; 110 percent is a number worth acting on.
         const onPace = projectedCents !== null && projectedCents * 100 >= row.limitCents * PACE_OVERSHOOT_MIN_PCT;
@@ -87,7 +86,6 @@ function collectBudgets(
         else if (row.pct !== null && row.pct >= CLOSE_PCT) out.close.push(standing);
       }
     }
-    if (row.children.length > 0) collectBudgets(row.children, at, out);
   }
   out.over.sort((a, b) => b.spentCents - b.limitCents - (a.spentCents - a.limitCents));
   // Worst overshoot first, the same order evaluate/pace.ts spent its per-evaluation cap in.
@@ -107,10 +105,10 @@ function paceWindow(input: {
   scope: 'household' | 'personal';
   userId: number | null;
   viewer: Viewer;
-}): { dayOfMonth: number; checkIns: ReadonlyMap<number, CheckIn> } {
+}): { dayOfMonth: number; checkIn: MonthCheckIn | null } {
   const today = todayIso(input.now);
   const dayOfMonth = Number(today.slice(8, 10));
-  if (dayOfMonth < PACE_MIN_DAY_OF_MONTH) return { dayOfMonth, checkIns: new Map() };
+  if (dayOfMonth < PACE_MIN_DAY_OF_MONTH) return { dayOfMonth, checkIn: null };
   const checkIn = monthCheckIn({
     month: input.month,
     today,
@@ -120,7 +118,7 @@ function paceWindow(input: {
     viewer: input.viewer,
     spentTotalCents: budgetTotals(input.rows).totalSpentCents,
   });
-  return { dayOfMonth, checkIns: checkIn?.byCategory ?? new Map() };
+  return { dayOfMonth, checkIn };
 }
 
 /**
@@ -190,10 +188,6 @@ export function evaluateWeeklyDigest(input: {
   }));
 
   const reviewCount = reviewQueueCount();
-  // 2026-09-08: a standing reminder for any month nobody has confirmed complete. Nothing is
-  // auto-closed and nothing auto-sends, so without this the only sign a monthly summary is waiting
-  // would be its absence -- and nobody notices an absence.
-  const monthsOpen = openMonths(input.now);
   const month = currentMonth(input.now);
   // Resolved BEFORE the household read below, not after it (review round 1, minor 4). Only built
   // when the digest is actually routed: an unrouted household pays for none of the per-member
@@ -252,7 +246,6 @@ export function evaluateWeeklyDigest(input: {
     // v1.58.1: the queue is household-wide, so a self-scoped recipient's own digest carries none.
     reviewCount: selfScoped ? 0 : reviewCount,
     budgets,
-    openMonths: monthsOpen,
   });
 
   const household =
@@ -264,8 +257,7 @@ export function evaluateWeeklyDigest(input: {
           slotDate: input.slotDate,
           reviewCount,
           budgets: householdBudgets,
-          openMonths: monthsOpen,
-          manualToken: input.manual?.token,
+                manualToken: input.manual?.token,
         });
 
   const result = enqueue({
@@ -334,7 +326,6 @@ function buildHouseholdDigest(input: {
   slotDate: string;
   reviewCount: number;
   budgets: BudgetSummary;
-  openMonths: readonly string[];
   /** 2026-09-08. Present only for an on-demand send -- see ManualDigestSend. */
   manualToken?: string;
 }): { subject: string; body: string; dedupKey: string } {
@@ -369,7 +360,6 @@ function buildHouseholdDigest(input: {
     })),
     reviewCount: input.reviewCount,
     budgets: input.budgets,
-    openMonths: input.openMonths,
   });
 
   // Keyed by the WEEK, not by this member's slot date: see householdWeeklyDigestKey. Every

@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lt, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { accounts, loanMatcherRules, transactions, warrantyItemTypes, warrantyItems } from '@/db/schema';
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
@@ -11,12 +11,23 @@ import {
   creepVerdict,
   formingRhythm,
   recurringVerdict,
+  steadyMonthly,
+  stillCharging,
   trailingRhythm,
   type CreepVerdict,
   type RecurringCadence,
   type SpendRow,
 } from '@/lib/predict/anomalies';
-import { CREEP_BASELINE_DAYS, RECURRING_LATE_GRACE_DAYS, RECURRING_LOOKBACK_DAYS, RECURRING_MIN_CHARGES } from '@/lib/predict/constants';
+import {
+  CREEP_BASELINE_DAYS,
+  CREEP_MONTHLY_GAP_MIN_DAYS,
+  CREEP_YEARLY_GAP_MAX_DAYS,
+  RECURRING_LATE_GRACE_DAYS,
+  RECURRING_LOOKBACK_DAYS,
+  RECURRING_MIN_CHARGES,
+  RECURRING_STALE_GRACE_DAYS,
+  SAME_BILL_DAYS,
+} from '@/lib/predict/constants';
 import { divRound, medianCents } from '@/lib/predict/stats';
 import { SPEND_ROW_WHERE } from '@/lib/spend-where';
 import { soleOwnerClause } from '@/lib/splits';
@@ -37,8 +48,9 @@ import { notEnded } from '@/lib/warranty/expiry-sql';
  *
  * Spec 2026-10-05 §2.2: what IS stored is the household's word about a merchant -- a 'recurring'
  * or 'not_recurring' merchant rule -- and this module only reads it. Known recurring is that
- * word, or a recorded item that covers a detected rhythm; Looks recurring is a detected rhythm
- * and nothing more.
+ * word, a recorded item that covers a detected rhythm, or a steady charge (the same amount every
+ * month, steadyMonthly), which counts without anybody marking it; Looks recurring is a rhythm whose
+ * amount varies or that comes once a year, and is only ever asked about.
  *
  * Spec 2026-10-06: a third tier, Forming, is listed; every row with a cadence carries next expected,
  * a monthly equivalent and the price-rise finding; a Known row that goes quiet stays and reads late.
@@ -80,11 +92,11 @@ export interface RecurringAccount {
 }
 
 /**
- * Spec 2026-10-06 §2.2. 'known': the household marked it, or a record covers it. 'looks': a rhythm
- * only. 'forming': two charges a band apart, one short of a rhythm.
+ * Spec 2026-10-06 §2.2. 'known': the household marked it, a record covers it, or it is the same
+ * amount every month. 'looks': a rhythm only. 'forming': two charges a band apart, one short of one.
  */
 export type RecurringTier = 'known' | 'looks' | 'forming';
-export type RecurringKnownBy = 'mark' | 'tracked';
+export type RecurringKnownBy = 'mark' | 'tracked' | 'steady';
 
 /** Spec 2026-10-06 §2.4. The creep finding Needs a look makes, carried onto the merchant's row. */
 export interface RecurringPriceRise {
@@ -96,7 +108,7 @@ export interface RecurringChargeRow {
   /** `transactions.normalized_merchant`, i.e. uppercase, exactly as the ledger groups it. */
   merchant: string;
   tier: RecurringTier;
-  /** Why a Known row is known; null on a Looks or Forming row. A mark wins over a cover: only a mark can be undone. */
+  /** Why a Known row is known; null on a Looks or Forming row. A mark wins (only a mark can be undone), then a cover. */
   knownBy: RecurringKnownBy | null;
   /** The band the charges sit in (trailingRhythm: the run it charges on now), or null: one charge, or irregular gaps. */
   cadence: RecurringCadence | null;
@@ -183,10 +195,32 @@ function chargeClauses(sliceStart: string, scope: number | null): SQL[] {
   return clauses;
 }
 
-/** `merchants`, when given, narrows the read to those merchants' charges (the lean read's second step). */
-function readCharges(sliceStart: string, scope: number | null, merchants?: readonly string[]): ChargeRow[] {
+/**
+ * `only`, when given, narrows the read to the merchants the lean read can list: the marked ones by
+ * name, and by a subquery (no binds that grow with the household) the ones whose dates could be a
+ * live rhythm -- three charges or more, one recent enough, and never more than a monthly charge can
+ * put in the last stretch. That last test is what leaves the weekly shops out. It only ever drops
+ * merchants the detectors would drop too.
+ */
+function readCharges(sliceStart: string, scope: number | null, only?: { marked: readonly string[]; today: string }): ChargeRow[] {
   const clauses = chargeClauses(sliceStart, scope);
-  if (merchants !== undefined) clauses.push(inArray(transactions.normalizedMerchant, [...merchants]));
+  if (only !== undefined) {
+    const { marked, today } = only;
+    const oldest = addDaysIso(today, -(CREEP_YEARLY_GAP_MAX_DAYS + RECURRING_STALE_GRACE_DAYS));
+    // Three charges in a row on a monthly rhythm span at least two of its shortest gaps.
+    const stretch = addDaysIso(today, -(2 * CREEP_MONTHLY_GAP_MIN_DAYS - 1));
+    const rhythmic = getDb()
+      .select({ merchant: transactions.normalizedMerchant })
+      .from(transactions)
+      .where(and(...clauses, lte(transactions.date, today)))
+      .groupBy(transactions.normalizedMerchant)
+      .having(
+        sql`count(*) >= ${RECURRING_MIN_CHARGES} and max(${transactions.date}) >= ${oldest}
+          and sum(case when ${transactions.date} >= ${stretch} then 1 else 0 end) < ${RECURRING_MIN_CHARGES}`,
+      );
+    const byRhythm = inArray(transactions.normalizedMerchant, rhythmic);
+    clauses.push(marked.length === 0 ? byRhythm : (or(byRhythm, inArray(transactions.normalizedMerchant, [...marked])) as SQL));
+  }
   return getDb()
     .select({
       id: transactions.id,
@@ -201,6 +235,27 @@ function readCharges(sliceStart: string, scope: number | null, merchants?: reado
     .where(and(...clauses))
     .orderBy(asc(transactions.date), asc(transactions.id))
     .all();
+}
+
+/**
+ * How far the bank's news on each account reaches: its newest imported row on or before today, or its
+ * newest typed one when nothing was ever imported. A coffee typed in today says nothing about the
+ * statement that has not been imported yet.
+ */
+function readThroughByAccount(today: string): Map<number, string> {
+  return new Map(
+    getDb()
+      .select({
+        id: transactions.accountId,
+        newest: sql<string>`max(${transactions.date})`,
+        imported: sql<string | null>`max(case when ${transactions.origin} <> 'manual' then ${transactions.date} end)`,
+      })
+      .from(transactions)
+      .where(lte(transactions.date, today))
+      .groupBy(transactions.accountId)
+      .all()
+      .map((row) => [row.id, row.imported ?? row.newest]),
+  );
 }
 
 /**
@@ -263,11 +318,13 @@ interface Needle extends RecurringCover {
  *     mode being guarded against is a badge that silently withholds the Track link. The
  *     comparison is by whole words, so an item called "Phone" does not claim PHONEMART.
  */
-function covers(needle: Needle, merchant: string): boolean {
+function covers(needle: Needle, merchant: string, split: (text: string) => string[] = wordsOf): boolean {
   if (needle.needle.length < MIN_NEEDLE_CHARS) return false;
   if (!needle.bidirectional) return merchant.includes(needle.needle);
   if (merchant.length < MIN_NEEDLE_CHARS) return false;
-  return containsWords(merchant, needle.needle) || containsWords(needle.needle, merchant);
+  const theirs = split(merchant);
+  const ours = split(needle.needle);
+  return containsWords(theirs, ours) || containsWords(ours, theirs);
 }
 
 /** Uppercase words of a text, split on anything that is not a letter or digit. */
@@ -277,9 +334,7 @@ function wordsOf(text: string): string[] {
 }
 
 /** Do the needle's words appear in the haystack as one contiguous run? */
-function containsWords(haystack: string, needle: string): boolean {
-  const hay = wordsOf(haystack);
-  const run = wordsOf(needle);
+function containsWords(hay: readonly string[], run: readonly string[]): boolean {
   if (run.length === 0) return false;
   for (let start = 0; start + run.length <= hay.length; start += 1) {
     if (run.every((word, offset) => hay[start + offset] === word)) return true;
@@ -313,7 +368,7 @@ function itemNeedles(items: Array<{ itemId: number; itemName: string; vendor: st
  * would hide the finding behind a badge, which is why the boundary this predicate draws is worth
  * one shared definition rather than a local `>=` that agrees with the badge until it doesn't.
  */
-function needles(today: string, scope: number | null): Needle[] {
+function needles(today: string, scope: number | null, itemKinds: ItemKind[] = RECURRING_ITEM_KINDS): Needle[] {
   const db = getDb();
   const ownerClause = scope === null ? [] : [eq(warrantyItems.ownerUserId, scope)];
 
@@ -331,7 +386,7 @@ function needles(today: string, scope: number | null): Needle[] {
     .select({ itemId: warrantyItems.id, itemName: warrantyItems.name, vendor: warrantyItems.vendor })
     .from(warrantyItems)
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
-    .where(and(inArray(warrantyItemTypes.kind, RECURRING_ITEM_KINDS), notEnded(today), ...ownerClause))
+    .where(and(inArray(warrantyItemTypes.kind, itemKinds), notEnded(today), ...ownerClause))
     .orderBy(asc(warrantyItems.id))
     .all();
 
@@ -370,6 +425,10 @@ function currentAmount(charges: ChargeRow[], rise: CreepVerdict | null): number 
   return medianCents(charges.slice(-3).map((charge) => Math.abs(charge.amountCents)));
 }
 
+function priceRiseOf(rise: CreepVerdict | null): RecurringPriceRise | null {
+  return rise === null ? null : { fromCents: rise.baselineCents, toCents: rise.newAmountCents };
+}
+
 interface Candidate {
   row: RecurringChargeRow;
   charges: ChargeRow[];
@@ -379,30 +438,34 @@ interface Candidate {
   gapDays: number | null;
   /** A three-charge rhythm that has gone quiet: listed only if a record makes it Known. */
   quiet: boolean;
+  /** How many of the newest charges make up the rhythm; 0 without one. */
+  runLength: number;
+  /** The same amount every month (steadyMonthly), whatever made the row Known. */
+  steady: boolean;
+}
+
+interface CandidateRead {
+  listed: Candidate[];
+  byMerchant: Map<string, ChargeRow[]>;
+  readThrough: Map<number, string>;
 }
 
 /**
  * The per-merchant pass both reads share: marks, charges, rhythm, the current amount, the tracked cover,
  * next expected and late, for every listed candidate (a quiet unmarked, uncovered rhythm already dropped).
- * `marksOnly` skips any merchant not marked 'recurring' before the Looks and Forming detectors run.
+ * `knownOnly` is the lean read: Known rows alone, so it reads only the merchants that could be Known.
  */
-function buildCandidates(input: { today: string; scope: number | null; marksOnly: boolean }): Candidate[] {
+function buildCandidates(input: { today: string; scope: number | null; knownOnly: boolean }): CandidateRead {
   const scope = input.scope;
   const sliceStart = addDaysIso(input.today, -RECURRING_LOOKBACK_DAYS);
   const marks = listRecurringMarkRules();
 
-  // v1.60.0 item 13c: the lean read lists marked merchants only, so it reads only their charges.
-  // matchRule skips a disabled rule, so with no enabled 'recurring' rule nothing can be listed and
-  // the 1,200-day charge read is skipped outright.
-  let slice: ChargeRow[];
-  if (input.marksOnly) {
-    if (!marks.some((rule) => rule.ruleKind === 'recurring' && rule.disabledAt === null)) return [];
-    const merchants = markedRecurringMerchants(sliceStart, scope, marks);
-    if (merchants.length === 0) return [];
-    slice = readCharges(sliceStart, scope, merchants);
-  } else {
-    slice = readCharges(sliceStart, scope);
-  }
+  // matchRule skips a disabled rule, so with no enabled 'recurring' rule no merchant can be marked.
+  const anyMark = marks.some((rule) => rule.ruleKind === 'recurring' && rule.disabledAt === null);
+  const slice = input.knownOnly
+    ? readCharges(sliceStart, scope, { marked: anyMark ? markedRecurringMerchants(sliceStart, scope, marks) : [], today: input.today })
+    : readCharges(sliceStart, scope);
+  const readThrough = readThroughByAccount(input.today);
 
   const byMerchant = new Map<string, ChargeRow[]>();
   for (const row of slice) {
@@ -413,41 +476,60 @@ function buildCandidates(input: { today: string; scope: number | null; marksOnly
 
   const names = accountNames();
   const candidates: Candidate[] = [];
-  const creepStart = addDaysIso(input.today, -CREEP_BASELINE_DAYS);
+  const riseAsOf = (charges: ChargeRow[], today: string) => {
+    const start = addDaysIso(today, -CREEP_BASELINE_DAYS);
+    return creepVerdict({ charges: charges.filter((charge) => charge.date >= start), today });
+  };
 
   for (const [merchant, all] of byMerchant) {
     const mark = recurringMarkFor(merchant, marks);
     // Spec 2026-10-05 §2.3: a not_recurring merchant is on no list.
     if (mark === 'not_recurring') continue;
-    // The lean read lists marked merchants only: skip the Looks and Forming detectors for the rest.
-    if (input.marksOnly && mark !== 'recurring') continue;
     const charges = chargesAsOf(all, input.today);
     if (charges.length === 0) continue;
     // Spec 2026-10-06 §2.3: the rhythm the merchant charges on now (trailingRhythm) -- next expected and late are read from it.
     const rhythm = trailingRhythm({ charges, today: input.today });
+    const latest = charges[charges.length - 1];
+    const steady = steadyMonthly({ charges, today: input.today });
     let tier: RecurringTier;
+    let knownBy: RecurringKnownBy | null = null;
     let quiet = false;
-    if (mark === 'recurring') tier = 'known';
-    else if (recurringVerdict({ charges, today: input.today }) !== null) tier = 'looks';
+    if (mark === 'recurring') {
+      tier = 'known';
+      knownBy = 'mark';
+    } else if (
+      steady &&
+      stillCharging({
+        lastDate: latest.date,
+        cadence: 'monthly',
+        today: input.today,
+        readThrough: readThrough.get(latest.accountId) ?? input.today,
+      })
+    ) {
+      tier = 'known';
+      knownBy = 'steady';
+    } else if (recurringVerdict({ charges, today: input.today }) !== null) tier = 'looks';
     else if (rhythm !== null && rhythm.chargeCount >= RECURRING_MIN_CHARGES) {
       tier = 'looks';
       quiet = true;
-    } else if (formingRhythm({ charges, today: input.today }) !== null) tier = 'forming';
+    } else if (!input.knownOnly && formingRhythm({ charges, today: input.today }) !== null) tier = 'forming';
     else continue;
-    const latest = charges[charges.length - 1];
     // Spec 2026-10-06 §2.4: the same verdict, over the same window, as Needs a look.
-    const rise = creepVerdict({ charges: charges.filter((charge) => charge.date >= creepStart), today: input.today });
-    const typicalCents = currentAmount(charges, rise);
+    const rise = riseAsOf(charges, input.today);
+    // What it charges now does not go back to the old price because the next charge is not in yet.
+    const typicalCents = currentAmount(charges, rise ?? riseAsOf(charges, latest.date));
     const cadence = rhythm?.cadence ?? null;
     candidates.push({
       charges,
       rise,
       quiet,
       gapDays: rhythm?.medianGapDays ?? null,
+      runLength: rhythm?.chargeCount ?? 0,
+      steady,
       row: {
         merchant,
         tier,
-        knownBy: mark === 'recurring' ? 'mark' : null,
+        knownBy,
         cadence,
         chargeCount: charges.length,
         typicalCents,
@@ -470,7 +552,7 @@ function buildCandidates(input: { today: string; scope: number | null; marksOnly
     for (const { row } of candidates) {
       const hit = covering.find((needle) => covers(needle, row.merchant));
       row.tracked = hit === undefined ? null : { kind: hit.kind, itemId: hit.itemId, itemName: hit.itemName };
-      if (row.tier === 'looks' && row.tracked !== null) {
+      if (row.tracked !== null && (row.tier === 'looks' || row.knownBy === 'steady')) {
         row.tier = 'known';
         row.knownBy = 'tracked';
       }
@@ -484,13 +566,14 @@ function buildCandidates(input: { today: string; scope: number | null; marksOnly
     row.late =
       row.tier === 'known' && row.nextExpected !== null && daysBetweenIso(row.nextExpected, input.today) > RECURRING_LATE_GRACE_DAYS;
   }
-  return listed;
+  return { listed: input.knownOnly ? listed.filter(({ row }) => row.tier === 'known') : listed, byMerchant, readThrough };
 }
 
 /**
  * Spec 2026-10-05 §2.3–§2.4 and 2026-10-06 §2.1–§2.4. Three tiers over the same charges.
  *
- * Known: the household marked the merchant 'recurring', or a recorded item or rule covers a rhythm.
+ * Known: the household marked the merchant 'recurring', a recorded item or rule covers a rhythm, or
+ * it charges the same amount every month (steadyMonthly) and has not stopped (stillCharging).
  * A Known row never drops off for going quiet (2026-10-06 §2.3): a mark is kept whatever the dates
  * do, and a mark or a covered rhythm reads the run it charges on now (trailingRhythm), with no freshness check; its row reads late instead.
  * Looks: a fresh three-charge rhythm (recurringVerdict) and nothing more; a Looks rhythm that stops
@@ -512,10 +595,8 @@ export function recurringCharges(input: {
   /** Spec 2026-10-05 §2.4. Keep only merchants that charged this account; null is every account. */
   accountId: number | null;
 }): RecurringCharges {
-  const listed = buildCandidates({ today: input.today, scope: resolveScope(input.viewer, input.ownerUserId), marksOnly: false });
-  for (const { row, rise } of listed) {
-    row.priceRise = rise === null ? null : { fromCents: rise.baselineCents, toCents: rise.newAmountCents };
-  }
+  const { listed } = buildCandidates({ today: input.today, scope: resolveScope(input.viewer, input.ownerUserId), knownOnly: false });
+  for (const { row, rise } of listed) row.priceRise = priceRiseOf(rise);
 
   // Spec 2026-10-05 §2.4, owner ruling: the options are every account a listed row names, before the filter.
   const optionById = new Map<number, RecurringAccount>();
@@ -536,8 +617,98 @@ export function recurringCharges(input: {
   return { known, looks, forming, accounts: options, accountId };
 }
 
+/** One charge as the bills list reads it; `amountCents` is what was paid, so never negative. */
+export interface PaidCharge {
+  id: number;
+  date: string;
+  merchant: string;
+  amountCents: number;
+  accountId: number;
+}
+
+/** A Known or Looks merchant with the charges behind it. */
+export interface RepeatingCharge {
+  row: RecurringChargeRow;
+  /** Every charge in the window, oldest first, any dated after today included. */
+  charges: PaidCharge[];
+  /** How many of the newest make up the rhythm it charges on now; 0 without one. */
+  runLength: number;
+  gapDays: number | null;
+  /** The same amount every month. */
+  steady: boolean;
+  /** It has not stopped (stillCharging). A merchant with no rhythm runs only by its mark. */
+  running: boolean;
+}
+
+export interface ChargeHistory {
+  repeating: RepeatingCharge[];
+  chargesByMerchant: ReadonlyMap<string, PaidCharge[]>;
+  /** How far the bank's news reaches on an account; null asks for the newest news on any of them. */
+  newsThrough(accountId: number | null): string | null;
+  /** Does this item's payment rule, name or vendor read as the merchant? Bills count here too. */
+  itemCovers(itemId: number, merchant: string): boolean;
+}
+
+/** The charges behind recurringCharges, for the list that sets them beside the typed bills (src/lib/bills-list.ts). */
+export function chargeHistory(input: { today: string; ownerUserId: number | null; viewer: Viewer }): ChargeHistory {
+  const scope = resolveScope(input.viewer, input.ownerUserId);
+  const { listed, byMerchant, readThrough } = buildCandidates({ today: input.today, scope, knownOnly: false });
+  const chargesByMerchant = new Map<string, PaidCharge[]>();
+  for (const [merchant, charges] of byMerchant) {
+    chargesByMerchant.set(
+      merchant,
+      charges.map(({ id, date, amountCents, accountId }) => ({ id, date, merchant, amountCents: Math.abs(amountCents), accountId })),
+    );
+  }
+  const newest = [...readThrough.values()].reduce<string | null>((max, date) => (max === null || date > max ? date : max), null);
+  const newsThrough = (accountId: number | null) => (accountId === null ? newest : (readThrough.get(accountId) ?? null));
+
+  const repeating = listed
+    .filter(({ row }) => row.tier !== 'forming')
+    .map(({ row, charges, rise, runLength, gapDays, steady }): RepeatingCharge => {
+      const latest = charges[charges.length - 1];
+      return {
+        row: { ...row, priceRise: priceRiseOf(rise) },
+        charges: chargesByMerchant.get(row.merchant) ?? [],
+        runLength,
+        gapDays,
+        steady,
+        running:
+          row.cadence === null
+            ? row.knownBy === 'mark'
+            : stillCharging({
+                lastDate: latest.date,
+                cadence: row.cadence,
+                today: input.today,
+                readThrough: newsThrough(latest.accountId) ?? input.today,
+              }),
+      };
+    });
+
+  const byItem = new Map<number, Needle[]>();
+  for (const needle of needles(input.today, scope, [...RECURRING_ITEM_KINDS, 'bill'])) {
+    byItem.set(needle.itemId, [...(byItem.get(needle.itemId) ?? []), needle]);
+  }
+  // Every store is held against every bill, so each text is split into words once.
+  const known = new Map<string, string[]>();
+  const split = (text: string): string[] => {
+    let words = known.get(text);
+    if (words === undefined) {
+      words = wordsOf(text);
+      known.set(text, words);
+    }
+    return words;
+  };
+  return {
+    repeating,
+    chargesByMerchant,
+    newsThrough,
+    itemCovers: (itemId, merchant) => (byItem.get(itemId) ?? []).some((needle) => covers(needle, merchant, split)),
+  };
+}
+
 /**
- * Spec 2026-10-06 §2.6. A marked merchant's next charge, as the Dashboard's Coming up card lists it.
+ * Spec 2026-10-06 §2.6. A Known merchant's next charge, as the Dashboard's Coming up card lists it.
  * NOT a bill: it has no amountCents, so nothing that totals UpcomingBill rows (the card's header,
  * safeToSpend's billsDueCents) can add it by accident. A recurring charge is usually already inside a
  * category budget; counting it again would count it twice.
@@ -556,8 +727,8 @@ export interface ExpectedCharge {
 }
 
 /**
- * Spec 2026-10-06 §2.6, plan decision 19. Known merchants BY MARK only, with a rhythm, whose next
- * charge falls on or before today + `days`. A row is left out only when a BILL ROW on the card
+ * Spec 2026-10-06 §2.6. Known merchants with a rhythm whose next charge falls on or before
+ * today + `days`: a mark keeps one listed when it goes quiet, a steady or tracked one leaves. A row is left out only when a BILL ROW on the card
  * stands for it: a row for the item that tracks the merchant, or a row whose name covers the
  * merchant. A covering item with no row (no billing amount, nothing unpaid in the window, a loan
  * payment rule) leaves the merchant listed. `bills` is the card's own upcomingBills list (overdue
@@ -574,15 +745,15 @@ export function expectedRecurringCharges(input: {
   viewer: Viewer;
   bills?: readonly UpcomingBill[];
 }): ExpectedCharge[] {
-  return markedRecurring(input).expected;
+  return knownRecurring(input).expected;
 }
 
-/** v1.62.0, the month check-in's read of the marked merchants (recurringThisMonth). */
+/** v1.62.0, the month check-in's read of the Known merchants (recurringThisMonth). */
 export interface RecurringThisMonth {
   /** expectedRecurringCharges' rows, from the same read. */
   expected: ExpectedCharge[];
   /**
-   * Marked merchants with a rhythm (monthly or yearly) whose newest charge is dated from `since` to
+   * Known merchants with a rhythm (monthly or yearly) whose newest charge is dated from `since` to
    * today and that no bill row stands for. A monthly or yearly charge does not come twice in a
    * month, so this month's charge is already in the spent figure and nothing more is due.
    */
@@ -590,7 +761,7 @@ export interface RecurringThisMonth {
 }
 
 /**
- * v1.62.0, the month check-in. expectedRecurringCharges plus the marked merchants that already
+ * v1.62.0, the month check-in. expectedRecurringCharges plus the Known merchants that already
  * charged since `since` (the first of the month), in ONE candidate read.
  */
 export function recurringThisMonth(input: {
@@ -601,10 +772,10 @@ export function recurringThisMonth(input: {
   bills: readonly UpcomingBill[];
   since: string;
 }): RecurringThisMonth {
-  return markedRecurring(input);
+  return knownRecurring(input);
 }
 
-function markedRecurring(input: {
+function knownRecurring(input: {
   today: string;
   days: number;
   ownerUserId?: number | null;
@@ -631,13 +802,23 @@ function markedRecurring(input: {
           .where(inArray(warrantyItems.id, billItemIds))
           .all();
   const billNeedleList = itemNeedles(billItems);
-  // The lean read: the same candidate pass, marked merchants only -- no Looks or Forming detectors, no price-rise field, no account options or sorts.
-  const marked = buildCandidates({ today: input.today, scope: resolveScope(input.viewer, ownerUserId), marksOnly: true });
-  for (const { row } of marked) {
-    if (row.knownBy !== 'mark') continue;
+  // The lean read: the same candidate pass over the merchants that could be Known, with no price-rise field, account options or sorts.
+  const { listed } = buildCandidates({ today: input.today, scope: resolveScope(input.viewer, ownerUserId), knownOnly: true });
+  for (const { row, quiet } of listed) {
+    // A tracked rhythm that has gone quiet stays on the list to read late; nothing more is due on it.
+    if (quiet && row.knownBy !== 'mark') continue;
     const tracked = row.tracked;
     const standsFor =
-      (tracked !== null && billItemIds.includes(tracked.itemId)) || billNeedleList.some((needle) => covers(needle, row.merchant));
+      (tracked !== null && billItemIds.includes(tracked.itemId)) ||
+      billNeedleList.some((needle) => covers(needle, row.merchant)) ||
+      // A typed bill the bank calls something else: nobody marked this one, so it does not count twice.
+      (row.knownBy === 'steady' &&
+        bills.some(
+          (bill) =>
+            bill.amountCents === row.typicalCents &&
+            row.nextExpected !== null &&
+            Math.abs(daysBetweenIso(bill.dueDate, row.nextExpected)) <= SAME_BILL_DAYS,
+        ));
     if (standsFor) continue;
     if (input.since !== undefined && row.cadence !== null && row.lastDate >= input.since && row.lastDate <= input.today) {
       charged.push(row.merchant);
@@ -663,7 +844,7 @@ function markedRecurring(input: {
  * restOfMonthSpend (src/lib/predict/history.ts) leaves it out and nothing is projected twice. Built
  * from exactly what the check-in counts, and nothing wider:
  *
- *   - `marked`: marked merchants whose charge this month is counted -- due (on the due side) or
+ *   - `marked`: Known merchants whose charge this month is counted -- due (on the due side) or
  *     already charged (in the spent figure). Matched by their own merchant, every row: a monthly or
  *     yearly charge comes once a month at most, so a mortgage that posts on the 1st instead of the
  *     2nd is not projected again from the 2nd-of-the-month rows of earlier months.

@@ -1,7 +1,8 @@
 import { describe, it, expect, afterAll, vi, afterEach } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createSeededTestDb, categoryIdByName, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
-import { clearBudget, effectiveBudget, resolveBudget, setRollover, upsertBudget } from '@/lib/budgets';
+import { budgetProgress, budgetTotals, clearBudget, effectiveBudget, resolveBudget, saveBudgetRow, setRollover, upsertBudget } from '@/lib/budgets';
+import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { nowIso } from '@/lib/clock';
 import { addMonths, currentMonth } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
@@ -171,17 +172,39 @@ describe('MUST-7.8: apply-all never overwrites a typed limit', () => {
     const food = categoryIdByName(db, 'Food');
     flatSix(groceries, 60000);
     flatSix(restaurants, 30000);
-    // Three rows end up with a suggestion: the two children and their rolled-up parent Food
-    // at $900.00 a month. Only Restaurants already has a limit, so two are set and one is
-    // skipped.
+    // Everything is spent in the two children, so Food's own row has nothing left to suggest.
     upsertBudget({ scope: 'household', userId: null, categoryId: restaurants, month: addMonths(TARGET, -2), amountCents: 11100 });
 
     const state = await applyAllSuggestionsAction({}, formData({ scope: 'household', userId: '', month: TARGET }));
 
-    expect(state.message).toBe('Set 2 budgets from suggestions. Skipped 1 categories that already had a limit.');
+    expect(state.message).toBe('Set 1 budgets from suggestions. Skipped 1 categories that already had a limit.');
     expect(resolveBudget('household', null, groceries, TARGET)).toBe(60000);
-    expect(resolveBudget('household', null, food, TARGET)).toBe(90000);
+    expect(resolveBudget('household', null, food, TARGET)).toBeNull();
     expect(resolveBudget('household', null, restaurants, TARGET)).toBe(11100);
+  });
+
+  it('budgets every dollar once: the parent row gets only what no child row covers', async () => {
+    const { db, flatSix } = setup();
+    flatSix(categoryIdByName(db, 'Groceries'), 60000);
+    flatSix(categoryIdByName(db, 'Food'), 10000);
+
+    const state = await applyAllSuggestionsAction({}, formData({ scope: 'household', userId: '', month: TARGET }));
+
+    expect(state.message).toBe('Set 2 budgets from suggestions. Skipped 0 categories that already had a limit.');
+    const rows = budgetProgress(TARGET);
+    expect(rows.find((row) => row.categoryName === 'Food')?.everythingElse?.limitCents).toBe(10000);
+    expect(budgetTotals(rows).budgetedLimitCents).toBe(70000);
+  });
+
+  it('leaves a family alone when its own row already covers the unbudgeted children', async () => {
+    const { db, flatSix } = setup();
+    flatSix(categoryIdByName(db, 'Groceries'), 60000);
+    saveBudgetRow({ scope: 'household', userId: null, categoryId: categoryIdByName(db, 'Food'), month: TARGET, amountCents: 80000 });
+
+    const state = await applyAllSuggestionsAction({}, formData({ scope: 'household', userId: '', month: TARGET }));
+
+    expect(state.message).toBe('Set 0 budgets from suggestions. Skipped 2 categories that already had a limit.');
+    expect(budgetTotals(budgetProgress(TARGET)).budgetedLimitCents).toBe(80000);
   });
 
   it('applies to the parent and the child independently, because both are rows on the page', async () => {
@@ -239,11 +262,10 @@ describe('controller ruling on the Task 5 review: archived categories are skippe
     flatSix(groceries, 60000);
     flatSix(kids, 6000);
 
-    // Groceries and its rolled-up parent Food are the only two rows with a suggestion; Kids
-    // is archived and read-only on the Budgets page, so it is neither set nor counted skipped.
+    // Kids is archived and read-only on the Budgets page, so it is neither set nor counted skipped.
     const state = await applyAllSuggestionsAction({}, formData({ scope: 'household', userId: '', month: TARGET }));
 
-    expect(state.message).toBe('Set 2 budgets from suggestions. Skipped 0 categories that already had a limit.');
+    expect(state.message).toBe('Set 1 budgets from suggestions. Skipped 0 categories that already had a limit.');
     expect(resolveBudget('household', null, kids, TARGET)).toBeNull();
   });
 });
@@ -359,9 +381,7 @@ describe('MUST-6.6: only the current month can be suggested against', () => {
     flatSix(groceries, 60000);
 
     const state = await applyAllSuggestionsAction({}, formData({ scope: 'household', userId: '', month: TARGET }));
-    // Groceries and its rolled-up parent Food are the two rows with a suggestion (same shape
-    // as the other apply-all tests above that flatSix a single leaf category).
-    expect(state.message).toBe('Set 2 budgets from suggestions. Skipped 0 categories that already had a limit.');
+    expect(state.message).toBe('Set 1 budgets from suggestions. Skipped 0 categories that already had a limit.');
     expect(resolveBudget('household', null, groceries, TARGET)).toBe(60000);
   });
 });
@@ -534,12 +554,9 @@ describe('v1.7.0 Task 11: the current-month guard holds even when the category h
  * write went through, and the success message printed the figure: iterating categoryId enumerated
  * the household's per-category spend, one message at a time.
  *
- * Household budget rows are household figures. A self-visibility member neither reads nor writes
- * them, and that is now the first thing both suggestion actions check.
+ * A self-only member changes no budget at all, and that is the first thing both actions check.
  */
-describe('D1: household scope is closed to a self-visibility member', () => {
-  const NOT_YOURS = 'That belongs to someone else in the household.';
-
+describe('D1: both suggestion actions are closed to a self-only member', () => {
   it('refuses one suggestion, writes nothing, and never prints a figure', async () => {
     const { db, flatSix } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
@@ -551,7 +568,7 @@ describe('D1: household scope is closed to a self-visibility member', () => {
       formData({ scope: 'household', userId: '', month: TARGET, categoryId: String(groceries) }),
     );
 
-    expect(state.error).toBe(NOT_YOURS);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
     expect(state.message ?? '').not.toContain('$');
     expect(resolveBudget('household', null, groceries, TARGET)).toBeNull();
   });
@@ -563,13 +580,12 @@ describe('D1: household scope is closed to a self-visibility member', () => {
 
     const state = await applyAllSuggestionsAction({}, formData({ scope: 'household', userId: '', month: TARGET }));
 
-    expect(state.error).toBe(NOT_YOURS);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
     expect(state.message).toBeUndefined();
     expect(resolveBudget('household', null, categoryIdByName(db, 'Groceries'), TARGET)).toBeNull();
   });
 
-  /** Their own personal scope is untouched: that is their own figure. */
-  it('still lets them apply a suggestion to their own personal budget', async () => {
+  it('refuses one on their own personal budget too', async () => {
     const { db, alice, flatSix } = setup();
     const groceries = categoryIdByName(db, 'Groceries');
     flatSix(groceries, 60000, alice);
@@ -580,8 +596,8 @@ describe('D1: household scope is closed to a self-visibility member', () => {
       formData({ scope: 'personal', userId: '', month: TARGET, categoryId: String(groceries) }),
     );
 
-    expect(state.error).toBeUndefined();
-    expect(resolveBudget('personal', alice, groceries, TARGET)).toBe(60000);
+    expect(state.error).toBe(SELF_ONLY_ERROR);
+    expect(resolveBudget('personal', alice, groceries, TARGET)).toBeNull();
   });
 
   it('leaves a household-visibility member and an admin exactly as they were', async () => {

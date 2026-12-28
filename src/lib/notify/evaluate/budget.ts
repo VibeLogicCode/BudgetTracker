@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { budgetRollover, budgets, transactions } from '@/db/schema';
-import { budgetProgress, type BudgetRow } from '@/lib/budgets';
+import { budgetLines, budgetProgress, type BudgetRow } from '@/lib/budgets';
 import { isSelfScoped } from '@/lib/auth/viewer';
 import { currentMonth } from '@/lib/dates';
 import { getUserSettings, isEventEnabled, notifiableUsers } from '@/lib/notify/config';
@@ -46,15 +46,6 @@ interface Participant {
    * every alert about their own budgets.
    */
   selfScoped: boolean;
-}
-
-/** Flatten budgetProgress()'s parent/child tree: parents and children are independent rows. */
-function flatten(rows: BudgetRow[], acc: BudgetRow[] = []): BudgetRow[] {
-  for (const row of rows) {
-    acc.push(row);
-    if (row.children.length > 0) flatten(row.children, acc);
-  }
-  return acc;
 }
 
 /**
@@ -276,9 +267,9 @@ function fireFor(input: {
  *   - household scope: budgetProgress(month, 'household', null), delivered to every user
  *     with the event enabled;
  *   - personal scope: budgetProgress(month, 'personal', userId), delivered only to that user.
- * Only rows with a resolved limitCents participate. Parents and children are independent
- * (budgetProgress already applies the rollup rule to the parent's spentCents), so a parent
- * and one of its children may each cross and each gets its own message.
+ * Only the rows that carry a limit of their own (budgetLines): a parent is the sum of the rows
+ * under it, so a message about it would repeat the one its row already sent. An "Everything else"
+ * row uses its parent's id in the dedup key, which no other line does.
  *
  * v1.32.0 (ruling R23): plus a third pass over the SAME household rows for the family channel
  * itself, when it is subscribed and no member is -- see `householdPass` below and
@@ -320,7 +311,7 @@ export function evaluateBudgets(input: { now: Date; tz: string }): number {
   if (key === lastBudgetKey) return 0;
 
   let fired = 0;
-  const householdRows = flatten(budgetProgress(month, 'household', null));
+  const householdRows = budgetLines(budgetProgress(month, 'household', null));
 
   for (const person of everyone.values()) {
     // S-18 fix (v1.13.0 ruling R2), round 1: the household rows are fired for EVERY participant,
@@ -343,7 +334,7 @@ export function evaluateBudgets(input: { now: Date; tz: string }): number {
         familyChannelOnly: person.selfScoped,
       });
     }
-    for (const row of flatten(budgetProgress(month, 'personal', person.userId))) {
+    for (const row of budgetLines(budgetProgress(month, 'personal', person.userId))) {
       fired += fireFor({ userId: person.userId, scope: 'personal', row, month, thresholdPct: person.thresholdPct, now: input.now });
     }
   }

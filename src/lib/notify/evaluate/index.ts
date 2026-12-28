@@ -3,7 +3,6 @@ import { getDb } from '@/db/client';
 import { notificationOutbox, transactions } from '@/db/schema';
 import { readEnv } from '@/lib/env';
 import { getUserSettings, notifiableUsers } from '@/lib/notify/config';
-import { closeMonthsAutomatically } from '@/lib/month-close';
 import { evaluateAnomalies, evaluateSubscriptionCreep } from '@/lib/notify/evaluate/anomalies';
 import { evaluateComingDue } from '@/lib/notify/evaluate/coming-due';
 import { evaluateGoals } from '@/lib/notify/evaluate/goals';
@@ -310,21 +309,6 @@ export function runScheduledEvaluation(
     } catch (error) {
       console.error(`[notify] weekly evaluation failed for user ${user.id}`, error);
     }
-  }
-
-  /**
-   * 2026-09-08. A household whose accounts are ALL SimpleFIN-linked needs nobody to confirm the
-   * month: a successful sync past the month end is a reliable statement that the data is current,
-   * which is the one machine signal this design trusts. Anyone with a manual account closes the
-   * month by hand on the Import page instead, and this does nothing for them.
-   *
-   * Before the per-user loop's month-boundary evaluation would find anything to send, so a
-   * fully-synced household gets last month's summary on the first slot after the posting lag.
-   */
-  try {
-    closeMonthsAutomatically(now, tz);
-  } catch (error) {
-    console.error('[notify] automatic month closure failed', error);
   }
 
   /**

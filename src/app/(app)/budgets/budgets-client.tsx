@@ -1257,6 +1257,9 @@ function EditRow({
 }) {
   const suggestion = predict?.suggestionOf.get(row.categoryId) ?? null;
   const sinkingFund = sinkingFunds[row.categoryId] ?? null;
+  // A parent's figure is the sum of its rows and is never typed: its field is "Everything else".
+  const own = row.children.length > 0 ? row.everythingElse : row;
+  const ownBaseCents = own?.baseLimitCents ?? null;
 
   // v1.12.1 (item X / UX-4, fix round 2). Clearing used to fire-and-forget the result of
   // setLimitAction (`void setLimitAction(...)`): a failure -- cross-origin rejection, someone
@@ -1289,7 +1292,7 @@ function EditRow({
   // the bookkeeping ruling U6's Undo button needs. A real failure still surfaces exactly the way
   // it always has -- AutoSaveTextInput's own ErrorLine, reading the same `result.error`.
   const trackedSaveLimit = async (formData: FormData) => {
-    const previousBaseCents = row.baseLimitCents;
+    const previousBaseCents = ownBaseCents;
     const result = await saveLimit(formData);
     if (!result.error) reportLimitEdit(row.categoryId, previousBaseCents);
     return result;
@@ -1411,7 +1414,7 @@ function EditRow({
                     effective number would bake the carry into the base on the next edit. */}
                 <AutoSaveTextInput
                   name="amount"
-                  defaultValue={row.baseLimitCents === null ? '' : (row.baseLimitCents / 100).toFixed(2)}
+                  defaultValue={ownBaseCents === null ? '' : (ownBaseCents / 100).toFixed(2)}
                   fields={{
                     scope,
                     userId: userId === null ? '' : String(userId),
@@ -1419,7 +1422,7 @@ function EditRow({
                     categoryId: String(row.categoryId),
                   }}
                   action={trackedSaveLimit}
-                  ariaLabel={`Monthly limit for ${row.categoryName}`}
+                  ariaLabel={`Monthly limit for ${row.children.length > 0 ? `everything else in ${row.categoryName}` : row.categoryName}`}
                   inputMode="decimal"
                   placeholder="none"
                   // 2026-08-30 fix: this className used to REPLACE AutoSaveTextInput's own default
@@ -1430,7 +1433,7 @@ function EditRow({
                   // particular cell needs at every width.
                   className="field-control w-24 px-2 py-1 text-right text-xs min-h-11 sm:min-h-0"
                 />
-                {row.baseLimitCents !== null ? (
+                {ownBaseCents !== null ? (
                   <form action={clearLimit}>
                     <input type="hidden" name="scope" value={scope} />
                     <input type="hidden" name="userId" value={userId ?? ''} />

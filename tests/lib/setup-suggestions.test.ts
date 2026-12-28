@@ -34,7 +34,10 @@ describe('setupSuggestions', () => {
         actorRole: 'admin',
       });
     const monthly = (merchant: string, cents: number, person: number, day = '02') => {
-      for (const month of ['2026-01', '2026-02', '2026-03']) spend(merchant, `${month}-${day}`, cents, person);
+      // The amount swings: one that is the same every month is counted without asking.
+      spend(merchant, `2026-01-${day}`, cents * 2, person);
+      spend(merchant, `2026-02-${day}`, Math.round(cents / 2), person);
+      spend(merchant, `2026-03-${day}`, cents, person);
     };
     const household: Viewer = { id: alex.id, role: 'admin', visibility: 'household' };
     const self: Viewer = { id: sam.id, role: 'member', visibility: 'self' };

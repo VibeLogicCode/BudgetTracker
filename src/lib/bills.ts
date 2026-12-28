@@ -267,13 +267,13 @@ export function sinkingFundsFor(input: {
   viewer: Viewer;
 }): Map<number, SinkingFund> {
   const carryByCategory = new Map<number, number>();
-  const walk = (rows: BudgetRow[]) => {
-    for (const row of rows) {
-      carryByCategory.set(row.categoryId, row.carryCents);
-      walk(row.children);
-    }
-  };
-  walk(input.rows);
+  for (const row of input.rows) {
+    // A bill linked to a parent saves up in the parent's own row; the parent line's figure also
+    // holds what its children have saved for themselves.
+    const own = row.children.length === 0 ? row : row.everythingElse;
+    carryByCategory.set(row.categoryId, own?.carryCents ?? 0);
+    for (const child of row.children) carryByCategory.set(child.categoryId, child.carryCents);
+  }
 
   const scope = ownerScope(input.viewer);
   const clauses = [eq(warrantyItemTypes.kind, 'bill'), isNotNull(warrantyItems.budgetCategoryId), isNull(billInstallments.paidAt)];

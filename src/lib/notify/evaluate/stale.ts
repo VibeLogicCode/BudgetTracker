@@ -1,10 +1,7 @@
-import { eq, sql } from 'drizzle-orm';
-import { getDb } from '@/db/client';
-import { accounts, imports } from '@/db/schema';
 import { viewerFor } from '@/lib/auth/users';
 import { isSelfScoped } from '@/lib/auth/viewer';
-import { daysBetweenIso, localDateOf, todayIso } from '@/lib/dates';
-import { staleThresholdWeeks } from '@/lib/import/cadence';
+import { todayIso } from '@/lib/dates';
+import { quietAccounts } from '@/lib/import/quiet-accounts';
 import { getUserSettings } from '@/lib/notify/config';
 import { staleImportBatchKey } from '@/lib/notify/events';
 import { mondayOfIsoWeek } from '@/lib/notify/evaluate/slots';
@@ -46,23 +43,8 @@ export function evaluateStaleImport(input: { userId: number; now: Date; tz: stri
   if (viewer === null) return 0;
   if (isSelfScoped(viewer)) return 0;
 
-  const rows = getDb()
-    .select({
-      accountId: accounts.id,
-      accountName: accounts.name,
-      newest: sql<string>`max(${imports.createdAt})`,
-      expectedImportWeeks: accounts.expectedImportWeeks,
-    })
-    .from(imports)
-    .innerJoin(accounts, eq(accounts.id, imports.accountId))
-    .where(eq(accounts.isActive, true))
-    .groupBy(accounts.id)
-    .all();
-  if (rows.length === 0) return 0;
-
   const settings = getUserSettings(input.userId);
-  const today = todayIso(input.now, input.tz);
-  const monday = mondayOfIsoWeek(today);
+  const monday = mondayOfIsoWeek(todayIso(input.now, input.tz));
 
   /**
    * 2026-09-09: ONE MESSAGE A WEEK, NAMING EVERY QUIET ACCOUNT.
@@ -80,21 +62,8 @@ export function evaluateStaleImport(input: { userId: number; now: Date; tz: stri
    * The account ids are deliberately NOT in the key: a sixth account going quiet mid-week must not
    * trigger a second message. It is named in next Monday's.
    */
-  /**
-   * Spec 2026-09-28 §2.2. Each account carries its own threshold, or rides the household's. The
-   * account's own value wins when set; 0 is "never remind me" and EXCLUDES the account rather than
-   * comparing against it. The stored number has the same meaning staleImportWeeks always had, so
-   * this is still one rule -- staleThresholdWeeks is where the fallback is spelled, once.
-   */
-  const stale = rows
-    .map((row) => {
-      const lastImportIso = localDateOf(row.newest, input.tz);
-      const weeks = staleThresholdWeeks(row.expectedImportWeeks, settings.staleImportWeeks);
-      return { name: row.accountName, lastImportIso, daysAgo: daysBetweenIso(lastImportIso, today), weeks };
-    })
-    .filter((row) => row.weeks > 0 && row.daysAgo >= row.weeks * 7)
-    // Quietest first: the account that has been ignored longest is the one worth acting on.
-    .sort((a, b) => b.daysAgo - a.daysAgo);
+  // Quietest first, each against its own threshold (src/lib/import/quiet-accounts.ts); Home's To do reads the same list.
+  const stale = quietAccounts({ now: input.now, tz: input.tz, householdWeeks: settings.staleImportWeeks });
   if (stale.length === 0) return 0;
 
   const { subject, body } = renderEvent({

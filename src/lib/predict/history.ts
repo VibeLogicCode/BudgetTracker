@@ -403,6 +403,13 @@ export interface ScopeSuggestions {
   /** The clipped window these were computed over. Its length drives MUST-15.1's sentence. */
   months: string[];
   byCategory: Map<number, SuggestionResult>;
+  /**
+   * What a parent's "Everything else" row would be suggested, when the children in `ownRows` have
+   * a budget of their own: the parent's rolled history less theirs. Undefined when `byCategory`
+   * has nothing for the parent either. The caller names the children, so this module still knows
+   * nothing about budgets.
+   */
+  everythingElse: (parentId: number, ownRows: ReadonlySet<number>) => SuggestionResult | undefined;
 }
 
 /**
@@ -445,7 +452,29 @@ export function suggestionsFor(input: {
       }),
     );
   }
-  return { months, byCategory };
+
+  const seriesOf = new Map(series.map((row) => [row.categoryId, row]));
+  const everythingElse: ScopeSuggestions['everythingElse'] = (parentId, ownRows) => {
+    const parent = seriesOf.get(parentId);
+    if (parent === undefined || !byCategory.has(parentId)) return undefined;
+    const own = [...ownRows];
+    const found = reference?.get(parentId) ?? null;
+    return suggestBudget({
+      monthlyCents: parent.monthlyCents.map((cents, index) =>
+        own.reduce((left, id) => left - (seriesOf.get(id)?.monthlyCents[index] ?? 0), cents),
+      ),
+      seasonal:
+        found === null
+          ? null
+          : seasonalFactor({
+              monthCents: own.reduce((left, id) => left - (reference?.get(id)?.monthCents ?? 0), found.monthCents),
+              twelveMonths: found.twelveMonths.map((cents, index) =>
+                own.reduce((left, id) => left - (reference?.get(id)?.twelveMonths[index] ?? 0), cents),
+              ),
+            }),
+    });
+  };
+  return { months, byCategory, everythingElse };
 }
 
 /**

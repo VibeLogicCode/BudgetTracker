@@ -4,9 +4,10 @@ import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { z } from '@/lib/zod';
 import { isSameOrigin } from '@/lib/auth/csrf';
-import { isSelfScoped, NOT_YOURS_ERROR } from '@/lib/auth/viewer';
+import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { requireUser } from '@/lib/auth/session';
-import { clearBudget, copyBudgetsFromPreviousMonth, resolveBudget, setRollover, upsertBudget, type BudgetScope } from '@/lib/budgets';
+import { applyAllSuggestions, rowSuggestions } from '@/lib/budget-suggestions';
+import { budgetProgress, copyBudgetsFromPreviousMonth, saveBudgetRow, setRollover, type BudgetScope } from '@/lib/budgets';
 import { currentMonth, isMonthKey } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { formatCents, parseAmountToCents } from '@/lib/money';
@@ -19,25 +20,10 @@ export interface BudgetActionState {
 }
 
 /*
-  THE HOUSEHOLD-SCOPE RULE, stated once for every write in this file (review D1, D5).
-
-  Household budget rows are household figures: the limit, the rollover policy, the savings target
-  and any suggestion computed for them are all derived from what the whole household spent. A
-  self-visibility member neither reads nor writes them. The budgets page already hides the scope
-  from such a member; until this release nothing stopped them posting it anyway.
-
-  D1 is why this is a leak and not merely an untidy permission: applySuggestionAction recomputed the
-  suggestion server-side from the household's own history and put the figure in its success
-  message, so iterating categoryId enumerated the household's per-category spend one message at a
-  time -- on an account whose whole purpose is that it cannot see those figures.
-
-  An admin is never self-scoped (ownerScope, src/lib/auth/viewer.ts, returns null for role admin
-  whatever the visibility column says), so nothing below narrows an admin.
+  A self-only member changes no budget, their own included (viewer.ts, SELF_ONLY_ERROR). For the
+  household's figures that is more than a tidy permission: a suggestion names the amount the whole
+  household spends in a category, in the message of the action that applies it.
 */
-function refuseHouseholdScope(user: Parameters<typeof isSelfScoped>[0], scope: 'household' | 'personal'): boolean {
-  return scope === 'household' && isSelfScoped(user);
-}
-
 const CROSS_ORIGIN_ERROR = 'Cross-origin request rejected';
 const STALE_SUGGESTION_ERROR = 'That suggestion is no longer available. Reload the page.';
 const NOT_CURRENT_MONTH_ERROR = 'Suggestions are only available for the current month.';
@@ -61,7 +47,7 @@ export async function setLimitAction(_prev: BudgetActionState, formData: FormDat
   if (!scope.success || !month.success || !categoryId.success || !rawUserId.success) {
     return { error: 'Invalid request.' };
   }
-  if (refuseHouseholdScope(user, scope.data)) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   // Members may edit household budgets and their OWN personal budgets (spec section 6).
   const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
@@ -70,7 +56,7 @@ export async function setLimitAction(_prev: BudgetActionState, formData: FormDat
   }
 
   if (amountRaw === '') {
-    clearBudget({ scope: scope.data, userId, categoryId: categoryId.data, month: month.data });
+    saveBudgetRow({ scope: scope.data, userId, categoryId: categoryId.data, month: month.data, amountCents: null });
     revalidatePath('/budgets');
     return { message: 'Budget cleared from this month forward.' };
   }
@@ -78,7 +64,8 @@ export async function setLimitAction(_prev: BudgetActionState, formData: FormDat
   const cents = parseAmountToCents(amountRaw);
   if (cents === null || cents < 0) return { error: 'Enter a positive amount, or leave it blank to clear the budget.' };
 
-  upsertBudget({ scope: scope.data, userId, categoryId: categoryId.data, month: month.data, amountCents: cents });
+  // A parent's id saves its "Everything else" row, never the parent's own total.
+  saveBudgetRow({ scope: scope.data, userId, categoryId: categoryId.data, month: month.data, amountCents: cents });
   revalidatePath('/budgets');
   return { message: 'Budget saved.' };
 }
@@ -91,7 +78,7 @@ export async function copyPreviousMonthAction(_prev: BudgetActionState, formData
   const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
   const rawUserId = userIdField.safeParse(String(formData.get('userId') ?? ''));
   if (!scope.success || !month.success || !rawUserId.success) return { error: 'Invalid request.' };
-  if (refuseHouseholdScope(user, scope.data)) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
   if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
@@ -131,7 +118,7 @@ export async function setSavingsTargetAction(_prev: BudgetActionState, formData:
 
   const user = await requireUser();
   // D5: the savings target has no scope field because it has only one -- the household's.
-  if (refuseHouseholdScope(user, 'household')) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const month = monthSchema.safeParse(String(formData.get('month') ?? ''));
   const mode = savingsTargetModeSchema.safeParse(formData.get('mode'));
@@ -192,7 +179,7 @@ export async function applySuggestionAction(_prev: BudgetActionState, formData: 
   }
 
   // D1: before suggestionsFor, which would otherwise compute over the whole household's history.
-  if (refuseHouseholdScope(user, scope.data)) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   // MUST-7.6: setLimitAction's rule, verbatim.
   const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
@@ -200,12 +187,15 @@ export async function applySuggestionAction(_prev: BudgetActionState, formData: 
     return { error: 'You can only edit your own personal budgets.' };
   }
 
-  const result = suggestionsFor({ targetMonth: month.data, scope: scope.data, userId }).byCategory.get(categoryId.data);
+  const result = rowSuggestions(
+    suggestionsFor({ targetMonth: month.data, scope: scope.data, userId }),
+    budgetProgress(month.data, scope.data, userId),
+  ).get(categoryId.data);
   // MUST-7.5: never fall back to a stale number.
   if (result === undefined || !('suggestion' in result)) return { error: STALE_SUGGESTION_ERROR };
 
   // MUST-7.7: the existing write, so the existing effective-month semantics apply unchanged.
-  upsertBudget({
+  saveBudgetRow({
     scope: scope.data,
     userId,
     categoryId: categoryId.data,
@@ -235,25 +225,14 @@ export async function applyAllSuggestionsAction(_prev: BudgetActionState, formDa
     return { error: NOT_CURRENT_MONTH_ERROR };
   }
 
-  if (refuseHouseholdScope(user, scope.data)) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
   if (scope.data === 'personal' && userId !== user.id && user.role !== 'admin') {
     return { error: 'You can only edit your own personal budgets.' };
   }
 
-  let set = 0;
-  let skipped = 0;
-  for (const [categoryId, result] of suggestionsFor({ targetMonth: month.data, scope: scope.data, userId }).byCategory) {
-    if (!('suggestion' in result)) continue;
-    if (resolveBudget(scope.data as BudgetScope, userId, categoryId, month.data) !== null) {
-      skipped += 1;
-      continue;
-    }
-    upsertBudget({ scope: scope.data, userId, categoryId, month: month.data, amountCents: result.suggestion.suggestedCents });
-    set += 1;
-  }
-
+  const { set, skipped } = applyAllSuggestions({ scope: scope.data, userId, month: month.data });
   revalidatePath('/budgets');
   return { message: `Set ${set} budgets from suggestions. Skipped ${skipped} categories that already had a limit.` };
 }
@@ -282,7 +261,7 @@ export async function setRolloverAction(_prev: BudgetActionState, formData: Form
     return { error: 'Invalid request.' };
   }
 
-  if (refuseHouseholdScope(user, scope.data)) return { error: NOT_YOURS_ERROR };
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
 
   const userId = scope.data === 'personal' ? (rawUserId.data === '' ? user.id : Number(rawUserId.data)) : null;
   if (scope.data === 'household' && user.role !== 'admin') {

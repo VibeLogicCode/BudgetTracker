@@ -2,10 +2,12 @@ import cron, { type ScheduledTask } from 'node-cron';
 import { sweepAiWork } from '@/lib/ai/queue';
 import { todayIso } from '@/lib/dates';
 import { postAllDueInterest } from '@/lib/loans';
+import { closeMonthsAutomatically } from '@/lib/month-close';
 import { countUsers } from '@/lib/auth/users';
 import { backupCatchUpDue, newestBackupAt, runNightlyJob } from '@/lib/backup';
 import { isRestorePending } from '@/lib/backup/restore';
 import { notifyCanadianPackUpdateAvailable } from '@/lib/canadian-pack';
+import { purgeChanges } from '@/lib/changes';
 import { readEnv } from '@/lib/env';
 import { adminUserIds, hasAnyEnabledTarget } from '@/lib/notify/config';
 import { runScheduledEvaluation } from '@/lib/notify/evaluate';
@@ -74,6 +76,11 @@ export function runNightlyTick(now: Date = new Date()): void {
     // throw here would propagate out of the cron callback uncaught.
     raiseBackupFailed({ error, at: now });
   }
+  try {
+    purgeChanges(now);
+  } catch (error) {
+    console.error('[changes] clearing old changes failed', error);
+  }
 }
 
 export function runNotifyTick(now: Date = new Date(), options?: { atBoot?: boolean }): void {
@@ -94,6 +101,13 @@ export function runNotifyTick(now: Date = new Date(), options?: { atBoot?: boole
       } catch (error) {
         console.error('[loans] boot catch-up of due interest failed', error);
       }
+    }
+
+    // Months end whether or not anybody is told, so this comes before the dormancy bail.
+    try {
+      closeMonthsAutomatically(now);
+    } catch (error) {
+      console.error('[month-close] closing the month failed', error);
     }
 
     // MUST-6.4: the dormancy bail, right after the single-flight guard above. Two indexed

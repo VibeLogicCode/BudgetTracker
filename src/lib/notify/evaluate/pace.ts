@@ -1,8 +1,8 @@
-import { budgetProgress, budgetTotals, flattenBudgetRows, type BudgetRow } from '@/lib/budgets';
+import { budgetLines, budgetProgress, budgetTotals, type BudgetRow } from '@/lib/budgets';
 import { viewerFor } from '@/lib/auth/users';
 import { HOUSEHOLD_VIEWER, isSelfScoped } from '@/lib/auth/viewer';
 import { currentMonth, todayIso } from '@/lib/dates';
-import { monthCheckIn, type CheckIn } from '@/lib/month-checkin';
+import { checkInOf, monthCheckIn, type MonthCheckIn } from '@/lib/month-checkin';
 import { isEventEnabled } from '@/lib/notify/config';
 import { familyChannelNeedsOwnPass } from '@/lib/notify/family-pass';
 import { CHANNELS, budgetPaceKey, type BudgetScopeKey } from '@/lib/notify/events';
@@ -42,7 +42,7 @@ function candidateFor(input: {
   scope: BudgetScopeKey;
   row: BudgetRow;
   /** v1.62.0: the scope's month check-in, one per scope per evaluation (src/lib/month-checkin.ts). */
-  checkIns: ReadonlyMap<number, CheckIn>;
+  checkIn: MonthCheckIn | null;
 }): PaceCandidate | null {
   const { row } = input;
   // Condition 2: a zero limit is budget_exceeded's business, not a projection's.
@@ -54,7 +54,7 @@ function candidateFor(input: {
   // MUST-8.7: the check-in starts from spentCents, the number already on the progress bar. v1.62.0:
   // the same figure the Budgets card reads as "Heading for" -- spent, plus what is still due, plus
   // the usual rest of the month -- so a rent paid on the 1st no longer projects as several rents.
-  const projectedCents = input.checkIns.get(row.categoryId)?.projectedCents ?? null;
+  const projectedCents = checkInOf(input.checkIn, row)?.projectedCents ?? null;
   if (projectedCents === null) return null;
   // Condition 4: a projected 3 percent overshoot on the 7th is noise; 10 percent is a number
   // worth acting on. Integer comparison, no float ratio (MUST-3.5).
@@ -186,9 +186,9 @@ export function evaluateBudgetPace(input: { userId: number | null; now: Date; tz
       scope === 'household'
         ? monthCheckIn({ month, today, scope, userId: null, rows, viewer: HOUSEHOLD_VIEWER, spentTotalCents: budgetTotals(rows).totalSpentCents })
         : monthCheckIn({ month, today, scope, userId: recipient, rows, viewer, spentTotalCents: budgetTotals(rows).totalSpentCents });
-    const checkIns = checkIn?.byCategory ?? new Map<number, CheckIn>();
-    for (const row of flattenBudgetRows(rows)) {
-      const candidate = candidateFor({ scope, row, checkIns });
+    // budgetLines: a parent is the sum of its rows, so a projection for it would repeat theirs.
+    for (const row of budgetLines(rows)) {
+      const candidate = candidateFor({ scope, row, checkIn });
       if (candidate !== null) candidates.push(candidate);
     }
   }

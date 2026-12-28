@@ -4,22 +4,21 @@ import { headers } from 'next/headers';
 import { isSameOrigin, CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { ownerScope } from '@/lib/auth/viewer';
-import { categorySpendWithRollupSeries, resolveBudget, type BudgetScope } from '@/lib/budgets';
+import { budgetFigureSeries, categorySpendWithRollupSeries, type BudgetScope } from '@/lib/budgets';
 import { addMonths, isMonthKey, monthRange } from '@/lib/dates';
 
 /**
  * One column of the F-06 six-month strip: a month, what this category (and its rollup) spent,
  * and the limit that was resolved for it.
  *
- * `limitCents` is `resolveBudget`'s BASE figure, deliberately not `effectiveBudget`'s
+ * `limitCents` is `budgetFigureSeries`'s BASE figure (a parent's is the sum of its rows), deliberately not `effectiveBudget`'s
  * rollover-adjusted one. `effectiveBudget`'s carry walk is priced for ONE month -- the month the
  * card itself is showing -- by reading its own up-to-24-month window in two batched queries
  * (src/lib/budgets.ts's own doc comment on `effectiveBudget`). Re-running that walk five more
  * times, once per historical column, would multiply an already-bounded cost by six for a strip
  * whose own job is "over or under", not a rollover audit -- the alternative this rejects. A
  * rolling category's CURRENT month (the row this strip sits under) still reads its carried
- * figure correctly; the five months behind it read the same base limit `resolveBudget` has
- * always reported for a month before rollover carries into it.
+ * figure correctly; the five months behind it read the base limit alone.
  */
 export interface CategoryHistoryMonth {
   month: string;
@@ -39,7 +38,7 @@ export interface CategoryHistoryMonth {
  * never follows a relative specifier, so this never drags src/lib/budgets.ts's @/db/client
  * import into the browser bundle.
  *
- * `categorySpendWithRollupSeries` and `resolveBudget` (src/lib/budgets.ts) both take scope/userId
+ * `categorySpendWithRollupSeries` and `budgetFigureSeries` (src/lib/budgets.ts) both take scope/userId
  * directly and no viewer of their own -- categorySpendWithRollupSeries joined the
  * HOUSEHOLD_ONLY_AT_PAGE reasoning (tests/ops/visibility-invariants.test.ts) the moment this task
  * exported it, same shape as budgetProgress: the CALLER carries the gate, because the function
@@ -75,11 +74,12 @@ export async function categoryHistoryAction(input: {
 
   const months = monthRange(addMonths(input.month, -5), input.month);
   const spentByMonth = categorySpendWithRollupSeries(input.scope, input.userId, input.categoryId, months);
+  const limitByMonth = budgetFigureSeries(input.scope, input.userId, input.categoryId, months);
   return {
     months: months.map((m) => ({
       month: m,
       spentCents: spentByMonth.get(m) ?? 0,
-      limitCents: resolveBudget(input.scope, input.userId, input.categoryId, m),
+      limitCents: limitByMonth.get(m) ?? null,
     })),
   };
 }

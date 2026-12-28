@@ -72,6 +72,7 @@ function makeRow(overrides: Partial<BudgetRow> = {}): BudgetRow {
     // BudgetCategoryCard renders the "Not in a sub-category" row only when this is non-zero,
     // so the default keeps every existing test's card exactly as it rendered before that row existed.
     directSpentCents: 0,
+    everythingElse: null,
     ...overrides,
   };
 }
@@ -186,7 +187,7 @@ describe('BudgetsClient — review finding 2: archived rows are read-only', () =
       [42, checkIn],
       [43, checkIn],
     ]);
-    const { projections } = sectionFrom({ months: [], byCategory: new Map() }, [archived, live], checkIns);
+    const { projections } = sectionFrom({ months: [], byCategory: new Map(), everythingElse: () => undefined }, [archived, live], checkIns);
     expect(projections).toEqual([{ categoryId: 43, projectedCents: 9000 }]);
   });
 

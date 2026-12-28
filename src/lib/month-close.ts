@@ -2,36 +2,23 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { accounts, monthClosures, simplefinAccountLinks, simplefinConnections, transactions } from '@/db/schema';
 import { nowIso } from '@/lib/clock';
-import { addDaysIso, monthEnd, monthOf, todayIso } from '@/lib/dates';
+import { acceptsTransactions } from '@/lib/accounts';
+import { addDaysIso, addMonths, monthEnd, monthOf, todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 
 /**
- * 2026-09-08. "Is last month's data all in?" — and the answer is a recorded fact, not a guess.
+ * When a month is over for good, and its summary may go out.
  *
- * WHY NOT INFERRED, in the report: if one account has no entry for 15 days in the next
- * month and there is nothing to import, and transactions can also arrive automatically through
- * SimpleFIN, the inference the app used was not reliable.
- *
- * The report is right, and the failure is specific. The obvious rule — "every account has been imported
- * since the month ended" — cannot distinguish a quiet savings account with nothing to fetch from
- * one whose statement has not arrived. Both look identical from the imports table: no new import,
- * no new rows. So a low-traffic account silently blocks the monthly summary forever, and no
- * deadline fixes that without eventually sending figures that are wrong.
- *
- * The split this module makes instead:
- *
- *   - A SimpleFIN-linked account IS reliably current, because a successful sync is a positive
- *     statement about the connection rather than an absence of news. Those close automatically.
- *   - A manually imported account is only complete when the person who ran the export says so.
- *     One click covers every manual account at once, including the quiet one.
- *
- * A household with only linked accounts therefore never sees a button; one with only manual
- * accounts closes each month with a single click; a mixed household — which this one is — presses
- * the same button and the linked half is checked for it.
+ * Nobody is asked. A month closes once every active account has news from after it: a sync, or a row
+ * dated later. A quiet savings account may never have either, so on the seventh day of the next month
+ * the month closes regardless. Which account was silent cannot be told apart from a statement that
+ * has not been imported, and waiting on it would hold the summary back for good.
  */
 
-/** Days after the month end before a synced account is treated as having caught up. */
+/** Days after the month end before a synced account is treated as having caught up: card purchases post late. */
 const POSTING_LAG_DAYS = 3;
+/** The day of the next month on which a month closes whatever has not arrived. */
+const CLOSES_BY_DAY = 7;
 
 export interface AccountReadiness {
   accountId: number;
@@ -41,24 +28,42 @@ export interface AccountReadiness {
   /** For a linked account: has its connection synced past the month end plus the posting lag? */
   synced: boolean;
   lastSyncAt: string | null;
+  /** News from after the month: `synced`, or a row dated later on an account no sync feeds. */
+  ready: boolean;
 }
 
 export interface MonthState {
   month: string;
   closed: boolean;
   closedAt: string | null;
-  /** True when the household has at least one manual account, so a person must confirm. */
+  /** True when an account is imported by hand, so somebody may want to close the month early. */
   needsConfirmation: boolean;
   accounts: AccountReadiness[];
   /** Linked accounts that have not synced past the month end yet — named in the caveat if closed anyway. */
   waiting: string[];
 }
 
+/** Each account's newest imported row, or its newest typed one when nothing was ever imported there. */
+function newestRowByAccount(): Map<number, string> {
+  return new Map(
+    getDb()
+      .select({
+        id: transactions.accountId,
+        newest: sql<string>`max(${transactions.date})`,
+        imported: sql<string | null>`max(case when ${transactions.origin} <> 'manual' then ${transactions.date} end)`,
+      })
+      .from(transactions)
+      .groupBy(transactions.accountId)
+      .all()
+      .map((row) => [row.id, row.imported ?? row.newest]),
+  );
+}
+
 /**
  * Every account that could hold last month's money, with how we know whether its data is in.
  *
- * Inactive accounts are excluded: they cannot receive new transactions, so waiting on one would be
- * waiting forever for a statement nobody will ever import.
+ * Inactive accounts are excluded, and accounts that only hold a balance: neither gets transactions,
+ * so there is nothing to wait for.
  */
 export function accountReadiness(month: string): AccountReadiness[] {
   const cutoff = addDaysIso(monthEnd(month), POSTING_LAG_DAYS);
@@ -66,6 +71,7 @@ export function accountReadiness(month: string): AccountReadiness[] {
     .select({
       accountId: accounts.id,
       name: accounts.name,
+      type: accounts.type,
       simplefinId: simplefinAccountLinks.simplefinAccountId,
       lastSyncAt: simplefinConnections.lastSyncAt,
     })
@@ -76,9 +82,11 @@ export function accountReadiness(month: string): AccountReadiness[] {
     .leftJoin(simplefinConnections, eq(simplefinConnections.enabled, true))
     .where(eq(accounts.isActive, true))
     .all();
+  const newest = newestRowByAccount();
 
   const byAccount = new Map<number, AccountReadiness>();
   for (const row of rows) {
+    if (!acceptsTransactions(row.type)) continue;
     const linked = row.simplefinId !== null;
     /*
       E6. last_sync_at is a UTC INSTANT and the cutoff is a household DATE, so slicing the first ten
@@ -97,6 +105,7 @@ export function accountReadiness(month: string): AccountReadiness[] {
         linked,
         synced,
         lastSyncAt: row.lastSyncAt ?? null,
+        ready: linked ? synced : (newest.get(row.accountId) ?? '') > monthEnd(month),
       });
     }
   }
@@ -113,12 +122,7 @@ export function closureFor(month: string): { closedAt: string; summarySentAt: st
   return row ?? null;
 }
 
-/**
- * Everything the Import page banner and the dashboard line need, for one month.
- *
- * `needsConfirmation` is false only when EVERY account is linked. That is the case where the app
- * genuinely knows, so `closeMonthIfAutomatic` will do it without anybody being asked.
- */
+/** Everything the Import page banner needs, for one month. */
 export function monthState(month: string): MonthState {
   const closure = closureFor(month);
   const list = accountReadiness(month);
@@ -173,22 +177,27 @@ export function closeMonth(month: string, closedBy: number | null, at: Date = ne
 }
 
 /**
- * Close every open month the app can decide on its own — i.e. for a household whose accounts are
- * ALL SimpleFIN-linked and all synced past the month end.
+ * Close every month that is over: every account has news from after it, or it is day CLOSES_BY_DAY.
+ * Returns what it closed, oldest first.
  *
- * Returns what it closed, so the caller can send those summaries. A household with any manual
- * account closes nothing here and waits for the button, which is the whole point: the app declines
- * to guess on behalf of a person who is the only one who knows.
+ * Only the month that just ended gets a summary. An older one is marked sent, whether it is closed
+ * here (a long history imported in one go, a server that was off) or was closed while nobody had
+ * notifications on: a summary months late is not news.
  */
 export function closeMonthsAutomatically(now: Date = new Date(), tz?: string): string[] {
+  const today = todayIso(now, tz);
+  const justEnded = addMonths(monthOf(today), -1);
   const closed: string[] = [];
   for (const month of openMonths(now, tz)) {
-    const state = monthState(month);
-    if (state.needsConfirmation) continue;
-    if (state.accounts.length === 0) continue;
-    if (state.waiting.length > 0) continue;
+    if (month === justEnded && today < addDaysIso(monthEnd(month), CLOSES_BY_DAY)) {
+      const list = accountReadiness(month);
+      if (list.length === 0 || list.some((row) => !row.ready)) continue;
+    }
     closeMonth(month, null, now);
     closed.push(month);
+  }
+  for (const month of closedMonthsAwaitingSummary()) {
+    if (month < justEnded) markMonthSummarySent(month, now);
   }
   return closed;
 }

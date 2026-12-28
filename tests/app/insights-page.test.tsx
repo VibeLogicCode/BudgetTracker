@@ -57,8 +57,9 @@ describe('InsightsPage', () => {
         userId: adult.id,
         actorRole: 'admin',
       });
+    // The amount swings, so the page asks about it; one that never changes is counted without a mark.
     const monthly = (merchant: string, person: number, accountId?: number) => {
-      for (const daysAgo of [63, 33, 3]) spend({ merchant, daysAgo, cents: 1349, person, accountId });
+      for (const [daysAgo, cents] of [[63, 2698], [33, 675], [3, 1349]] as const) spend({ merchant, daysAgo, cents, person, accountId });
     };
     return { adult: adult.id, child: child.id, chequing, visa, spend, monthly };
   }

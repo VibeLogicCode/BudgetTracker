@@ -9,9 +9,8 @@ import { closeMonth, closeMonthsAutomatically, closedMonthsAwaitingSummary, mark
  * nothing to import, and transactions can also arrive automatically through SimpleFIN, the
  * inference the app used was not reliable.
  *
- * The report is right, and these tests pin the answer: a manual account's completeness is a HUMAN
- * statement, a SimpleFIN-linked account's is a machine one, and nothing is ever inferred from
- * import timing.
+ * So nobody is asked. A month closes by itself once every account has news from after it, or on the
+ * seventh day of the next month, whichever comes first: a quiet account only ever costs a week.
  */
 let t: TestDb;
 let userId: number;
@@ -22,11 +21,11 @@ beforeEach(() => {
 });
 afterEach(() => t.cleanup());
 
-function spend(accountId: number, date: string): void {
+function spend(accountId: number, date: string, origin: 'manual' | 'csv' = 'csv'): void {
   t.db.run(
     sql`insert into transactions
-          (account_id, date, amount_cents, raw_description, normalized_merchant, is_transfer, dedup_hash, created_by, created_at, updated_at)
-        values (${accountId}, ${date}, -1000, ${'SHOP'}, ${normalizeMerchant('SHOP')}, 0, ${`h${Math.random()}`}, ${userId}, ${`${date}T00:00:00.000Z`}, ${`${date}T00:00:00.000Z`})`,
+          (account_id, date, amount_cents, raw_description, normalized_merchant, is_transfer, origin, dedup_hash, created_by, created_at, updated_at)
+        values (${accountId}, ${date}, -1000, ${'SHOP'}, ${normalizeMerchant('SHOP')}, 0, ${origin}, ${`h${Math.random()}`}, ${userId}, ${`${date}T00:00:00.000Z`}, ${`${date}T00:00:00.000Z`})`,
   );
 }
 
@@ -56,32 +55,69 @@ describe('which months are open', () => {
   });
 });
 
-describe('a manual account needs a person to say the month is complete', () => {
-  it('asks for confirmation, and never closes itself', () => {
-    const account = insertTestAccount(t.db, { name: 'Savings' });
-    spend(account, '2026-07-05');
+describe('a month closes by itself', () => {
+  const noon = (date: string) => new Date(`${date}T12:00:00Z`);
 
-    const state = monthState('2026-07');
-    expect(state.needsConfirmation).toBe(true);
-    expect(state.closed).toBe(false);
-
-    // THE OWNER'S CASE: a quiet account with nothing to import in the new month. No inference over
-    // import timing could ever distinguish that from a statement that has not arrived, so the app
-    // does not try — it waits to be told.
-    expect(closeMonthsAutomatically(new Date('2026-09-01T12:00:00Z'))).toEqual([]);
-    expect(monthState('2026-07').closed).toBe(false);
+  it('closes on day seven with a silent account, and not before', () => {
+    const chequing = insertTestAccount(t.db, { name: 'Chequing' });
+    insertTestAccount(t.db, { name: 'Savings' });
+    spend(chequing, '2026-07-05');
+    spend(chequing, '2026-08-02');
+    expect(closeMonthsAutomatically(noon('2026-08-06'))).toEqual([]);
+    expect(closeMonthsAutomatically(noon('2026-08-07'))).toEqual(['2026-07']);
+    expect(closedMonthsAwaitingSummary()).toEqual(['2026-07']);
+    // Once only.
+    expect(closeMonthsAutomatically(noon('2026-08-08'))).toEqual([]);
   });
 
-  it('closes when a person says so, and records who', () => {
+  it('closes at once when every active account has a row from after it', () => {
+    const chequing = insertTestAccount(t.db, { name: 'Chequing' });
+    const visa = insertTestAccount(t.db, { name: 'Visa' });
+    const old = insertTestAccount(t.db, { name: 'Closed account' });
+    t.db.run(sql`update accounts set is_active = 0 where id = ${old}`);
+    insertTestAccount(t.db, { name: 'House', type: 'asset' });
+    spend(chequing, '2026-07-05');
+    spend(chequing, '2026-08-01');
+    expect(closeMonthsAutomatically(noon('2026-08-02'))).toEqual([]);
+    spend(visa, '2026-08-01');
+    expect(closeMonthsAutomatically(noon('2026-08-02'))).toEqual(['2026-07']);
+    expect(t.sqlite.prepare('select closed_by from month_closures').get()).toEqual({ closed_by: null });
+  });
+
+  it('a purchase typed in says nothing about an account whose statements are imported', () => {
+    const chequing = insertTestAccount(t.db, { name: 'Chequing' });
+    spend(chequing, '2026-07-05', 'csv');
+    spend(chequing, '2026-08-01', 'manual');
+    expect(closeMonthsAutomatically(noon('2026-08-02'))).toEqual([]);
+    spend(chequing, '2026-08-01', 'csv');
+    expect(closeMonthsAutomatically(noon('2026-08-02'))).toEqual(['2026-07']);
+  });
+
+  it('closes older months without a summary: only the month that just ended is news', () => {
+    const chequing = insertTestAccount(t.db, { name: 'Chequing' });
+    spend(chequing, '2026-05-05');
+    expect(closeMonthsAutomatically(noon('2026-08-10'))).toEqual(['2026-05', '2026-06', '2026-07']);
+    expect(closedMonthsAwaitingSummary()).toEqual(['2026-07']);
+    // Nobody was told in August, and September's tick does not dig July up.
+    expect(closeMonthsAutomatically(noon('2026-09-10'))).toEqual(['2026-08']);
+    expect(closedMonthsAwaitingSummary()).toEqual(['2026-08']);
+  });
+
+  it('never sends for a month that was closed at the upgrade', () => {
+    const chequing = insertTestAccount(t.db, { name: 'Chequing' });
+    spend(chequing, '2026-07-05');
+    closeMonth('2026-07', null, noon('2026-08-03'));
+    markMonthSummarySent('2026-07', noon('2026-08-03'));
+    expect(closeMonthsAutomatically(noon('2026-08-10'))).toEqual([]);
+    expect(closedMonthsAwaitingSummary()).toEqual([]);
+  });
+
+  it('a person closing it first is recorded, and stands', () => {
     const account = insertTestAccount(t.db, { name: 'Savings' });
     spend(account, '2026-07-05');
-    closeMonth('2026-07', userId, new Date('2026-08-09T00:00:00Z'));
-
-    expect(monthState('2026-07').closed).toBe(true);
-    const row = t.sqlite.prepare('select closed_by from month_closures where month = ?').get('2026-07') as {
-      closed_by: number;
-    };
-    expect(row.closed_by).toBe(userId);
+    closeMonth('2026-07', userId, noon('2026-08-02'));
+    closeMonthsAutomatically(noon('2026-08-09'));
+    expect(t.sqlite.prepare('select closed_by from month_closures where month = ?').get('2026-07')).toEqual({ closed_by: userId });
   });
 });
 
@@ -146,5 +182,12 @@ describe('E6: readiness is judged on the household day, not the UTC one', () => 
   it('the same sync a day later does satisfy it', () => {
     linkedAccount('2026-04-04T01:00:00.000Z');
     expect(monthState('2026-03').accounts[0]!.synced).toBe(true);
+  });
+
+  it('that sync closes the month before day seven, and an early one leaves it to day seven', () => {
+    linkedAccount('2026-04-03T01:00:00.000Z');
+    expect(closeMonthsAutomatically(new Date('2026-04-04T12:00:00Z'))).toEqual([]);
+    t.db.run(sql`update simplefin_connections set last_sync_at = '2026-04-04T01:00:00.000Z'`);
+    expect(closeMonthsAutomatically(new Date('2026-04-04T12:00:00Z'))).toEqual(['2026-03']);
   });
 });

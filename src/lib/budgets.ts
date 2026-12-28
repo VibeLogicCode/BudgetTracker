@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { budgetRollover, budgets, transactions, transactionSplits } from '@/db/schema';
 import { isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
@@ -84,6 +84,27 @@ export interface BudgetRow {
    * "M over" tally -- both read `children` alone, which this figure is not part of.
    */
   directSpentCents: number;
+  /**
+   * The "Everything else in {parent}" row: what the parent's own stored limit adds on top of its
+   * children's, measured against what no child row covers (spending filed straight to the parent
+   * and in children with no budget). Null on a child, on a category with no children, and when the
+   * children's limits already reach the parent's.
+   *
+   * It is a full BudgetRow with the PARENT's categoryId, so it is kept out of `children`: every
+   * map keyed by categoryId would otherwise hold two rows under one key. Read budgetLines() for
+   * every row that carries a figure of its own; save it with saveBudgetRow() and the parent's id.
+   */
+  everythingElse: BudgetRow | null;
+}
+
+/** Is this an "Everything else" row? It alone carries its own id as its parent. */
+export function isEverythingElse(row: Pick<BudgetRow, 'categoryId' | 'parentId'>): boolean {
+  return row.parentId === row.categoryId;
+}
+
+/** The one spelling of that row's name. */
+export function everythingElseName(parentName: string): string {
+  return `Everything else in ${parentName}`;
 }
 
 function assertMonth(month: string): void {
@@ -152,6 +173,181 @@ export function upsertBudget(input: {
 
 export function clearBudget(input: { scope: BudgetScope; userId: number | null; categoryId: number; month: string }): void {
   upsertBudget({ ...input, amountCents: null });
+}
+
+interface FamilySplit {
+  /** The sum of the children's own limits; null when no child has one. */
+  childrenCents: number | null;
+  /** The "Everything else" row's limit; null when there is no such row. */
+  restCents: number | null;
+  /** What the parent reads: the sum of the two; null when neither exists. */
+  totalCents: number | null;
+}
+
+/**
+ * THE one rule for what a parent's stored limit means beside its children's. The stored figure is
+ * the whole family's: whatever it leaves above the children's sum is the "Everything else" row,
+ * and children that already reach it speak for themselves. A parent whose children have no budget
+ * keeps its whole limit through that row. A total therefore never falls below either level.
+ */
+function splitFamily(parentLimit: number | null, childLimits: readonly (number | null)[]): FamilySplit {
+  const budgeted = childLimits.filter((limit): limit is number => limit !== null);
+  if (budgeted.length === 0) return { childrenCents: null, restCents: parentLimit, totalCents: parentLimit };
+  const childrenCents = budgeted.reduce((sum, limit) => sum + limit, 0);
+  const restCents = parentLimit !== null && parentLimit > childrenCents ? parentLimit - childrenCents : null;
+  return { childrenCents, restCents, totalCents: childrenCents + (restCents ?? 0) };
+}
+
+/** The spending children of a category, archived included; empty for a child. */
+function spendingChildIds(categoryId: number): number[] {
+  return listCategories({ includeArchived: true })
+    .filter((category) => category.parentId === categoryId && !category.isIncome)
+    .map((category) => category.id);
+}
+
+/**
+ * The parent whose family a category's limit belongs to, or null when it stands alone. A spending
+ * category under an income parent stands alone, as it does in budgetProgress.
+ */
+function familyParentOf(categoryId: number): number | null {
+  const all = listCategories({ includeArchived: true });
+  const parentId = all.find((category) => category.id === categoryId)?.parentId ?? null;
+  if (parentId === null) return null;
+  const parent = all.find((category) => category.id === parentId);
+  return parent === undefined || parent.isIncome ? null : parentId;
+}
+
+/** One category's stored limits by effective month, newest rule applied by `at`. */
+class StoredLimits {
+  private readonly byCategory = new Map<number, Map<string, number | null>>();
+
+  constructor(scope: BudgetScope, userId: number | null, categoryIds: number[]) {
+    for (const row of getDb()
+      .select({ categoryId: budgets.categoryId, month: budgets.effectiveMonth, amountCents: budgets.amountCents })
+      .from(budgets)
+      .where(and(scopeCondition(scope, userId), inArray(budgets.categoryId, categoryIds)))
+      .all()) {
+      this.set(row.categoryId, row.month, row.amountCents);
+    }
+  }
+
+  set(categoryId: number, month: string, amountCents: number | null): void {
+    const rows = this.byCategory.get(categoryId) ?? new Map<string, number | null>();
+    rows.set(month, amountCents);
+    this.byCategory.set(categoryId, rows);
+  }
+
+  has(categoryId: number, month: string): boolean {
+    return this.byCategory.get(categoryId)?.has(month) ?? false;
+  }
+
+  at(categoryId: number, month: string): number | null {
+    let newest: string | null = null;
+    for (const key of this.byCategory.get(categoryId)?.keys() ?? []) {
+      if (key <= month && (newest === null || key > newest)) newest = key;
+    }
+    return newest === null ? null : (this.byCategory.get(categoryId)?.get(newest) ?? null);
+  }
+
+  /** Every month after `month` at which any limit here changes, ascending. */
+  changesAfter(month: string): string[] {
+    const months = new Set<string>();
+    for (const rows of this.byCategory.values()) for (const key of rows.keys()) if (key > month) months.add(key);
+    return [...months].sort();
+  }
+}
+
+/**
+ * Save the figure somebody typed in ONE budget row, from `month` on. Null clears it.
+ *
+ *   - a child: that child's own limit;
+ *   - a parent: its "Everything else" row (budgetProgress gives that row the parent's id);
+ *   - a category with no children: its own limit.
+ *
+ * Typing in one row never changes another. The parent's stored limit is the whole family's figure,
+ * so a child's new limit moves it by the same amount, and typing $100 for everything else over
+ * children that sum to $1,000 stores $1,100. A family row already stored for a later month keeps
+ * its meaning too: each later month in which a limit changes is rewritten to hold the same
+ * "Everything else" figure it held before.
+ */
+export function saveBudgetRow(input: {
+  scope: BudgetScope;
+  userId: number | null;
+  categoryId: number;
+  month: string;
+  amountCents: number | null;
+}): void {
+  assertMonth(input.month);
+  const { scope, userId, month } = input;
+  if (scope === 'personal' && userId === null) throw new Error('Personal budgets require a user');
+
+  const parentId = familyParentOf(input.categoryId);
+  const isChild = parentId !== null;
+  const familyId = parentId ?? input.categoryId;
+  const childIds = spendingChildIds(familyId);
+
+  getDb().transaction(() => {
+    if (childIds.length === 0) {
+      upsertBudget(input);
+      return;
+    }
+
+    const stored = new StoredLimits(scope, userId, [familyId, ...childIds]);
+    const splitAt = (at: string) =>
+      splitFamily(stored.at(familyId, at), childIds.map((id) => stored.at(id, at)));
+    const writeFamily = (at: string, amountCents: number | null) => {
+      if (stored.at(familyId, at) === amountCents) return;
+      stored.set(familyId, at, amountCents);
+      upsertBudget({ scope, userId, categoryId: familyId, month: at, amountCents });
+    };
+    const later = stored.changesAfter(month);
+
+    if (isChild) {
+      const restBefore = new Map([month, ...later].map((at) => [at, splitAt(at).restCents]));
+      stored.set(input.categoryId, month, input.amountCents);
+      upsertBudget(input);
+      for (const [at, restCents] of restBefore) {
+        const now = splitAt(at);
+        if (now.restCents === restCents) continue;
+        writeFamily(at, restCents === null ? null : (now.childrenCents ?? 0) + restCents);
+      }
+      return;
+    }
+
+    // $0 beside budgeted children is no row at all; on its own it is a real $0 limit.
+    const restCents = input.amountCents === 0 && splitAt(month).childrenCents !== null ? null : input.amountCents;
+    // A later month in which the parent was stored on purpose keeps its own figure.
+    const nextOwn = later.find((at) => stored.has(familyId, at));
+    for (const at of [month, ...later]) {
+      if (nextOwn !== undefined && at >= nextOwn) break;
+      const amountCents = restCents === null ? null : (splitAt(at).childrenCents ?? 0) + restCents;
+      if (at === month) upsertBudget({ scope, userId, categoryId: familyId, month, amountCents });
+      else writeFamily(at, amountCents);
+      stored.set(familyId, at, amountCents);
+    }
+  });
+}
+
+/**
+ * What a category's own line reads for each month, before any rollover: a parent's is the sum of
+ * the rows under it (splitFamily), anything else its own stored limit. Batched, for a six-month
+ * strip or a month's comparison.
+ */
+export function budgetFigureSeries(
+  scope: BudgetScope,
+  userId: number | null,
+  categoryId: number,
+  months: string[],
+): Map<string, number | null> {
+  for (const month of months) assertMonth(month);
+  const childIds = familyParentOf(categoryId) === null ? spendingChildIds(categoryId) : [];
+  const stored = new StoredLimits(scope, userId, [categoryId, ...childIds]);
+  return new Map(
+    months.map((month) => [
+      month,
+      splitFamily(stored.at(categoryId, month), childIds.map((id) => stored.at(id, month))).totalCents,
+    ]),
+  );
 }
 
 /**
@@ -813,31 +1009,35 @@ function computePct(limitCents: number | null, spentCents: number): number | nul
   return pctOf(spentCents, limitCents);
 }
 
+type RowFigures = Pick<
+  BudgetRow,
+  'limitCents' | 'baseLimitCents' | 'carryCents' | 'spentCents' | 'remainingCents' | 'pct' | 'overBudget'
+>;
+
+function rowFigures(baseLimitCents: number | null, carryCents: number, limitCents: number | null, spentCents: number): RowFigures {
+  return {
+    limitCents,
+    baseLimitCents,
+    carryCents,
+    spentCents,
+    remainingCents: limitCents === null ? null : limitCents - spentCents,
+    pct: computePct(limitCents, spentCents),
+    overBudget: limitCents !== null && spentCents > limitCents,
+  };
+}
+
+/** A row that carries its own limit: a child, or a category with no children. */
 function buildRow(
   category: CategoryRecord,
   spendByCategory: Map<number, number>,
   scope: BudgetScope,
   userId: number | null,
   month: string,
-  renderChildren: CategoryRecord[],
   rollupChildren: CategoryRecord[],
-  lookups?: BudgetLookups,
+  lookups: BudgetLookups,
 ): BudgetRow {
-  const childRows = renderChildren.map((child) =>
-    buildRow(child, spendByCategory, scope, userId, month, [], [], lookups),
-  );
-  // Rollup rule: a parent counts its own transactions plus ALL children's — including
-  // an archived child's, which is never rendered as its own row (rollupChildren is
-  // archived-inclusive; renderChildren, used only for display, is not). foldRollup is the ONE
-  // place this rule lives for THIS path; categorySpendWithRollupSeries, which effectiveBudget's
-  // carry walk uses, applies the identical rule independently in its own batched form rather
-  // than calling foldRollup (both functions' own doc comments say so), so the rule as it applies
-  // here can only change by editing foldRollup itself (Task 10).
-  const spentCents = foldRollup(
-    category.id,
-    rollupChildren.map((child) => child.id),
-    spendByCategory,
-  );
+  // foldRollup counts an archived child's spend even when that child has no row of its own.
+  const spentCents = foldRollup(category.id, rollupChildren.map((child) => child.id), spendByCategory);
   const { baseCents, carryCents, effectiveCents } = effectiveBudget(scope, userId, category.id, month, lookups);
   return {
     categoryId: category.id,
@@ -845,17 +1045,99 @@ function buildRow(
     parentId: category.parentId,
     isIncome: category.isIncome,
     isArchived: category.isArchived,
-    limitCents: effectiveCents,
-    baseLimitCents: baseCents,
-    carryCents,
-    spentCents,
-    remainingCents: effectiveCents === null ? null : effectiveCents - spentCents,
-    pct: computePct(effectiveCents, spentCents),
-    overBudget: effectiveCents !== null && spentCents > effectiveCents,
-    children: childRows,
-    // The foldRollup seed above, read back rather than recomputed -- see this field's own
-    // doc comment on BudgetRow for why it exists and why it is never one of `children`.
+    ...rowFigures(baseCents, carryCents, effectiveCents, spentCents),
+    children: [],
+    // The foldRollup seed above, read back rather than recomputed.
     directSpentCents: spendByCategory.get(category.id) ?? 0,
+    everythingElse: null,
+  };
+}
+
+/**
+ * What rollover on a parent has saved up for its "Everything else" row: effectiveBudget's own walk,
+ * over what that row was given and what it measured in each month. Walking the whole family instead
+ * would hand the parent the leftovers its children's rows already keep.
+ */
+function everythingElseCarry(
+  parentId: number,
+  childIds: number[],
+  month: string,
+  lookups: BudgetLookups,
+): number {
+  const startMonth = lookups.rolloverStarts.get(parentId) ?? null;
+  if (startMonth === null || month <= startMonth) return 0;
+  const lookbackFloor = addMonths(month, -24);
+  const base = lookups.baseSeries();
+  const spend = lookups.spendSeries();
+  let carry = 0;
+  for (const at of monthRange(startMonth > lookbackFloor ? startMonth : lookbackFloor, addMonths(month, -1))) {
+    const limits = childIds.map((id) => base.get(id)?.get(at) ?? null);
+    const { restCents } = splitFamily(base.get(parentId)?.get(at) ?? null, limits);
+    const own = childIds.reduce(
+      (sum, id, index) => (limits[index] === null ? sum : sum - (spend.get(id)?.get(at) ?? 0)),
+      spend.get(parentId)?.get(at) ?? 0,
+    );
+    carry = Math.max(0, carry + (restCents ?? 0) - own);
+  }
+  return carry;
+}
+
+/** A parent with child rows: its figures are the sum of the rows under it, never typed. */
+function buildParentRow(
+  parent: CategoryRecord,
+  spendByCategory: Map<number, number>,
+  scope: BudgetScope,
+  userId: number | null,
+  month: string,
+  renderChildren: CategoryRecord[],
+  allChildren: CategoryRecord[],
+  lookups: BudgetLookups,
+): BudgetRow {
+  const children = renderChildren.map((child) => buildRow(child, spendByCategory, scope, userId, month, [], lookups));
+  const childIds = allChildren.map((child) => child.id);
+  const spentCents = foldRollup(parent.id, childIds, spendByCategory);
+  // A child with a limit always has a row, so `children` holds every one of them.
+  const budgeted = children.filter((child) => child.limitCents !== null);
+  const { restCents } = splitFamily(lookups.limits.get(parent.id) ?? null, children.map((child) => child.baseLimitCents));
+
+  const row = {
+    categoryId: parent.id,
+    categoryName: parent.name,
+    parentId: parent.parentId,
+    isIncome: parent.isIncome,
+    isArchived: parent.isArchived,
+    directSpentCents: spendByCategory.get(parent.id) ?? 0,
+  };
+  let everythingElse: BudgetRow | null = null;
+  if (restCents !== null) {
+    const carryCents = everythingElseCarry(parent.id, childIds, month, lookups);
+    everythingElse = {
+      ...row,
+      categoryName: everythingElseName(parent.name),
+      parentId: parent.id,
+      ...rowFigures(
+        restCents,
+        carryCents,
+        restCents + carryCents,
+        spentCents - budgeted.reduce((sum, child) => sum + child.spentCents, 0),
+      ),
+      children: [],
+      everythingElse: null,
+    };
+  }
+
+  const lines = everythingElse === null ? budgeted : [...budgeted, everythingElse];
+  const sum = (pick: (line: BudgetRow) => number) => lines.reduce((total, line) => total + pick(line), 0);
+  return {
+    ...row,
+    ...rowFigures(
+      lines.length === 0 ? null : sum((line) => line.baseLimitCents ?? 0),
+      sum((line) => line.carryCents),
+      lines.length === 0 ? null : sum((line) => line.limitCents ?? 0),
+      spentCents,
+    ),
+    children,
+    everythingElse,
   };
 }
 
@@ -926,7 +1208,9 @@ export function budgetProgress(month: string, scope: BudgetScope = 'household', 
         limitOf(parent.id) !== null,
     )
     .map(({ parent, allChildren, renderChildren }) =>
-      buildRow(parent, spendByCategory, scope, userId, month, renderChildren, allChildren, lookups),
+      renderChildren.length === 0
+        ? buildRow(parent, spendByCategory, scope, userId, month, allChildren, lookups)
+        : buildParentRow(parent, spendByCategory, scope, userId, month, renderChildren, allChildren, lookups),
     );
 }
 
@@ -948,26 +1232,25 @@ export function flattenBudgetRows(rows: BudgetRow[], acc: BudgetRow[] = []): Bud
 }
 
 /**
- * Three numbers, deliberately not one "spent of limit": mixing all non-income spend against only
- * the rows that happen to have a resolved limit reads as a nonsense percentage (e.g. "$3,200 of
- * $1,000 budgeted" on a month with unbudgeted categories).
- *   - budgetedLimitCents / budgetedSpentCents: only rows with a resolved limit -- this pair is
- *     what the progress bar should be driven by.
- *   - totalSpentCents: every non-income TOP-LEVEL row's spend, budgeted or not (a parent's
- *     spentCents already rolls its children's in, so descending here would double count).
- *
- * v1.12.1 (item S / MON-1, ruling P3). This used to iterate the top level ONLY, with the comment
- * "children are already rolled into their parent". That is true for SPEND and false for LIMITS: a
- * parent with no limit of its own contributes limitCents === null and was skipped, taking every
- * child limit underneath it with it -- so a household that budgets at the child level (Food >
- * Groceries $600, Food > Restaurants $200) was told it had budgeted $0.00 on the budgets header,
- * the dashboard tile and safe-to-spend, while the page one row down rendered both child limits
- * correctly.
- *
- * The overlap rule is explicit and is ruling P3: a parent's own limit SUPERSEDES its children's
- * when it is set, and only when it is null do the children's limits sum. A naive flatten-and-sum
- * would double count whenever both levels carry a limit, because the parent's spentCents already
- * includes the children's -- one pot of spending measured against two pots of budget.
+ * Every row that carries a figure of its own, in display order: children with a limit, "Everything
+ * else" rows, and categories with no children that have a limit. Never a parent, whose figures are
+ * the sum of these. An "Everything else" row carries its parent's categoryId, and that id appears
+ * once here, so a map or a key by categoryId is safe over THIS list.
+ */
+export function budgetLines(rows: BudgetRow[]): BudgetRow[] {
+  return rows
+    .filter((row) => !row.isIncome)
+    .flatMap((row) => (row.children.length === 0 ? [row] : [...row.children, ...(row.everythingElse === null ? [] : [row.everythingElse])]))
+    .filter((row) => row.limitCents !== null);
+}
+
+/**
+ * THE one budget total. Three numbers, deliberately not one "spent of limit": all spending against
+ * only the budgeted rows reads as a nonsense percentage ("$3,200 of $1,000").
+ *   - budgetedLimitCents / budgetedSpentCents: budgetLines(), added up. Each dollar of limit and of
+ *     spending is in exactly one line, so no level is counted twice and none is lost.
+ *   - totalSpentCents: every top-level row's spend, budgeted or not (a parent's already includes
+ *     its children's).
  */
 export function budgetTotals(rows: BudgetRow[]): {
   budgetedLimitCents: number;
@@ -976,40 +1259,43 @@ export function budgetTotals(rows: BudgetRow[]): {
 } {
   let budgetedLimitCents = 0;
   let budgetedSpentCents = 0;
-  let totalSpentCents = 0;
-  for (const row of rows) {
-    if (row.isIncome) continue;
-    totalSpentCents += row.spentCents;
-    if (row.limitCents !== null) {
-      // The parent's own limit wins, and its spentCents already includes every child's.
-      budgetedLimitCents += row.limitCents;
-      budgetedSpentCents += row.spentCents;
-      continue;
-    }
-    // No limit at this level: the children speak for it.
-    for (const child of flattenBudgetRows(row.children)) {
-      if (child.isIncome || child.limitCents === null) continue;
-      budgetedLimitCents += child.limitCents;
-      budgetedSpentCents += child.spentCents;
-    }
+  for (const line of budgetLines(rows)) {
+    budgetedLimitCents += line.limitCents ?? 0;
+    budgetedSpentCents += line.spentCents;
   }
+  const totalSpentCents = rows.reduce((sum, row) => (row.isIncome ? sum : sum + row.spentCents), 0);
   return { budgetedLimitCents, budgetedSpentCents, totalSpentCents };
 }
 
+/**
+ * Copies last month's budget ROWS onto `month`: each limit that was in force, and each "Everything
+ * else" figure. Returns how many. Row by row through saveBudgetRow, because the parent's stored
+ * limit is the family's sum: copied raw, it would swallow a child budgeted for the first time this
+ * month.
+ */
 export function copyBudgetsFromPreviousMonth(month: string, scope: BudgetScope, userId: number | null): number {
   assertMonth(month);
   const previous = addMonths(month, -1);
-  let copied = 0;
-  // Archived-inclusive, to match budgetProgress: an archived category can still surface
-  // as a read-only row carrying real spend, and dropping its limit here would silently
-  // turn "$200 of $300" into unbudgeted spend the month after someone archives it.
-  // Categories with no resolved limit last month are skipped anyway, so this only ever
-  // copies limits that actually existed.
-  for (const category of listCategories({ includeArchived: true })) {
-    const amount = resolveBudget(scope, userId, category.id, previous);
-    if (amount === null) continue;
-    upsertBudget({ scope, userId, categoryId: category.id, month, amountCents: amount });
-    copied += 1;
+  // Archived-inclusive, to match budgetProgress: an archived category can still surface as a
+  // read-only row, and dropping its limit would turn "$200 of $300" into unbudgeted spend.
+  const all = listCategories({ includeArchived: true });
+  const byId = new Map(all.map((category) => [category.id, category]));
+  const childrenOf = (id: number) => all.filter((row) => row.parentId === id && !row.isIncome);
+  const standsAlone = (category: CategoryRecord) =>
+    category.parentId === null || (byId.get(category.parentId)?.isIncome ?? true);
+  const copies: { categoryId: number; amountCents: number }[] = [];
+  const push = (categoryId: number, amountCents: number | null) => {
+    if (amountCents !== null) copies.push({ categoryId, amountCents });
+  };
+  for (const category of all) {
+    if (!standsAlone(category)) continue;
+    const children = category.isIncome ? [] : childrenOf(category.id);
+    const limits = children.map((child) => resolveBudget(scope, userId, child.id, previous));
+    children.forEach((child, index) => push(child.id, limits[index]));
+    push(category.id, splitFamily(resolveBudget(scope, userId, category.id, previous), limits).restCents);
   }
-  return copied;
+  getDb().transaction(() => {
+    for (const copy of copies) saveBudgetRow({ scope, userId, month, ...copy });
+  });
+  return copies.length;
 }

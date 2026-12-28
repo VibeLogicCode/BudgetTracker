@@ -3,6 +3,7 @@ import { isSelfScoped, ownerScope } from '@/lib/auth/viewer';
 import { listAttributablePeople } from '@/lib/auth/users';
 import { sinkingFundsFor } from '@/lib/bills';
 import { budgetIncomeLine } from '@/lib/budget-income';
+import { rowSuggestions } from '@/lib/budget-suggestions';
 import { budgetProgress, budgetTotals, rolloverStartMonth, uncategorizedSpend, type BudgetRow, type BudgetScope } from '@/lib/budgets';
 import { listCategories } from '@/lib/categories';
 import { currentMonth, isMonthKey, todayIso } from '@/lib/dates';
@@ -27,7 +28,8 @@ export function sectionFrom(
   checkIns: ReadonlyMap<number, CheckIn>,
 ): SectionPredictions {
   const suggestions: CategorySuggestion[] = [];
-  for (const [categoryId, result] of scoped.byCategory) {
+  // A parent's id carries its "Everything else" row's suggestion, the row the action saves.
+  for (const [categoryId, result] of rowSuggestions(scoped, rows)) {
     if (!('suggestion' in result)) continue;
     suggestions.push({ categoryId, ...result.suggestion });
   }

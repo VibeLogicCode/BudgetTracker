@@ -3,7 +3,7 @@ import { getDb } from '@/db/client';
 import { transactions, transactionSplits, warrantyItems } from '@/db/schema';
 import { isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { billsDueThisMonth } from '@/lib/bills';
-import { flattenBudgetRows, type BudgetRow, type BudgetScope } from '@/lib/budgets';
+import { flattenBudgetRows, isEverythingElse, type BudgetRow, type BudgetScope } from '@/lib/budgets';
 import { listCategories } from '@/lib/categories';
 import { daysBetweenIso, monthEnd, monthOf, monthStart } from '@/lib/dates';
 import { insightsHref } from '@/lib/insights-links';
@@ -56,6 +56,8 @@ export interface MonthCheckIn {
   total: CheckIn | null;
   /** One entry per budget row with a limit, not archived. Empty when `total` is null. */
   byCategory: Map<number, CheckIn>;
+  /** The same for each "Everything else" row, by its parent's id. Read either through checkInOf. */
+  everythingElse: Map<number, CheckIn>;
   /** How many complete months the history read: 0 to CHECKIN_HISTORY_MONTHS. */
   monthsUsed: number;
   /** How many bills and marked recurring charges the due part counts (0 when `total` is null). */
@@ -65,6 +67,12 @@ export interface MonthCheckIn {
    * charges, plus the marked merchants that already charged this month (0 when `total` is null).
    */
   recurringCount: number;
+}
+
+/** The check-in for one budget row, "Everything else" rows included (they share their parent's id). */
+export function checkInOf(checkIn: MonthCheckIn | null, row: BudgetRow): CheckIn | null {
+  if (checkIn === null) return null;
+  return (isEverythingElse(row) ? checkIn.everythingElse : checkIn.byCategory).get(row.categoryId) ?? null;
 }
 
 /** v1.62.0 (plan item E4): the quiet line under the check-in. */
@@ -170,7 +178,7 @@ export function monthCheckIn(input: {
 
   // Owner decision (2026-11-12): nothing before one complete month of history, and no fallback.
   // Checked first, so a new household pays for none of the reads below.
-  const empty: MonthCheckIn = { total: null, byCategory: new Map(), monthsUsed: 0, dueCount: 0, recurringCount: 0 };
+  const empty: MonthCheckIn = { total: null, byCategory: new Map(), everythingElse: new Map(), monthsUsed: 0, dueCount: 0, recurringCount: 0 };
   // A personal check-in's window starts from that person's own first data month.
   if (checkInHistoryMonths(input.month, ownerUserId).length === 0) return empty;
 
@@ -248,10 +256,25 @@ export function monthCheckIn(input: {
     if (found !== null) byCategory.set(row.categoryId, found);
   }
 
+  // An "Everything else" row covers its parent's figures less the children that have their own row.
+  const everythingElse = new Map<number, CheckIn>();
+  for (const { categoryId, isArchived, children, everythingElse: line } of input.rows) {
+    if (line === null || isArchived) continue;
+    const own = children.filter((child) => child.limitCents !== null).map((child) => child.categoryId);
+    const less = (figureOf: (id: number) => number) => own.reduce((left, id) => left - figureOf(id), figureOf(categoryId));
+    const found = checkIn(
+      line.spentCents,
+      less((id) => dueByCategory.get(id) ?? 0),
+      stretches(rest.months.map((_month, index) => less((id) => rest.byCategory.get(id)?.[index] ?? 0))),
+    );
+    if (found !== null) everythingElse.set(categoryId, found);
+  }
+
   const dueCents = due.reduce((sum, item) => sum + item.amountCents, 0);
   return {
     total: checkIn(input.spentTotalCents, dueCents, stretches(rest.totalByMonth)),
     byCategory,
+    everythingElse,
     monthsUsed: rest.months.length,
     dueCount: due.length,
     recurringCount: due.length + marked.charged.length,
