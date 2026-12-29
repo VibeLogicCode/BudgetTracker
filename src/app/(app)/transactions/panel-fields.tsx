@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import Link from 'next/link';
 import { CategorySelect } from '@/components/transactions/CategorySelect';
 import { buttonClass } from '@/components/ui/Button';
@@ -427,7 +427,13 @@ function HowMuch({ link, row, onSave, onClose }: { link: PanelLink; row: PanelDa
   const [typed, setTyped] = useState(() => centsToInput(link.cents < whole ? link.cents : (link.owedCents ?? undefined)));
   const [problem, setProblem] = useState<string | null>(null);
   const field = useRef<HTMLInputElement | null>(null);
+  const form = useRef<HTMLFormElement | null>(null);
   const problemId = useId();
+  // Focus brings only the field into view, and Save and the problem are under it.
+  useEffect(() => {
+    // Braces: newer browsers answer with a promise, which an effect may not return.
+    form.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [problem]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -440,6 +446,7 @@ function HowMuch({ link, row, onSave, onClose }: { link: PanelLink; row: PanelDa
   }
   return (
     <form
+      ref={form}
       onSubmit={(event) => void save(event)}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return;
@@ -487,7 +494,15 @@ function HowMuch({ link, row, onSave, onClose }: { link: PanelLink; row: PanelDa
 /** One loan or bill the transaction is on, how much of it counts there, and the way to change that. */
 function LinkLine({ link, row, onPick }: { link: PanelLink; row: PanelData; onPick: (to: PartOf) => Promise<boolean> }) {
   const [asking, setAsking] = useState(false);
-  const button = useRef<HTMLButtonElement | null>(null);
+  // "Only part…" and "Change…" are two buttons, and one takes over from the other when the answer
+  // arrives. Whoever had the focus passes it on.
+  const hadFocus = useRef(false);
+  const button = useCallback((node: HTMLButtonElement) => {
+    if (hadFocus.current) node.focus();
+    return () => {
+      hadFocus.current = document.activeElement === node;
+    };
+  }, []);
   const whole = Math.abs(row.amountCents);
   const partly = link.cents !== whole;
   // A split says how much in its own dialog, and a second loan or bill would still count all of it.
@@ -533,9 +548,9 @@ function LinkLine({ link, row, onPick }: { link: PanelLink; row: PanelData; onPi
           row={row}
           onSave={(amountCents) => onPick({ kind: 'loan', itemId: link.itemId, amountCents })}
           onClose={() => {
-            setAsking(false);
             // The field that had focus is about to go.
-            requestAnimationFrame(() => button.current?.focus());
+            hadFocus.current = true;
+            setAsking(false);
           }}
         />
       ) : null}

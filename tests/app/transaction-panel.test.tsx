@@ -397,6 +397,8 @@ describe('TransactionPanel', () => {
     fireEvent.change(field('How much of it'), { target: { value: '2220' } });
     press('Save');
     await screen.findByText('Counts the whole $2,220.00.');
+    // The button that was pressed is gone, and the one in its place has the keyboard.
+    await waitFor(() => expect(document.activeElement).toBe(button('Only part…')));
     press('Undo');
     await screen.findByText('For the other $2,100.00.');
 
