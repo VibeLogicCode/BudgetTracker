@@ -61,12 +61,13 @@ export function ReviewTab({ data, people, categories }: { data: ReviewData; peop
           <p role="status" className="sr-only max-sm:hidden">
             {note?.text}
           </p>
-          <FiledNote review={review} people={personOptions} nameOf={nameOf} onOpen={setOpenId} />
+          <FiledNote review={review} people={personOptions} nameOf={nameOf} today={data.today} onOpen={setOpenId} />
           <DecideRows decide={decide} today={data.today} />
           {check.length > 0 ? (
             <CheckList
               lines={check}
               drafts={review.drafts}
+              personIn={review.personIn}
               categories={categoryOptions}
               people={personOptions}
               nameOf={nameOf}
@@ -124,6 +125,8 @@ export function ReviewTab({ data, people, categories }: { data: ReviewData; peop
             rowId={openId}
             version={review.round}
             undone={review.undone}
+            person={review.personFor(openId)}
+            onPerson={(personId) => review.setRowPerson(openId, personId)}
             onClose={closePanel}
             onChanged={(saved, before) => void review.follow(openId, saved, before)}
           />
@@ -132,6 +135,7 @@ export function ReviewTab({ data, people, categories }: { data: ReviewData; peop
       {changesOpen ? (
         <RecentChanges
           onClose={() => setChangesOpen(false)}
+          onUndone={review.undoneInChanges}
           onOpen={(rowId) => {
             setChangesOpen(false);
             setOpenId(rowId);

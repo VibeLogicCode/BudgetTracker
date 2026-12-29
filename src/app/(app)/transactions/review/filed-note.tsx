@@ -7,8 +7,8 @@ import { money } from '../words';
 import { SaidHere } from './check-list';
 import { PersonSelect } from './parts';
 import type { Review } from './use-review';
-import { filedAs, personOf, type FiledGroup } from './view';
-import { plural } from './words';
+import { filedAs, hasStore, personOf, type FiledGroup, type FiledRow } from './view';
+import { plural, which } from './words';
 
 /** More than this many lines fold into one. */
 const FOLD_OVER = 2;
@@ -20,11 +20,13 @@ export function FiledNote({
   review,
   people,
   nameOf,
+  today,
   onOpen,
 }: {
   review: Review;
   people: ReactNode;
   nameOf: (categoryId: number) => string;
+  today: string;
   onOpen: (rowId: number) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -71,7 +73,7 @@ export function FiledNote({
         </div>
       ) : null}
       {!folded || open
-        ? filed.map((group) => <FiledLine key={group.changeId} group={group} review={review} people={people} nameOf={nameOf} onOpen={onOpen} />)
+        ? filed.map((group) => <FiledLine key={group.changeId} group={group} review={review} people={people} nameOf={nameOf} today={today} onOpen={onOpen} />)
         : null}
     </section>
   );
@@ -82,20 +84,25 @@ function FiledLine({
   review,
   people,
   nameOf,
+  today,
   onOpen,
 }: {
   group: FiledGroup;
   review: Review;
   people: ReactNode;
   nameOf: (categoryId: number) => string;
+  today: string;
   onOpen: (rowId: number) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { rows, categoryId } = group;
+  const { rows, nextTime } = group;
   const amount = money(rows[0]?.amountCents ?? 0);
-  // Two purchases of one store can each have a line, answered one at a time.
-  const name = review.view.filed.some((one) => one !== group && one.key === group.key) ? `${group.name}, ${amount}` : group.name;
-  const choices = [...new Set([categoryId, group.nextTime])].filter((one) => typeof one === 'number');
+  // Two purchases of one store can each have a line, answered one at a time, and cost the same.
+  const others = review.view.filed.filter((one) => one !== group && one.key === group.key);
+  const alike = rows[0] !== undefined && others.some((one) => one.rows[0]?.amountCents === rows[0]?.amountCents);
+  const name = others.length === 0 ? group.name : `${group.name}, ${alike ? which(rows[0] as FiledRow, today) : amount}`;
+  const under = rows.flatMap((row) => (row.became === undefined && row.categoryId !== null ? [row.categoryId] : []));
+  const choices = [...new Set([...under, nextTime])].filter((one) => typeof one === 'number');
   return (
     <div className={LINE}>
       <p className="min-w-0 flex-1 basis-0 wrap-anywhere sm:basis-48">
@@ -124,15 +131,20 @@ function FiledLine({
             quiet={false}
           />
         </label>
-        {group.nextTime === null ? null : (
+        {!hasStore(group.key) || (nextTime === null && under.length === 0) ? null : (
           <label className="flex items-center gap-1.5 text-muted max-sm:flex-1">
             Next time
             <select
               aria-label={`Next time for ${name}, filed`}
-              value={group.nextTime}
+              value={nextTime ?? ''}
               onChange={(event) => void review.setFiledNext(group, event.target.value === 'ask' ? 'ask' : Number(event.target.value))}
               className="field-control field-control--sm w-auto"
             >
+              {nextTime === null ? (
+                <option value="" disabled>
+                  Not decided
+                </option>
+              ) : null}
               <option value="ask">Ask me</option>
               {choices.map((id) => (
                 <option key={id} value={id}>

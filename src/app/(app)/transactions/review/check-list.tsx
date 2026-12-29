@@ -9,7 +9,7 @@ import { money } from '../words';
 import { PersonSelect } from './parts';
 import type { ReviewLine } from './types';
 import type { Said } from './use-review';
-import { categoryOf, hasStore, isIncluded, personOf, type Draft } from './view';
+import { categoryOf, hasStore, isIncluded, type Draft } from './view';
 import { plural } from './words';
 
 const WHY = { new: 'New store', suggested: 'Seen before', none: 'No suggestion', asks: 'No suggestion' } as const;
@@ -35,6 +35,7 @@ const COLUMNS =
 export function CheckList({
   lines,
   drafts,
+  personIn,
   categories,
   people,
   nameOf,
@@ -48,6 +49,7 @@ export function CheckList({
 }: {
   lines: readonly ReviewLine[];
   drafts: Readonly<Record<string, Draft>>;
+  personIn: (line: ReviewLine) => number | null | 'mixed';
   categories: ReactNode;
   people: ReactNode;
   nameOf: (categoryId: number) => string;
@@ -141,6 +143,7 @@ export function CheckList({
                   key={line.key}
                   line={line}
                   draft={drafts[line.key]}
+                  person={personIn(line)}
                   categoryName={categoryId === null ? null : nameOf(categoryId)}
                   open={opened.has(line.key)}
                   categories={categories}
@@ -204,6 +207,7 @@ function Tick({
 const CheckRow = memo(function CheckRow({
   line,
   draft,
+  person,
   categoryName,
   open,
   categories,
@@ -215,6 +219,7 @@ const CheckRow = memo(function CheckRow({
 }: {
   line: ReviewLine;
   draft: Draft | undefined;
+  person: number | null | 'mixed';
   categoryName: string | null;
   open: boolean;
   categories: ReactNode;
@@ -263,7 +268,7 @@ const CheckRow = memo(function CheckRow({
       <span className={`min-w-0 ${faded}`}>
         <PersonSelect
           label={`Person for ${name}`}
-          value={draft?.personId === undefined ? personOf(line.rows) : draft.personId}
+          value={person}
           choices={people}
           onPick={(personId) => onEdit(key, { personId })}
         />

@@ -11,6 +11,7 @@ const actions = vi.hoisted(() => ({
   undo: vi.fn(),
   person: vi.fn(),
   next: vi.fn(),
+  answers: vi.fn(),
   recent: vi.fn(),
   confirmPair: vi.fn(),
   dismissPair: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock('@/app/(app)/transactions/review/review-actions', () => ({
   undoReviewAction: actions.undo,
   setReviewPersonAction: actions.person,
   setReviewNextTimeAction: actions.next,
+  storeAnswersAction: actions.answers,
   recentChangesAction: actions.recent,
   undoNotATransferAction: actions.undoNo,
   undoKeepBothAction: actions.undoKeep,
@@ -150,7 +152,10 @@ function filesAll() {
 beforeEach(() => {
   nextId = 1;
   filesAll();
-  for (const action of [actions.undo, actions.person, actions.next, actions.confirmPair, actions.dismissPair, actions.keepBoth, actions.dropOne]) {
+  actions.answers.mockReset().mockResolvedValue({ nextTimes: {} });
+  // Every change asked for is taken back, one purchase each, and nothing else with it.
+  actions.undo.mockReset().mockImplementation(async ({ changeIds }: { changeIds: number[] }) => ({ at: FILED_AT, undone: changeIds, back: changeIds.length }));
+  for (const action of [actions.person, actions.next, actions.confirmPair, actions.dismissPair, actions.keepBoth, actions.dropOne]) {
     action.mockReset().mockResolvedValue({ at: FILED_AT });
   }
   actions.saved.mockReset();
@@ -391,6 +396,7 @@ describe('after Accept', () => {
     await press('Edit Corner Bistro');
     const now = { transfer: false, parts: [], paysLoan: null, waiting: false, categoryId: SHOPPING, personId: ALEX, store: { key: 'Corner Bistro', nextTime: { mode: 'ask' } } };
     actions.loadPanel.mockResolvedValueOnce({ row: now });
+    actions.answers.mockResolvedValue({ nextTimes: { 1: 'ask' } });
     await press('Panel saved');
     expect(screen.getByText(/as Shopping/, { selector: 'p' })).toBeDefined();
     expect([chosen('Person for Corner Bistro, filed'), chosen('Next time for Corner Bistro, filed')]).toEqual(['Alex', 'Ask me']);

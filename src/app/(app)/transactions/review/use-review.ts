@@ -6,13 +6,14 @@ import { money, NO_ANSWER } from '../words';
 import type { PanelData, SavedRow } from '../row-types';
 // Relative, not `@/`: the client-bundle guard cannot tell a 'use server' file from a database module.
 import { loadPanelAction } from '../row-actions';
-import { fileReviewAction, setReviewNextTimeAction, setReviewPersonAction, undoReviewAction } from './review-actions';
-import { UNDO_FOR_MS, type FileItem, type Refused, type ReviewData, type ReviewLine } from './types';
+import { fileReviewAction, setReviewNextTimeAction, setReviewPersonAction, storeAnswersAction, undoReviewAction } from './review-actions';
+import { UNDO_FOR_MS, type FileItem, type RecentChange, type Refused, type ReviewData, type ReviewLine } from './types';
 import {
   categoryOf,
   filedAs,
   hasStore,
   isIncluded,
+  personOf,
   reviewView,
   spotsOf,
   withoutRows,
@@ -24,7 +25,7 @@ import {
   type Pin,
   type Spot,
 } from './view';
-import { lateWords, plural } from './words';
+import { lateWords, plural, undoneWords } from './words';
 
 /** Where on the tab a sentence belongs: the list, the filed lines, the bar at the foot, or one asking store. */
 export type Place = 'check' | 'filed' | 'note' | `ask:${string}`;
@@ -64,7 +65,8 @@ function omit<T>(record: Readonly<Record<string, T>>, keys: readonly (string | n
 /** This visit's state and everything the Review tab can do. Nothing here is lost when a request fails. */
 export function useReview(data: ReviewData, categoryName: (id: number) => string, focusSoon: (names: string[]) => void) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const [people, setPeople] = useState<Record<string, number | null>>({});
+  /** Picked for one purchase. An `undefined` in it says the purchase has its own person, whatever is picked for its store. */
+  const [people, setPeople] = useState<Record<string, number | null | undefined>>({});
   const [filed, setFiled] = useState<FiledGroup[]>([]);
   const [answered, setAnswered] = useState<Record<string, string>>({});
   const [pins, setPins] = useState<Record<string, Pin>>({});
@@ -76,16 +78,49 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
   const [round, setRound] = useState(0);
   /** The changes taken back here, so the panel beside the list stops offering their Undo. */
   const [undone, setUndone] = useState<ReadonlySet<number>>(new Set());
+  /** Counts what the panel saved, so the stores are asked again what they do next time. */
+  const [heard, setHeard] = useState(0);
   const flying = useRef(new Set<string>());
 
   const view = useMemo(() => reviewView(data, { filed, answered, pins }), [data, filed, answered, pins]);
+  const waitingAt = useMemo(() => new Map(spotsOf(view)), [view]);
   // Where each purchase last waited: a save in the panel can be answered after the page was read without it.
   const spots = useRef(new Map<number, Spot>());
   const standing = useRef(view.standing);
+  const readAt = useRef(data.at);
   useEffect(() => {
-    for (const [id, spot] of spotsOf(view)) spots.current.set(id, spot);
+    for (const [id, spot] of waitingAt) spots.current.set(id, spot);
     standing.current = view.standing;
-  }, [view]);
+    readAt.current = data.at;
+  }, [view, waitingAt, data.at]);
+
+  // One store has one answer for next time, so the server says it for all of its lines after anything here changes one.
+  const oneOfEach = new Map(view.standing.filter((group) => hasStore(group.key)).map((group) => [group.key, group.rows[0]?.id]));
+  const asked = [...oneOfEach.values()].join(' ');
+  const answers = useRef(0);
+  useEffect(() => {
+    if (asked === '') return;
+    const mine = ++answers.current;
+    const show = async () => {
+      const answer = await storeAnswersAction({ rowIds: asked.split(' ').map(Number) }).catch(() => null);
+      if (answer === null || answer.error !== undefined || mine !== answers.current) return;
+      const next = new Map(
+        standing.current.flatMap((group) =>
+          group.rows.flatMap((row): [string, NextChoice | null][] => {
+            const said = answer.nextTimes[row.id];
+            return said === undefined ? [] : [[group.key, said]];
+          }),
+        ),
+      );
+      setFiled((before) => before.map((one) => (next.has(one.key) ? { ...one, nextTime: next.get(one.key) ?? null } : one)));
+      setPins((before) =>
+        Object.fromEntries(
+          Object.entries(before).map(([key, pin]) => [key, next.has(key) ? { ...pin, nextTime: next.get(key) ?? 'ask', at: readAt.current } : pin]),
+        ),
+      );
+    };
+    void show();
+  }, [asked, round, heard]);
 
   // Undo gives way to Edit when its 15 minutes are over, also on a page nobody touches.
   const watching = filed.length > 0;
@@ -147,7 +182,6 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
             rows: part.rows
               .filter((row) => ids.has(row.id))
               .map((row) => ({ ...row, categoryId: part.categoryId, ...(part.personId === undefined ? {} : { personId: part.personId }) })),
-            categoryId: part.categoryId,
             nextTime: part.nextTime === 'keep' ? null : part.nextTime === 'ask' ? 'ask' : part.categoryId,
             at: answer.at,
             until,
@@ -164,22 +198,47 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     return groups;
   };
 
+  /** Who was picked for a purchase that waits, for it alone or for its store, and is not saved yet. */
+  const personFor = (rowId: number): number | null | undefined => {
+    if (rowId in people) return people[rowId];
+    const key = waitingAt.get(rowId)?.line.key;
+    return key === undefined ? undefined : drafts[key]?.personId;
+  };
+  /** The person a store's line shows: what was picked, over what its purchases have. */
+  const personIn = (line: ReviewLine) =>
+    personOf(
+      line.rows.map((row) => {
+        const picked = personFor(row.id);
+        return picked === undefined ? row : { ...row, personId: picked };
+      }),
+    );
+
+  /** One part for each person picked, since purchases of one store can be for different people. */
+  const byPerson = (rows: readonly ReviewRow[], part: Omit<Part, 'rows' | 'personId'>): Part[] => {
+    const parts = new Map<number | null | undefined, Part>();
+    for (const row of rows) {
+      const personId = personFor(row.id);
+      const same = parts.get(personId);
+      if (same === undefined) parts.set(personId, { ...part, rows: [row], personId });
+      else same.rows.push(row);
+    }
+    return [...parts.values()];
+  };
+
   const accept = async () => {
     const lines = view.check.filter((line) => isIncluded(line, drafts[line.key]));
     if (lines.length === 0) return;
-    const parts = lines.map((line): Part => {
+    const parts = lines.flatMap((line) => {
       const draft = drafts[line.key];
-      return {
+      return byPerson(line.rows, {
         key: line.key,
         name: line.name,
-        rows: line.rows,
         categoryId: categoryOf(line, draft) as number,
-        personId: draft?.personId,
         nextTime: hasStore(line.key) ? (draft?.nextTime ?? 'file') : 'keep',
         draft,
-      };
+      });
     });
-    const from = (stores: number) => (parts.length === 1 ? parts[0]?.name : plural(stores, 'store'));
+    const from = (stores: number) => (lines.length === 1 ? lines[0]?.name : plural(stores, 'store'));
     const groups = await file(['accept'], 'check', parts, (count, stores) => `Filed ${plural(count, 'purchase')} from ${from(stores)}.`);
     if (groups !== null && groups.length > 0) focusSoon(['undo-all', `undo:${groups[0]?.changeId}`]);
   };
@@ -189,22 +248,27 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
 
   /** Files purchases of a store that asks. It goes on asking. */
   const fileAsked = async (line: AskLine, rows: ReviewRow[], categoryId: number) => {
-    const byPerson = new Map<string, Part>();
-    for (const row of rows) {
-      const personId = people[row.id];
-      const part = byPerson.get(String(personId)) ?? { key: line.key, name: line.name, rows: [], categoryId, personId, nextTime: 'keep' as const };
-      part.rows.push(row);
-      byPerson.set(String(personId), part);
-    }
     const first = rows[0] as ReviewRow;
     pin(line);
     const groups = await file(
       rows.map((row) => `row:${row.id}`),
       `ask:${line.key}`,
-      [...byPerson.values()],
+      byPerson(rows, { key: line.key, name: line.name, categoryId, nextTime: 'keep' }),
       (count) => `Filed ${count === 1 ? money(first.amountCents) : plural(count, 'purchase')} from ${line.name} as ${categoryName(categoryId)}.`,
     );
     if (groups !== null) focusSoon([`undo-row:${first.id}`]);
+  };
+
+  /** These changes are undone: their lines go, with every choice that was made on them, and so does any other Undo for them. */
+  const takeOff = (changeIds: readonly number[]) => {
+    const gone = standing.current.filter((group) => changeIds.includes(group.changeId));
+    setUndone((before) => new Set([...before, ...changeIds]));
+    setFiled((before) => before.filter((group) => !changeIds.includes(group.changeId)));
+    setAnswered((before) => omit(before, gone.flatMap((group) => group.rows.map((row) => row.id))));
+    setDrafts((before) => ({
+      ...before,
+      ...Object.fromEntries(gone.flatMap((group) => (group.draft === undefined ? [] : [[group.key, group.draft]]))),
+    }));
   };
 
   const undo = async (groups: readonly FiledGroup[], place: Place) => {
@@ -221,15 +285,8 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
       else setSaid({ place, text: answer.error, tone: 'error' });
       return;
     }
-    const rows = groups.flatMap((group) => group.rows);
-    setUndone((before) => new Set([...before, ...changeIds]));
-    setFiled((before) => before.filter((group) => !changeIds.includes(group.changeId)));
-    setAnswered((before) => omit(before, rows.map((row) => row.id)));
-    setDrafts((before) => ({
-      ...before,
-      ...Object.fromEntries(groups.flatMap((group) => (group.draft === undefined ? [] : [[group.key, group.draft]]))),
-    }));
-    setNote({ text: rows.length === 1 ? 'Undone. It is back in Review.' : `Undone. ${plural(rows.length, 'purchase')} are back in Review.`, undo: [] });
+    takeOff(answer.undone);
+    setNote({ text: undoneWords(answer.undone.length - changeIds.length, answer.back), undo: [] });
     const first = groups[0] as FiledGroup;
     focusSoon([first.where === 'check' ? `store:${first.key}` : `row:${first.rows[0]?.id}`]);
   };
@@ -252,7 +309,17 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     setSaid({ place, text: answer.error, tone: 'error' });
   };
 
-  const setNext = async (key: string, choice: NextChoice, place: Place, paint: (choice: NextChoice) => void, was: NextChoice) => {
+  /** A change taken back in the list of changes. A line it had only changed says again what it was before. */
+  const undoneInChanges = (changeIds: readonly number[], change: RecentChange) => {
+    takeOff(changeIds);
+    setRound((before) => before + 1);
+    const still = standing.current.filter((group) => !changeIds.includes(group.changeId)).flatMap((group) => group.rows);
+    for (const row of still) if (change.rowIds.includes(row.id)) void follow(row.id);
+  };
+
+  const setNext = async <T extends NextChoice | null>(key: string, choice: NextChoice, place: Place, paint: (choice: NextChoice | T) => void, was: T) => {
+    // An answer still on its way was asked before this one was given.
+    answers.current++;
     paint(choice);
     const nextTime = choice === 'ask' ? ({ mode: 'ask' } as const) : ({ mode: 'file', categoryId: choice } as const);
     const answer = await send([`next:${key}`], () => setReviewNextTimeAction({ storeKey: key, nextTime }));
@@ -266,8 +333,8 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
       group.key,
       choice,
       'filed',
-      (next) => setFiled((before) => before.map((one) => (one.key === group.key && one.where === 'check' ? { ...one, nextTime: next } : one))),
-      group.nextTime ?? 'ask',
+      (next) => setFiled((before) => before.map((one) => (one.key === group.key ? { ...one, nextTime: next } : one))),
+      group.nextTime,
     );
 
   const setAskNext = (line: AskLine, choice: NextChoice) => setNext(line.key, choice, `ask:${line.key}`, (next) => pin(line, next), line.nextTime);
@@ -277,6 +344,7 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
    * now; a purchase that was waiting and got its answer there becomes a line with Undo like any other.
    */
   const follow = async (rowId: number, saved?: SavedRow, before?: PanelData | null) => {
+    setHeard((count) => count + 1);
     const group = standing.current.find((one) => one.rows.some((row) => row.id === rowId));
     let now = saved?.row;
     if (now === undefined) {
@@ -302,7 +370,6 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
         all.map((one) => ({
           ...one,
           rows: one.rows.map((row): FiledRow => (row.id === rowId ? { ...row, categoryId, personId, became } : row)),
-          nextTime: store?.key === one.key && next !== null && one.nextTime !== null ? next : one.nextTime,
         })),
       );
       return;
@@ -321,8 +388,7 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
         name: line.name,
         where: line.where,
         rows: [row],
-        categoryId,
-        nextTime: line.where === 'ask' || became !== undefined || store?.key !== line.key ? null : next,
+        nextTime: next,
         at: saved.at,
         until: Date.now() + UNDO_FOR_MS,
       },
@@ -332,12 +398,16 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     setNote({ text: `Filed ${money(row.amountCents)} from ${line.name} as ${filedAs([row], categoryName)}.`, undo: [changeId] });
   };
 
-  const edit = useCallback((key: string, change: Draft) => setDrafts((before) => ({ ...before, [key]: { ...before[key], ...change } })), []);
+  const edit = useCallback((key: string, change: Draft) => {
+    setDrafts((before) => ({ ...before, [key]: { ...before[key], ...change } }));
+    // Picked for the whole store, it is for every purchase of it, one with a person of its own included.
+    if (change.personId !== undefined) setPeople((before) => omit(before, [...spots.current].flatMap(([id, spot]) => (spot.line.key === key ? [id] : []))));
+  }, []);
 
   const editMany = (lines: readonly ReviewLine[], off: boolean) =>
     setDrafts((before) => ({ ...before, ...Object.fromEntries(lines.map((line) => [line.key, { ...before[line.key], off }])) }));
 
-  const setRowPerson = (rowId: number, personId: number | null) => setPeople((before) => ({ ...before, [rowId]: personId }));
+  const setRowPerson = (rowId: number, personId: number | null | undefined) => setPeople((before) => ({ ...before, [rowId]: personId }));
 
   const clearFiled = () => {
     setFiled((before) => before.filter((group) => group.where !== 'check'));
@@ -355,7 +425,8 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
   return {
     view,
     drafts,
-    people,
+    personFor,
+    personIn,
     busy,
     said,
     note,
@@ -373,6 +444,7 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     setRowPerson,
     follow,
     undone,
+    undoneInChanges,
     edit,
     editMany,
     clearFiled,

@@ -11,7 +11,15 @@ import { recentChangesAction, undoReviewAction } from './review-actions';
 import type { RecentChange } from './types';
 
 /** What the signed-in person changed, over the page, so that what is half done there stays. */
-export function RecentChanges({ onClose, onOpen }: { onClose: () => void; onOpen: (rowId: number) => void }) {
+export function RecentChanges({
+  onClose,
+  onOpen,
+  onUndone,
+}: {
+  onClose: () => void;
+  onOpen: (rowId: number) => void;
+  onUndone: (changeIds: readonly number[], change: RecentChange) => void;
+}) {
   const [changes, setChanges] = useState<RecentChange[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -38,8 +46,10 @@ export function RecentChanges({ onClose, onOpen }: { onClose: () => void; onOpen
     setDone('');
     try {
       const answer = await undoReviewAction({ changeIds: [change.id], withLater: false });
-      if (answer.error === undefined) setDone(`Undone: ${change.label}`);
-      else setError(answer.error);
+      if (answer.error === undefined) {
+        setDone(`Undone: ${change.label}`);
+        onUndone(answer.undone, change);
+      } else setError(answer.error);
       await read();
       if (answer.error !== undefined) setError(answer.error);
     } catch {

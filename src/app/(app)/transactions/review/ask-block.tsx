@@ -127,7 +127,7 @@ function Purchase({
   const about = which(row, today);
   const place = `ask:${line.key}` as const;
   const busy = review.busy.has(`row:${row.id}`);
-  const drafted = review.people[row.id];
+  const drafted = review.personFor(row.id);
   const together = filed?.rows.length ?? 0;
   return (
     <>

@@ -32,9 +32,7 @@ export interface FiledGroup {
   name: string;
   where: 'check' | 'ask';
   rows: FiledRow[];
-  /** What it was accepted as; null when that is no category. */
-  categoryId: number | null;
-  /** Null when there is no store to remember anything for, or nothing was decided about it. */
+  /** What its store does from now on; null when there is no store, or nothing is decided about it. */
   nextTime: NextChoice | null;
   /** The server's time. */
   at: string;

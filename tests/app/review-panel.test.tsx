@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { household, type Household } from '../helpers/ledger';
 import type { SessionUser } from '@/lib/auth/session';
 import { listCategories } from '@/lib/categories';
-import { setNextTime } from '@/lib/categorize/next-time';
+import { setNextTime, storeMemory } from '@/lib/categorize/next-time';
 import { recentChanges } from '@/lib/changes';
 import { addInstallment } from '@/lib/warranty/installments';
 import { createWarrantyItem } from '@/lib/warranty/items';
@@ -17,6 +17,7 @@ vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
 
 import { loadReview } from '@/app/(app)/transactions/review/load-review';
 import { ReviewTab } from '@/app/(app)/transactions/review/review-tab';
+import { renameRowAction } from '@/app/(app)/transactions/row-actions';
 
 /** Review with the real panel, the real actions and a real database: what is answered in the panel. */
 
@@ -39,7 +40,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const tab = () => <ReviewTab data={loadReview(h.alex, new Date())} people={[]} categories={listCategories()} />;
+const tab = () => (
+  <ReviewTab
+    data={loadReview(h.alex, new Date())}
+    people={[
+      { id: h.alex.id, name: 'Alex' },
+      { id: h.sam.id, name: 'Sam' },
+      { id: h.riley.id, name: 'Riley' },
+    ]}
+    categories={listCategories()}
+  />
+);
 function show() {
   const view = render(tab());
   /** What the app does after every save: the page is read again, a moment later. */
@@ -60,6 +71,11 @@ const openRow = async (name: string | RegExp) => {
 };
 const filed = () => screen.getByRole('region', { name: 'Filed just now' });
 const lines = () => [...filed().querySelectorAll('p')].map((line) => line.textContent);
+const spoken = () => screen.getAllByRole('status').map((one) => one.textContent);
+const chosen = (name: string | RegExp, where: HTMLElement = document.body) => {
+  const select = within(where).getByLabelText<HTMLSelectElement>(name);
+  return select.options[select.selectedIndex]?.text;
+};
 const changes = () => recentChanges({ viewer: h.alex, now: new Date() }).filter((change) => !change.undone);
 
 function addItem(kind: 'loan' | 'bill', name: string): number {
@@ -166,6 +182,170 @@ describe.each(answers)('answered in the panel as $as', ({ as, give }) => {
     expect(block().textContent).toContain('1 purchase');
     expect(screen.queryByText(/^Filed/)).toBeNull();
   });
+
+  it('keeps the person picked for it in the list first, and Undo leaves that pick standing', async () => {
+    addedLoan = addItem('loan', 'Car loan');
+    asks('CORNER MARKET');
+    const [asked, listed] = [h.add('CORNER MARKET', -6_998), h.add('LAKE OUTFITTERS', -6_998)];
+    const before = [h.row(asked), h.row(listed)];
+    const already = changes().length;
+    const { reread } = show();
+    await pick('Person for −$69.98 on Mar 9', String(h.sam.id));
+    await pick('Person for LAKE OUTFITTERS', String(h.sam.id));
+    await press(/^LAKE OUTFITTERS/);
+    for (const [id, edit, undo] of [
+      [asked, 'Edit −$69.98 on Mar 9', 'Undo −$69.98 on Mar 9'],
+      [listed, 'Mar 9 −$69.98 Edit', 'Undo LAKE OUTFITTERS'],
+    ] as const) {
+      await openRow(edit);
+      expect(chosen('Person', panel())).toBe('Sam');
+      expect([h.row(asked), h.row(listed), changes().length]).toEqual([...before, already]);
+      await give();
+      await screen.findByRole('button', { name: undo });
+      expect(h.row(id).person).toBe(h.sam.id);
+      expect(changes()).toHaveLength(already + 1);
+      reread();
+      expect(chosen('Person', panel())).toBe('Sam');
+      await press(undo);
+      reread();
+      expect([h.row(asked), h.row(listed)]).toEqual(before);
+      expect(chosen('Person', panel())).toBe('Sam');
+    }
+    expect([chosen('Person for −$69.98 on Mar 9'), chosen('Person for LAKE OUTFITTERS')]).toEqual(['Sam', 'Sam']);
+  });
+});
+
+describe('the person', () => {
+  it('picked in the panel takes over from the one picked in the list, and Undo brings that one back', async () => {
+    const ids = [h.add('LAKE OUTFITTERS', -6_998), h.add('LAKE OUTFITTERS', -1_200, { date: '2026-03-05' })];
+    const { reread } = show();
+    await pick('Person for LAKE OUTFITTERS', String(h.sam.id));
+    await press(/^LAKE OUTFITTERS/);
+    await openRow('Mar 9 −$69.98 Edit');
+    await act(async () => void fireEvent.change(within(panel()).getByLabelText('Person'), { target: { value: String(h.riley.id) } }));
+    await within(panel()).findByText('Saved');
+    reread();
+    expect(ids.map((id) => h.row(id).person)).toEqual([h.riley.id, null]);
+    expect([chosen('Person', panel()), chosen('Person for LAKE OUTFITTERS')]).toEqual(['Riley', 'Different people']);
+    await inPanel('Undo');
+    await within(panel()).findByText('Undone.');
+    reread();
+    expect([chosen('Person', panel()), chosen('Person for LAKE OUTFITTERS')]).toEqual(['Sam', 'Sam']);
+
+    await act(async () => void fireEvent.change(within(panel()).getByLabelText('Person'), { target: { value: String(h.riley.id) } }));
+    await within(panel()).findByText('Saved');
+    reread();
+    await pick('Category for LAKE OUTFITTERS', String(h.category('Gifts')));
+    await press('Accept 2');
+    expect(ids.map((id) => h.row(id).person)).toEqual([h.riley.id, h.sam.id]);
+    expect(spoken()).toContain('Filed 2 purchases from LAKE OUTFITTERS.');
+  });
+
+  it('is not saved with a note, and one picked for the whole store again is for all of it', async () => {
+    const id = h.add('LAKE OUTFITTERS', -6_998);
+    const { reread } = show();
+    await pick('Person for LAKE OUTFITTERS', String(h.sam.id));
+    await press(/^LAKE OUTFITTERS/);
+    await openRow('Mar 9 −$69.98 Edit');
+    const note = within(panel()).getByLabelText('Note');
+    await act(async () => void fireEvent.change(note, { target: { value: 'tent' } }));
+    await act(async () => void fireEvent.blur(note));
+    await within(panel()).findByText('Saved');
+    expect(h.row(id)).toMatchObject({ notes: 'tent', person: null });
+    await act(async () => void fireEvent.change(within(panel()).getByLabelText('Person'), { target: { value: String(h.riley.id) } }));
+    await waitFor(() => expect(h.row(id).person).toBe(h.riley.id));
+    reread();
+    await pick('Person for LAKE OUTFITTERS', String(h.sam.id));
+    expect(chosen('Person', panel())).toBe('Sam');
+    await pick('Category for LAKE OUTFITTERS', String(h.category('Gifts')));
+    await press('Accept 1');
+    expect(h.row(id).person).toBe(h.sam.id);
+  });
+});
+
+describe('two purchases of one store, answered one at a time', () => {
+  /** Files both in the panel, the newer one last. */
+  async function both(first: string, second: string, cents: readonly [number, number] = [-6_998, -1_200]) {
+    const ids = [h.add('LAKE OUTFITTERS', cents[0]), h.add('LAKE OUTFITTERS', cents[1], { date: '2026-03-05' })];
+    const { reread } = show();
+    await press(/^LAKE OUTFITTERS/);
+    await openRow(/^Mar 9 .* Edit$/);
+    await pick('Category', String(h.category(first)));
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    reread();
+    await openRow(/^Mar 5 .* Edit$/);
+    await pick('Category', String(h.category(second)));
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    reread();
+    return { ids, reread };
+  }
+  const nextTimes = () => within(filed()).getAllByLabelText<HTMLSelectElement>(/^Next time for/).map((select) => select.options[select.selectedIndex]?.text);
+  const remembered = () => storeMemory(['LAKE OUTFITTERS']).get('LAKE OUTFITTERS')?.nextTime;
+
+  it('say the one thing the store does next time', async () => {
+    await both('Gifts', 'Groceries');
+    await waitFor(() => expect(nextTimes()).toEqual(['File as Groceries', 'File as Groceries']));
+    await pick('Next time for LAKE OUTFITTERS, −$69.98, filed', 'ask');
+    await waitFor(() => expect(nextTimes()).toEqual(['Ask me', 'Ask me']));
+  });
+
+  it('say that nothing is decided once nothing is remembered, and an answer picked then is saved', async () => {
+    const { reread } = await both('Gifts', 'Gifts');
+    await press('Undo LAKE OUTFITTERS, −$69.98');
+    reread();
+    expect(remembered()).toEqual({ mode: 'unset' });
+    await waitFor(() => expect(nextTimes()).toEqual(['Not decided']));
+    await pick('Next time for LAKE OUTFITTERS, filed', String(h.category('Gifts')));
+    expect(remembered()).toEqual({ mode: 'file', categoryId: h.category('Gifts') });
+    await waitFor(() => expect(nextTimes()).toEqual(['File as Gifts']));
+  });
+
+  it('an Undo that takes the later one back too says so, and leaves no dead Undo anywhere', async () => {
+    const { ids, reread } = await both('Gifts', 'Groceries');
+    expect(within(panel()).getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await press('Undo LAKE OUTFITTERS, −$69.98');
+    expect(spoken()).toContain('Undone, with 1 later change. 2 purchases are back in Review.');
+    expect(screen.queryByRole('region', { name: 'Filed just now' })).toBeNull();
+    expect(within(panel()).queryByRole('button', { name: 'Undo' })).toBeNull();
+    reread();
+    expect(ids.map((id) => h.row(id).categoryId)).toEqual([null, null]);
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy();
+  });
+
+  it('a new name for the store since is a later change too', async () => {
+    const id = h.add('LAKE OUTFITTERS', -6_998);
+    const { reread } = show();
+    await pick('Category for LAKE OUTFITTERS', String(h.category('Gifts')));
+    await press('Accept 1');
+    reread();
+    await renameRowAction({ rowId: id, name: 'Lake Shop', all: true });
+    await press('Undo LAKE OUTFITTERS');
+    expect(spoken()).toContain('Undone, with 1 later change. It is back in Review.');
+  });
+
+  it('a later one taken back in See changes puts the line back as it was', async () => {
+    h.add('LAKE OUTFITTERS', -6_998);
+    const { reread } = show();
+    await press(/^LAKE OUTFITTERS/);
+    await openRow('Mar 9 −$69.98 Edit');
+    await pick('Category', String(h.category('Gifts')));
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    reread();
+    await pick('Category', String(h.category('Groceries')));
+    await waitFor(() => expect(lines()).toEqual(['Filed LAKE OUTFITTERS, −$69.98 as Groceries']));
+    await press('See changes');
+    await press(/^Undo LAKE OUTFITTERS: Gifts to Groceries/);
+    await waitFor(() => expect(lines()).toEqual(['Filed LAKE OUTFITTERS, −$69.98 as Gifts']));
+    expect(within(panel()).queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it('have names of their own when they cost the same', async () => {
+    await both('Gifts', 'Gifts', [-6_998, -6_998]);
+    expect(within(filed()).getAllByRole('button', { name: /^Undo LAKE/ }).map((one) => one.getAttribute('aria-label'))).toEqual([
+      'Undo LAKE OUTFITTERS, −$69.98 on Mar 5',
+      'Undo LAKE OUTFITTERS, −$69.98 on Mar 9',
+    ]);
+  });
 });
 
 describe('beside those', () => {
@@ -177,8 +357,11 @@ describe('beside those', () => {
     await inPanel('Transfer');
     await waitFor(() => expect(lines()).toHaveLength(1));
     reread();
+    within(panel()).getByRole('button', { name: 'Undo' }).focus();
     await inPanel('Undo');
     await within(panel()).findByText('Undone. It is back in Review.');
+    // The button that was pressed is gone; the keyboard stays in the panel.
+    expect(panel().contains(document.activeElement)).toBe(true);
     reread();
     expect(screen.queryByRole('region', { name: 'Filed just now' })).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'Include LAKE OUTFITTERS' })).toBeTruthy();
