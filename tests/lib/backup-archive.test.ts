@@ -13,14 +13,16 @@ import { createSeededTestDb, insertTestUser, type TestDb } from '../helpers/db';
 // v1.60.0 item 7a adds two quieter failures the same switch can produce: an archive cut short
 // after a "successful" write (`truncate`), and a well-formed tar whose budget.db is garbage
 // (`garbageDb`). Neither throws from tarCreate itself; only the new archive check catches them.
-const tarCreateControl = vi.hoisted(() => ({ shouldFail: false, truncate: false, garbageDb: false }));
+// `vanish` takes the staged receipts away just before they are read: tar 8 only warns about that
+// unless it is told to be strict.
+const tarCreateControl = vi.hoisted(() => ({ shouldFail: false, truncate: false, garbageDb: false, vanish: false }));
 vi.mock('tar', async (importOriginal) => {
   const actual = await importOriginal<typeof import('tar')>();
   const nodeFs = await import('node:fs');
   const nodePath = await import('node:path');
   return {
     ...actual,
-    create: (...args: Parameters<typeof actual.create>) => {
+    createSync: (...args: Parameters<typeof actual.createSync>) => {
       if (tarCreateControl.shouldFail) {
         tarCreateControl.shouldFail = false;
         throw new Error('disk full');
@@ -30,7 +32,11 @@ vi.mock('tar', async (importOriginal) => {
         tarCreateControl.garbageDb = false;
         nodeFs.writeFileSync(nodePath.join(options.cwd, 'budget.db'), Buffer.alloc(8192, 0x41));
       }
-      const result = actual.create(...args);
+      if (tarCreateControl.vanish) {
+        tarCreateControl.vanish = false;
+        nodeFs.rmSync(nodePath.join(options.cwd, 'receipts'), { recursive: true, force: true });
+      }
+      const result = actual.createSync(...args);
       if (tarCreateControl.truncate) {
         tarCreateControl.truncate = false;
         const bytes = nodeFs.readFileSync(options.file);
@@ -95,7 +101,7 @@ afterEach(() => {
 async function entriesOf(archivePath: string): Promise<string[]> {
   const tar = await import('tar');
   const names: string[] = [];
-  tar.list({ file: archivePath, sync: true, onReadEntry: (entry) => names.push(entry.path) });
+  tar.listSync({ file: archivePath, onEntry: (entry) => names.push(entry.path) });
   return names.sort();
 }
 
@@ -325,6 +331,19 @@ describe('the new-archive check (item 7a)', () => {
     });
     expect(staging).toEqual([[]]);
     expect(fs.existsSync(target)).toBe(true);
+  });
+
+  it('a backup that could not read a file is refused, and the earlier archive at that name stays', () => {
+    const target = path.join(backupsDir(), 'budget-2026-08-16.tar.gz');
+    fs.mkdirSync(backupsDir(), { recursive: true });
+    buildArchive(target);
+    const goodBytes = fs.readFileSync(target);
+
+    tarCreateControl.vanish = true;
+    expect(() => buildArchive(target)).toThrowError(/receipts/);
+
+    expect(fs.readFileSync(target).equals(goodBytes)).toBe(true);
+    expect(fs.readdirSync(backupsDir())).toEqual(['budget-2026-08-16.tar.gz']);
   });
 
   it('a failed verify deletes the partial, keeps the earlier archive at that name, and says the check failed', () => {

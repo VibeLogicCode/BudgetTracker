@@ -45,16 +45,21 @@ export function stagingDir(): string {
   return path.join(readEnv().dataDir, 'tmp');
 }
 
+/** A staged file by its id. Only a UUID gets this far, and only a path directly in the staging directory comes out. */
+function stagedPath(stagingId: string, ending: '.csv' | '.import.json'): string {
+  const dir = path.resolve(stagingDir());
+  const file = path.resolve(dir, `${stagingId}${ending}`);
+  if (!UUID_RE.test(stagingId) || !file.startsWith(dir + path.sep)) throw new StagingError('Invalid staging id', 'invalid_staging_id');
+  return file;
+}
+
 export function stagedFilePath(stagingId: string): string {
-  // Path-traversal guard: only a UUID may ever reach path.join.
-  if (!UUID_RE.test(stagingId)) throw new StagingError('Invalid staging id', 'invalid_staging_id');
-  return path.join(stagingDir(), `${stagingId}.csv`);
+  return stagedPath(stagingId, '.csv');
 }
 
 /** Who staged an import file, kept beside it as `<stagingId>.import.json`. */
 function ownerRecordPath(stagingId: string): string {
-  if (!UUID_RE.test(stagingId)) throw new StagingError('Invalid staging id', 'invalid_staging_id');
-  return path.join(stagingDir(), `${stagingId}.import.json`);
+  return stagedPath(stagingId, '.import.json');
 }
 
 /** The id of the member who staged this file, or null when no readable record says. */

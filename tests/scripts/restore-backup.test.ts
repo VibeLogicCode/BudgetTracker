@@ -208,7 +208,7 @@ describe('tar-slip defence (MUST-12.6)', () => {
       names.push(path.basename(file));
     }
     const out = path.join(dataDir, `hostile-${Math.random().toString(36).slice(2)}.tar.gz`);
-    tar.create({ file: out, cwd: stage, gzip: true, sync: true }, names);
+    tar.createSync({ file: out, cwd: stage, gzip: true }, names);
     fs.rmSync(stage, { recursive: true, force: true });
     return out;
   }
@@ -228,7 +228,7 @@ describe('tar-slip defence (MUST-12.6)', () => {
     fs.writeFileSync(path.join(stage, 'receipts', 'evil.sh'), 'x');
     fs.writeFileSync(path.join(stage, 'budget.db'), 'SQLite format 3\0');
     const artifact = path.join(dataDir, 'hostile2.tar.gz');
-    tar.create({ file: artifact, cwd: stage, gzip: true, sync: true }, ['budget.db', 'receipts']);
+    tar.createSync({ file: artifact, cwd: stage, gzip: true }, ['budget.db', 'receipts']);
     fs.rmSync(stage, { recursive: true, force: true });
 
     const target = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-restore-target-'));
@@ -285,7 +285,7 @@ describe('allow-listed names must match their expected entry type (fix report M1
     fs.writeFileSync(path.join(stage, 'budget.db'), 'SQLite format 3\0');
     fs.writeFileSync(path.join(stage, 'receipts'), 'not a directory');
     const artifact = path.join(dataDir, 'hostile3.tar.gz');
-    tar.create({ file: artifact, cwd: stage, gzip: true, sync: true }, ['budget.db', 'receipts']);
+    tar.createSync({ file: artifact, cwd: stage, gzip: true }, ['budget.db', 'receipts']);
     fs.rmSync(stage, { recursive: true, force: true });
 
     const target = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-restore-target-'));
@@ -302,7 +302,7 @@ describe('archive restore refuses a non-SQLite budget.db entry (fix report IMPOR
     fs.mkdirSync(path.join(stage, 'receipts'), { recursive: true });
     fs.writeFileSync(path.join(stage, 'budget.db'), 'this looks like a file but is not a SQLite database');
     const artifact = path.join(dataDir, 'hostile4.tar.gz');
-    tar.create({ file: artifact, cwd: stage, gzip: true, sync: true }, ['budget.db', 'receipts']);
+    tar.createSync({ file: artifact, cwd: stage, gzip: true }, ['budget.db', 'receipts']);
     fs.rmSync(stage, { recursive: true, force: true });
 
     const target = fs.mkdtempSync(path.join(os.tmpdir(), 'budget-restore-target-'));
