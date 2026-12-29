@@ -21,6 +21,11 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+## [2.1.0] - 2026-12-29
+
+Pay and the repayment of a loan can arrive as one deposit. Migration 0036 runs by itself at the first
+start and changes no figure.
+
 ### Added
 
 - Part of a transaction can be on a loan. When pay arrives with the repayment of a loan in it, open
