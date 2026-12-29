@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+/** Line endings are made plain: a Windows checkout has CRLF, and a scan for '\n}\n' would miss there. */
+const read = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
 
 function srcFiles(dir = path.join(root, 'src'), acc: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
