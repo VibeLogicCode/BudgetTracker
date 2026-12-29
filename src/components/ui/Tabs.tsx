@@ -35,8 +35,13 @@ export function Tabs({
                     : 'border-transparent font-medium text-muted hover:text-ink'
                 }`}
               >
-                {item.label}{' '}
-                {item.count ? <b className="tabnum font-semibold text-accent-text">{item.count}</b> : null}
+                {item.label}
+                {item.count ? (
+                  <>
+                    {' '}
+                    <b className="tabnum font-semibold text-accent-text">{item.count}</b>
+                  </>
+                ) : null}
               </Link>
             </li>
           );
