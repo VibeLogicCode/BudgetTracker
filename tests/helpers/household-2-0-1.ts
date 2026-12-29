@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { expect } from 'vitest';
 import { openDatabase, setDbForTests, type DbInstance } from '@/db/client';
 import { householdFigures } from './household-figures';
 
@@ -75,11 +76,28 @@ export const HOUSEHOLD_PEOPLE = {
 } as const;
 export type HouseholdWho = keyof typeof HOUSEHOLD_PEOPLE;
 
-export function figuresNow(who: HouseholdWho): Record<string, unknown> {
-  return householdFigures({ today: HOUSEHOLD_TODAY, ...HOUSEHOLD_PEOPLE[who] });
+/**
+ * The two things that may read differently: the names the app gives a purchase on a loan the
+ * household owes (migration 0036), and that a loan's payment also says how large its transaction is.
+ */
+const RENAMED: [RegExp, string][] = [
+  [/Payment to (Car loan|Line of credit|Tool loan)/g, 'Repayment from $1'],
+  [/Loan from (Family loan|Line of credit)/g, 'Loan to $1'],
+];
+function as201(value: unknown): unknown {
+  const text = JSON.stringify(value, (_key, one: unknown) => {
+    if (typeof one !== 'object' || one === null || !('wholeCents' in one)) return one;
+    const { wholeCents, ...payment } = one as { wholeCents: number; amountCents: number };
+    expect(wholeCents).toBe(payment.amountCents);
+    return payment;
+  });
+  return JSON.parse(RENAMED.reduce((out, [now, then]) => out.replace(now, then), text));
 }
 
-export function figuresThen(who: HouseholdWho): Record<string, unknown> {
-  const all = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'household-2.0.1-figures.json'), 'utf8')) as Record<HouseholdWho, Record<string, unknown>>;
-  return all[who];
+/** Everything 2.0.1 read for this person, read by this version: the same figures. */
+export function expectFiguresAsBefore(who: HouseholdWho): void {
+  const now = householdFigures({ today: HOUSEHOLD_TODAY, ...HOUSEHOLD_PEOPLE[who] });
+  const then = (JSON.parse(fs.readFileSync(path.join(FIXTURES, 'household-2.0.1-figures.json'), 'utf8')) as Record<HouseholdWho, Record<string, unknown>>)[who];
+  expect(Object.keys(now)).toEqual(Object.keys(then));
+  for (const figure of Object.keys(then)) expect(as201(now[figure]), figure).toEqual(then[figure]);
 }

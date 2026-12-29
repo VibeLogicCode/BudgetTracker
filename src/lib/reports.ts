@@ -9,9 +9,10 @@ import { addMonths, monthEnd, monthOf, monthRange, monthStart, todayIso } from '
 import { netSpentCents } from '@/lib/money';
 import { savingsRate, type SavingsRate } from '@/lib/savings-rate';
 import { effectivePartPerson } from '@/lib/split-person';
-import { EFFECTIVE_AMOUNT, EFFECTIVE_CATEGORY, EFFECTIVE_PERSON, partPersonClause, splitsForTransactions } from '@/lib/splits';
-import { SPEND_ROW_WHERE } from '@/lib/spend-where';
-import { descriptionFor, listTransactions, type TransactionFilter } from '@/lib/transactions';
+import { EFFECTIVE_AMOUNT, EFFECTIVE_CATEGORY, EFFECTIVE_PERSON, partPersonClause, partsMeant, splitsForTransactions, type SplitRow } from '@/lib/splits';
+import { SPEND_PART_WHERE } from '@/lib/spend-where';
+import { visibleLoanLinksForTransactions, type LoanLink } from '@/lib/loans';
+import { descriptionFor, listTransactions, moneyMeant, type TransactionFilter } from '@/lib/transactions';
 
 export interface DateRange {
   from: string;
@@ -54,8 +55,8 @@ function rangeClauses(range: DateRange, scope: PersonScope): SQL[] {
     // Transfers are excluded from every report series, and so is a loan-principal movement
     // (item 8a) -- see NOT_PRINCIPAL_MOVEMENT's own docblock (@/lib/spend-where) for exactly
     // which of the four loan movements that is, and which one (repaying a debt we owe) it
-    // deliberately leaves alone.
-    ...SPEND_ROW_WHERE,
+    // deliberately leaves alone. Part by part: every caller joins the splits.
+    ...SPEND_PART_WHERE,
   ];
   const person = personClause(scope);
   if (person) clauses.push(person);
@@ -752,6 +753,13 @@ export function transactionsCsv(filter: TransactionFilter, viewer: Viewer): stri
     return parent ? `${parent.name} > ${category.name}` : category.name;
   };
 
+  /** v2.1.0. A part on a loan with no category says which loan, to whoever may see it; a part that follows its transaction has that category. */
+  const partCategory = (part: SplitRow, own: number | null, links: readonly LoanLink[]): string => {
+    if (part.categoryId !== null || (part.loanItemId ?? null) === null) return categoryPath(part.categoryId ?? own);
+    const name = links.find((link) => link.itemId === part.loanItemId)?.itemName;
+    return name === undefined ? 'A loan' : `Loan: ${name}`;
+  };
+
   // v1.63.0 (A6): a part row names its own person, so the names are read once per export, not
   // once per row. Under a person scope -- a self viewer, or a person filter -- only that person's
   // parts are written; listTransactions already holds the scope to the rows with one of them.
@@ -769,6 +777,9 @@ export function transactionsCsv(filter: TransactionFilter, viewer: Viewer): stri
     // Split-aware (spec 2026-08-22, v1.7.0, Task 4): one batched lookup per page of up to
     // 200 transactions, not a query per row.
     const splitsByTxn = splitsForTransactions(chunk.rows.map((row) => row.id));
+    // v2.1.0: a list of what counts as spending exports what counts, so the file adds up to the list.
+    const meant = partsMeant([...splitsByTxn.keys()], moneyMeant(filter));
+    const loanLinks = visibleLoanLinksForTransactions([...splitsByTxn.keys()], viewer);
 
     for (const row of chunk.rows) {
       const parts = splitsByTxn.get(row.id) ?? [];
@@ -795,7 +806,7 @@ export function transactionsCsv(filter: TransactionFilter, viewer: Viewer): stri
       // account, merchant, transfer and source stay the parent's. The part's person is
       // effectivePartPerson's answer: the transaction's unless the part was set.
       const numbered = parts.map((part, index) => ({ part, index, person: effectivePartPerson(part, row.attributedUserId) }));
-      const written = scope === null ? numbered : numbered.filter((entry) => entry.person === scopePerson);
+      const written = numbered.filter((entry) => meant.has(entry.part.id) && (scope === null || entry.person === scopePerson));
       // A self viewer's parts are numbered among themselves: "2/3" would tell them how many parts
       // other people hold. A household viewer keeps the charge's own numbering.
       const selfNumbering = own !== null;
@@ -807,7 +818,7 @@ export function transactionsCsv(filter: TransactionFilter, viewer: Viewer): stri
           Description: `${row.rawDescription} (split ${label})`,
           Merchant: row.normalizedMerchant,
           Amount: (part.amountCents / 100).toFixed(2),
-          Category: categoryPath(part.categoryId),
+          Category: partCategory(part, row.categoryId, loanLinks.get(row.id) ?? []),
           Person: person === null ? UNATTRIBUTED_LABEL : (nameById.get(person) ?? UNATTRIBUTED_LABEL),
           Transfer: row.isTransfer ? 'yes' : 'no',
           Source: row.source,

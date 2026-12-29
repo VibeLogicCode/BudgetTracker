@@ -6,7 +6,7 @@ import { categoryWithDescendants, listCategories, type CategoryRecord } from '@/
 import { netSpentCents } from '@/lib/money';
 import { toCsv, UNATTRIBUTED_LABEL } from '@/lib/reports';
 import { EFFECTIVE_AMOUNT, EFFECTIVE_CATEGORY, EFFECTIVE_PERSON, partPersonClause, personRowClause } from '@/lib/splits';
-import { SPEND_ROW_WHERE } from '@/lib/spend-where';
+import { SPEND_PART_WHERE } from '@/lib/spend-where';
 import { descriptionFor, OTHER_ACCOUNT_LABEL } from '@/lib/transactions';
 
 /**
@@ -104,7 +104,7 @@ function viewerPartClauses(viewer: Viewer): SQL[] {
  * Split-aware (Task 3's pattern, reused rather than reimplemented): LEFT JOIN
  * transaction_splits and group by EFFECTIVE_CATEGORY/EFFECTIVE_AMOUNT (src/lib/splits.ts) so a
  * split transaction is counted once, at its parts' own categories -- never at its parent's own
- * lump category/amount, and never at both. `SPEND_ROW_WHERE` (src/lib/spend-where.ts, C-02 fix)
+ * lump category/amount, and never at both. `SPEND_PART_WHERE` (src/lib/spend-where.ts, C-02 fix)
  * excludes both transfers and loan-principal movements, matching every other spend aggregate in
  * this app -- a lend-out filed under a tax-relevant category is not deductible spend any more
  * than it is budget spend.
@@ -143,7 +143,7 @@ export function taxYearReport(year: number, viewer: Viewer): TaxYearRow[] {
     })
     .from(transactions)
     .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
-    .where(and(gte(transactions.date, from), lte(transactions.date, to), ...SPEND_ROW_WHERE, ...viewerPartClauses(viewer)))
+    .where(and(gte(transactions.date, from), lte(transactions.date, to), ...SPEND_PART_WHERE, ...viewerPartClauses(viewer)))
     .groupBy(EFFECTIVE_CATEGORY, EFFECTIVE_PERSON)
     .all();
 
@@ -275,7 +275,7 @@ export interface TaxDetailRow {
 /**
  * v1.63.0 (B2). Every transaction or split part dated in `year` whose effective category is inside
  * a tax-relevant category's coverage (the same categoryWithDescendants rollup taxYearReport uses),
- * under SPEND_ROW_WHERE and the viewer's scope (viewerPartClauses), ordered by date, transaction
+ * under SPEND_PART_WHERE and the viewer's scope (viewerPartClauses), ordered by date, transaction
  * and part. The year-end pack's rows: one function behind the detail CSV and the zip, and for each
  * flagged category the rows naming it sum to its taxYearReport total.
  *
@@ -329,7 +329,7 @@ export function taxDetailRows(year: number, viewer: Viewer): TaxDetailRow[] {
       and(
         gte(transactions.date, from),
         lte(transactions.date, to),
-        ...SPEND_ROW_WHERE,
+        ...SPEND_PART_WHERE,
         ...viewerPartClauses(viewer),
         inArray(EFFECTIVE_CATEGORY, [...flagsCovering.keys()]),
       ),

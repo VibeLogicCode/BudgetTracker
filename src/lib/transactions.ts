@@ -38,11 +38,13 @@ import { parseAmountToCents } from '@/lib/money';
 import {
   effectivePersonIs,
   hasPartOutsideSql,
+  holdsMoneyClause,
   personRowClause,
   scopedAmountSql,
+  type RowMoney,
   type SplitPersonScope,
 } from '@/lib/splits';
-import { SPEND_ROW_WHERE, SPENDING_OUT_WHERE } from '@/lib/spend-where';
+import { OWN_CATEGORY_COUNTS, PART_FOLLOWS, SPEND_ROW_WHERE, SPENDING_OUT_WHERE } from '@/lib/spend-where';
 
 export interface TransactionFilter {
   accountId?: number | null;
@@ -244,7 +246,8 @@ export interface TransactionRow {
   /**
    * v1.63.0 (plan 2026-11-12, S3): under a person scope (a person filter, or a self viewer) this is
    * that person's share of the row (scopedAmountSql: the whole amount when unsplit, else the sum of
-   * the parts that are theirs). Otherwise the whole amount, as always.
+   * the parts that are theirs). Otherwise the whole amount, as always. v2.1.0: under a filter for
+   * spending or for uncategorized spending it is only the money that filter is about (moneyMeant).
    */
   amountCents: number;
   /**
@@ -252,7 +255,7 @@ export interface TransactionRow {
    * the whole of a charge shared with someone else). Optional so rows built elsewhere still type.
    */
   parentAmountCents?: number | null;
-  /** v1.63.0. True when the row is split and a part of it is outside the person scope it was read under. */
+  /** v1.63.0. True when the row is split and a part of it is outside the person scope (v2.1.0: or the money) it was read under. */
   partial?: boolean;
   categoryId: number | null;
   categoryName: string | null;
@@ -293,8 +296,8 @@ export interface TransactionPage {
    * count as spend at all" for budgets and reports, and a `transfers=all` reader wants every row
    * the list shows summed.
    *
-   * NOT split-aware -- the row's own `amountCents`, the same figure the flat list displays and
-   * the same rows `total`'s `where` runs over. v1.63.0: under a
+   * NOT split-aware (but see moneyMeant) -- the row's own `amountCents`, the same figure the flat
+   * list displays and the same rows `total`'s `where` runs over. v1.63.0: under a
    * person scope the row's amount is that person's share (TransactionRow.amountCents), so these
    * sum the shares, exactly what the rows above them show.
    */
@@ -417,7 +420,7 @@ function accountNameFor(ownView: number | null): SQL<string> {
  * Household, the name it already prints for such a row; the split filter in page.tsx and the CSV keep
  * only parts set to the viewer either way.
  */
-function selectionFor(person: SplitPersonScope | null, ownView: number | null) {
+function selectionFor(person: SplitPersonScope | null, ownView: number | null, money: RowMoney = 'all') {
   return {
     id: transactions.id,
     date: transactions.date,
@@ -429,9 +432,9 @@ function selectionFor(person: SplitPersonScope | null, ownView: number | null) {
     displayDescription: ownView === null ? transactions.displayDescription : displayDescriptionFor(ownView),
     displaySource: ownView === null ? transactions.displaySource : displaySourceFor(ownView),
     normalizedMerchant: transactions.normalizedMerchant,
-    amountCents: person === null ? sql<number>`${transactions.amountCents}` : scopedAmountSql(person),
+    amountCents: scopedAmountSql(person, money),
     parentAmountCents: ownView === null ? sql<number | null>`${transactions.amountCents}` : sql<number | null>`null`,
-    partial: person === null ? NO_PART_OUTSIDE : hasPartOutsideSql(person),
+    partial: person === null && money === 'all' ? NO_PART_OUTSIDE : hasPartOutsideSql(person, money),
     categoryId: transactions.categoryId,
     categoryName: categories.name,
     source: transactions.categorizationSource,
@@ -475,13 +478,22 @@ function sharePerson(filter: Pick<TransactionFilter, 'attributedUserId'>, viewer
 }
 
 /**
+ * v2.1.0. A list of what counts as spending shows each row at what counts: without its parts on loans
+ * that are neither income nor spending, and, when it is also the uncategorized ones, only the part
+ * with no category (uncategorizedSpend counts exactly that). Every other list shows the whole row.
+ */
+export function moneyMeant(filter: TransactionFilter): RowMoney {
+  if (filter.spendingOnly !== true && filter.spendRowsOnly !== true) return 'all';
+  return filter.categoryId === 'uncategorized' || filter.uncategorizedOnly === true ? 'own' : 'counted';
+}
+
+/**
  * v1.63.0 fix round. The amount a row shows under this filter and viewer: the share under a person
  * scope (scopedAmountSql), else the whole charge. One expression for the rows, the footer sums, the
  * amount search and the amount sort, so the four cannot disagree.
  */
-function rowAmountSql(filter: Pick<TransactionFilter, 'attributedUserId'>, viewer: Viewer): SQL {
-  const person = sharePerson(filter, viewer);
-  return person === null ? sql`${transactions.amountCents}` : scopedAmountSql(person);
+function rowAmountSql(filter: TransactionFilter, viewer: Viewer): SQL {
+  return sql`${scopedAmountSql(sharePerson(filter, viewer), moneyMeant(filter))}`;
 }
 
 /**
@@ -540,12 +552,16 @@ function descendantCategoryIds(categoryId: number): number[] {
  * person's (effectivePersonIs inside the subquery reads the subquery's own part), so Sam's
  * Groceries does not list a charge whose Groceries part is Alex's just because Sam holds its Dining
  * part. The unsplit arm needs nothing: personRowClause already holds an unsplit row to its person.
+ *
+ * v2.1.0: a part that follows its transaction is in the transaction's category. A part on a loan with
+ * no category of its own is in none.
  */
 function categoryMatchClause(categoryId: number, exact: boolean, person: SplitPersonScope | null): SQL {
   const ids = exact ? [categoryId] : descendantCategoryIds(categoryId);
   const partPerson = person === null ? sql`` : sql` and ${effectivePersonIs(person)}`;
+  const partIn = sql`(${inArray(transactionSplits.categoryId, ids)} or (${PART_FOLLOWS} and ${inArray(transactions.categoryId, ids)}))`;
   return sql`(
-    exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id} and ${inArray(transactionSplits.categoryId, ids)}${partPerson})
+    exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id} and ${partIn}${partPerson})
     or (
       not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})
       and ${inArray(transactions.categoryId, ids)}
@@ -573,7 +589,7 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
   // ruling R2's own scope for a self viewer.
   const persons = rowPersons(filter, viewer);
 
-  // A fully split row is not uncategorized: its categories are its parts (UNCATEGORIZED_WHERE).
+  // A row filed by its parts is not uncategorized (UNCATEGORIZED_WHERE).
   if (filter.categoryId === 'uncategorized') clauses.push(UNCATEGORIZED_WHERE);
   else if (typeof filter.categoryId === 'number')
     clauses.push(categoryMatchClause(filter.categoryId, filter.categoryExact === true, persons[0] ?? null));
@@ -584,6 +600,10 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
   // person's name, which is a worse answer than an empty page. v1.63.0: two row clauses no longer
   // contradict each other on a charge the two people share, so that case is refused outright.
   for (const person of persons) clauses.push(personRowClause(person));
+  // v2.1.0. A person whose only part is a loan's, or is filed on its own, has none of the money asked for here.
+  const asksUncategorized = filter.categoryId === 'uncategorized' || filter.uncategorizedOnly === true;
+  const money = asksUncategorized ? 'own' : moneyMeant(filter);
+  if (money !== 'all') for (const person of persons) clauses.push(holdsMoneyClause(person, money));
   if (persons.length > 1) clauses.push(sql`0 = 1`);
 
   if (filter.from) clauses.push(gte(transactions.date, filter.from));
@@ -654,7 +674,7 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
     // v1.25.0 Lane R item R1: NARROWS REVIEW_WHERE (this file's own `and(...)` below combines
     // every pushed clause), never stands in for it -- a `?queue=` value only ever adds a clause
     // on top of the queue REVIEW_WHERE already defines, so a row REVIEW_WHERE excludes (a
-    // transfer, a split, a loan-linked row) stays excluded no matter which chip is active.
+    // transfer, a row filed by its parts, a loan-linked row) stays excluded no matter which chip is active.
     // Same `and()`-returns-`SQL | undefined` guard as REVIEW_WHERE above: REVIEW_SUGGESTED_WHERE
     // is built from two fixed clauses and is never actually undefined at runtime either.
     if (filter.reviewQueue === 'suggested' && REVIEW_SUGGESTED_WHERE) clauses.push(REVIEW_SUGGESTED_WHERE);
@@ -666,11 +686,10 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
   // `{ source: 'rule', importId: 7 }` is the audit view's whole query) rather than being a second
   // entry point with its own rules. See their own doc comments on TransactionFilter above for why
   // import_id and not transaction_imports.
-  // A split row was sorted by hand whatever its own column says: splitting leaves the column alone.
+  // A row filed by its parts was sorted by hand whatever its own column says: splitting leaves the column alone.
   if (filter.source !== undefined) {
-    const hasSplits = sql`exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`;
     const fromColumn = eq(transactions.categorizationSource, filter.source);
-    clauses.push(filter.source === 'manual' ? sql`(${fromColumn} or ${hasSplits})` : sql`(${fromColumn} and not ${hasSplits})`);
+    clauses.push(filter.source === 'manual' ? sql`(${fromColumn} or not ${OWN_CATEGORY_COUNTS})` : sql`(${fromColumn} and ${OWN_CATEGORY_COUNTS})`);
   }
   if (typeof filter.importId === 'number') clauses.push(eq(transactions.importId, filter.importId));
   // v1.62.0: a string, `''` included -- the no-merchant-name group is a real group.
@@ -770,7 +789,7 @@ export function listTransactions(filter: TransactionFilter, viewer: Viewer): Tra
   const total = totalRow?.c ?? 0;
   const { outCents, inCents, spentCents, receivedCents } = totalRow ?? { outCents: 0, inCents: 0, spentCents: 0, receivedCents: 0 };
 
-  const query = baseQuery(selectionFor(person, ownerScope(viewer)));
+  const query = baseQuery(selectionFor(person, ownerScope(viewer), moneyMeant(filter)));
   // v1.26.0 Lane 2 item 1: the order moved into orderByFor (above), which returns the identical
   // default -- ruling R1's oldest-first while working the queue, newest-first otherwise -- when no
   // `sort` is asked for. See that function for why every ordering ends in `id`.

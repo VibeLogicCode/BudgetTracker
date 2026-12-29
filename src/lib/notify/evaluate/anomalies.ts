@@ -23,7 +23,7 @@ import {
   UNUSUAL_MAX_PER_EVALUATION,
   UNUSUAL_MIN_ABS_CENTS,
 } from '@/lib/predict/constants';
-import { splitsForTransactions } from '@/lib/splits';
+import { COUNTED_AMOUNT, splitsForTransactions } from '@/lib/splits';
 import { NOT_SPLIT_PARENT, SPEND_ROW_WHERE } from '@/lib/spend-where';
 
 /**
@@ -135,7 +135,8 @@ function earliestTransactionDate(): string | null {
  * C-02 fix: `SPEND_ROW_WHERE` (src/lib/spend-where.ts) excludes loan-principal movements
  * alongside transfers, the twin of insights.ts's own readSlice -- a categorised lend-out is
  * money out and would otherwise fire an unusual_transaction notification the moment Budgets and
- * Reports both correctly say $0.
+ * Reports both correctly say $0. v2.1.0: a charge partly on a loan is read, here and in the
+ * baselines, at what counts of it (COUNTED_AMOUNT).
  */
 function readSlice(sliceStart: string): SliceRow[] {
   const rows = getDb()
@@ -144,7 +145,7 @@ function readSlice(sliceStart: string): SliceRow[] {
       date: transactions.date,
       merchant: transactions.normalizedMerchant,
       categoryId: transactions.categoryId,
-      amountCents: transactions.amountCents,
+      amountCents: COUNTED_AMOUNT,
       accountName: accounts.name,
     })
     .from(transactions)
@@ -178,7 +179,7 @@ function categoryBaselineRows(
   const cached = cache.get(categoryId);
   if (cached) return cached;
   const rows = getDb()
-    .select({ id: transactions.id, magnitude: sql<number>`abs(${transactions.amountCents})` })
+    .select({ id: transactions.id, magnitude: sql<number>`abs(${COUNTED_AMOUNT})` })
     .from(transactions)
     .where(
       and(
@@ -202,7 +203,7 @@ function categoryBaselineRows(
  */
 function merchantBaselineMagnitudes(candidate: SliceRow, yearStart: string): number[] {
   return getDb()
-    .select({ magnitude: sql<number>`abs(${transactions.amountCents})` })
+    .select({ magnitude: sql<number>`abs(${COUNTED_AMOUNT})` })
     .from(transactions)
     .where(
       and(
@@ -427,7 +428,7 @@ export function evaluateSubscriptionCreep(input: { userId: number | null; now: D
       date: transactions.date,
       merchant: transactions.normalizedMerchant,
       categoryId: transactions.categoryId,
-      amountCents: transactions.amountCents,
+      amountCents: COUNTED_AMOUNT,
     })
     .from(transactions)
     .where(

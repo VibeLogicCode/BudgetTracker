@@ -1,11 +1,12 @@
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
-import { transactions, transactionSplits } from '@/db/schema';
+import { transactions } from '@/db/schema';
 import { isSelfScoped, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { archivedCategoryIds, listCategories } from '@/lib/categories';
 import { captureBefore, recordChange } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { getSetting, setSetting } from '@/lib/settings';
+import { OWN_CATEGORY_COUNTS } from '@/lib/spend-where';
 import { isBounded } from './amount-bounds';
 import { buildContext, categorizeTransaction, type CategorizeContext } from './engine';
 import {
@@ -113,7 +114,7 @@ function usualCategories(keys: ReadonlySet<string>, ctx: CategorizeContext): Map
         eq(transactions.newStore, false),
         isNotNull(transactions.categoryId),
         inArray(transactions.categorizationSource, ['manual', 'rule']),
-        sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
+        OWN_CATEGORY_COUNTS,
       ),
     )
     .groupBy(transactions.normalizedMerchant, transactions.categoryId)

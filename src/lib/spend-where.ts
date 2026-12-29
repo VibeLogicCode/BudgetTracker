@@ -18,6 +18,31 @@ import { loanPayments, transactionSplits, transactions, warrantyItems } from '@/
  * insights.ts/notify/evaluate/anomalies.ts/reports.ts can import it with no cycle.
  */
 
+/** The parts of the row a condition is about, to be narrowed with `and`. WHERE clauses only (see transactionHasSplits in splits.ts). */
+const ITS_PARTS: SQL = sql`select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id}`;
+
+/** v2.1.0. Some of the transaction is on a loan and some may not be. A link of the whole has no such part. */
+export const HAS_LOAN_PART: SQL = sql`exists (${ITS_PARTS} and ${transactionSplits.loanItemId} is not null)`;
+
+/**
+ * v2.1.0. The table under NOT_PRINCIPAL_MOVEMENT for one part: on a loan it counts only as money out to a
+ * loan the household owes, off one it goes with its row. True for a row with no parts, whose joined part is
+ * null. The direction is literal SQL, because the review count (REVIEW_WHERE) must have no value to bind.
+ */
+export const PART_COUNTS: SQL = sql`(${transactionSplits.loanItemId} is null or (${transactions.amountCents} < 0 and exists (
+  select 1 from ${warrantyItems} where ${warrantyItems.id} = ${transactionSplits.loanItemId} and ${warrantyItems.loanDirection} = 'owed'
+)))`;
+
+/** v2.1.0. A part with no category of its own that needs one: its category is its transaction's, now and later. */
+export const PART_FOLLOWS: SQL = sql`(${transactionSplits.categoryId} is null and ${PART_COUNTS})`;
+
+/**
+ * v2.1.0. The transaction's own category says what some of its money is: it has no parts, or a part
+ * follows it. Only then can the row be uncategorized, waiting in Review, or filed by a rule, a guess
+ * or a person. A split whose parts all have an answer of their own is not.
+ */
+export const OWN_CATEGORY_COUNTS: SQL = sql`(not exists (${ITS_PARTS}) or exists (${ITS_PARTS} and ${PART_FOLLOWS}))`;
+
 /** A transfer between two of the household's own accounts is never spend or income. */
 export const NOT_TRANSFER: SQL = eq(transactions.isTransfer, false);
 
@@ -50,10 +75,11 @@ export const NOT_TRANSFER: SQL = eq(transactions.isTransfer, false);
  * identical reason -- nothing is materialized into JS, and no bind parameter count scales with
  * history.
  *
- * Whole-transaction, not split-aware: `loan_payments.txn_id` names a whole transaction -- the
- * same row `transactions.amount_cents` belongs to -- and there is no split-part counterpart to
- * join against here the way EFFECTIVE_CATEGORY/EFFECTIVE_AMOUNT (src/lib/splits.ts) give the
- * rest of this file for category totals.
+ * v2.1.0: a loan can take a part of a transaction (transaction_splits.loan_item_id). This stays a
+ * question about the whole row -- is any of its money income or spending? -- so a row with a part on
+ * a loan is also kept for the money that is not on one (the third arm). HOW MUCH of the row counts is
+ * PART_COUNTS' answer: joined parts filter on it, and a read of whole rows takes COUNTED_AMOUNT
+ * (src/lib/splits.ts) for the row's size.
  *
  * Every row this reads is a LOAN's own direction, never a bill's absence of one:
  * `applyPaymentMatchers` (src/lib/loans.ts) routes a bill-kind match to `bill_installments`
@@ -76,6 +102,7 @@ export const NOT_TRANSFER: SQL = eq(transactions.isTransfer, false);
  */
 export const NOT_PRINCIPAL_MOVEMENT: SQL = sql`(
   not exists (select 1 from ${loanPayments} where ${loanPayments.txnId} = ${transactions.id})
+  or (${HAS_LOAN_PART} and exists (${ITS_PARTS} and ${transactionSplits.loanItemId} is null))
   or exists (
     select 1 from ${loanPayments}
     inner join ${warrantyItems} on ${warrantyItems.id} = ${loanPayments.itemId}
@@ -97,9 +124,12 @@ export const NOT_SPLIT_PARENT: SQL = sql`not exists (select 1 from ${transaction
 /** Both, for the callers that want the whole rule. Spread into an existing `clauses` array. */
 export const SPEND_ROW_WHERE: SQL[] = [NOT_TRANSFER, NOT_PRINCIPAL_MOVEMENT];
 
+/** The whole rule over `LEFT JOIN transaction_splits`. Every read that joins the parts uses this, never SPEND_ROW_WHERE alone. */
+export const SPEND_PART_WHERE: SQL[] = [...SPEND_ROW_WHERE, PART_COUNTS];
+
 /**
  * Money OUT that counts as spend. With UNCATEGORIZED_WHERE it is what Budgets' Not categorized yet
- * card sums (uncategorizedSpend) and what its Categorize link lists (`?spending=1` on Transactions),
+ * card sums (uncategorizedSpend, part by part) and what its Categorize link lists (`?spending=1` on Transactions),
  * so the two cannot disagree. Money in is left out: with no category a refund cannot be told from
  * income (spec 2026-10-21, decision 9). A repayment on a loan the household owes stays in, as above.
  */

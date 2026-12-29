@@ -25,7 +25,7 @@ import {
 } from '@/lib/predict/constants';
 import { divRound, medianCents } from '@/lib/predict/stats';
 import { SPEND_ROW_WHERE } from '@/lib/spend-where';
-import { soleOwnerClause } from '@/lib/splits';
+import { COUNTED_AMOUNT, soleOwnerClause } from '@/lib/splits';
 import { billingAllowedForKind, ITEM_KINDS, type ItemKind } from '@/lib/warranty/constants';
 import { notEnded } from '@/lib/warranty/expiry-sql';
 
@@ -183,6 +183,7 @@ interface ChargeRow extends SpendRow {
  * v1.63.0 (plan 2026-11-12, S3): a recurring charge is a whole charge, so a personal read (a self
  * viewer, or the `ownerUserId` a person pill or personal Budgets passes) keeps one only when it is
  * the person's and no part of it is set to anyone else. A shared charge stays in household reads.
+ * v2.1.0: a charge partly on a loan is read at what counts of it (COUNTED_AMOUNT).
  */
 function chargeClauses(sliceStart: string, scope: number | null): SQL[] {
   const clauses = [gte(transactions.date, sliceStart), ...SPEND_ROW_WHERE, lt(transactions.amountCents, 0)];
@@ -197,7 +198,7 @@ function readCharges(sliceStart: string, scope: number | null): ChargeRow[] {
       date: transactions.date,
       merchant: transactions.normalizedMerchant,
       categoryId: transactions.categoryId,
-      amountCents: transactions.amountCents,
+      amountCents: COUNTED_AMOUNT,
       // Spec 2026-10-05 §2.4: which account each charge landed on, read in the same scan.
       accountId: transactions.accountId,
     })

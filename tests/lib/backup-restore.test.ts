@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { migrationsFolder } from '@/db/client';
+import { migrationsFolder, openDatabase, setDbForTests } from '@/db/client';
 import { backupsDir, runNightlyBackup } from '@/lib/backup';
 import { createSeededTestDb, insertTestUser, type TestDb } from '../helpers/db';
+import { expectFiguresAsBefore, HOUSEHOLD_NOW, HOUSEHOLD_PEOPLE, writeHousehold, type HouseholdWho } from '../helpers/household-2-0-1';
 import { commitRestore, prepareRestore, type RestorePlan } from '../../scripts/restore-core.ts';
 import {
   MAX_COMMIT_ATTEMPTS,
@@ -150,6 +151,29 @@ describe('MUST-20.17: the state machine', () => {
     // MUST-12.9: receipts/ is never renamed, emptied or modified by a bare-db restore.
     expect(state.result?.receiptsMovedAside).toBeNull();
     expect(fs.readdirSync(path.join(dataDir, 'receipts')).sort()).toEqual(preExisting);
+  });
+
+  it('restores a backup made before part of a purchase could be on a loan, every figure as it was', () => {
+    const older = writeHousehold();
+    fs.mkdirSync(backupsDir(), { recursive: true });
+    fs.copyFileSync(older.file, path.join(backupsDir(), 'budget-2026-03-20.db'));
+    older.cleanup();
+
+    stageRestore({ backupName: 'budget-2026-03-20.db', userId: 1, username: 'admin' });
+    applyStagedRestoreOnBoot(new Date('2026-08-16T21:04:53.000Z'));
+    expect(readRestoreState().result?.status).toBe('success');
+
+    const restored = openDatabase(path.join(dataDir, 'budget.db'));
+    setDbForTests(restored);
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(HOUSEHOLD_NOW) });
+    try {
+      for (const who of Object.keys(HOUSEHOLD_PEOPLE) as HouseholdWho[]) expectFiguresAsBefore(who);
+      expect(restored.sqlite.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      setDbForTests(current);
+      restored.sqlite.close();
+    }
   });
 
   it('discards an APPLYING attempt that has no commit.json, untouched (MUST-20.19)', () => {

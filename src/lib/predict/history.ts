@@ -7,8 +7,8 @@ import { netSpentCents } from '@/lib/money';
 import { CHECKIN_HISTORY_MONTHS } from '@/lib/predict/constants';
 import { historyMonths, seasonalApplies } from '@/lib/predict/window';
 import { seasonalFactor, suggestBudget, type SuggestionResult } from '@/lib/predict/suggest';
-import { EFFECTIVE_AMOUNT, EFFECTIVE_CATEGORY, partPersonClause, personRowClause } from '@/lib/splits';
-import { SPEND_ROW_WHERE } from '@/lib/spend-where';
+import { COUNTED_AMOUNT, EFFECTIVE_AMOUNT, EFFECTIVE_CATEGORY, partPersonClause, personRowClause } from '@/lib/splits';
+import { SPEND_PART_WHERE } from '@/lib/spend-where';
 
 /**
  * The ONLY module under src/lib/predict/ that touches the database (MUST-2.1). Server-only:
@@ -50,7 +50,7 @@ export interface SeasonalSeries {
  * predicates keep reading the parent's own columns, since a split has no date of its own. A
  * personal series counts the PART's person (v1.63.0, partPersonClause), as budgets.ts does.
  *
- * C-02 fix: `SPEND_ROW_WHERE` (src/lib/spend-where.ts) replaces a bare transfer-only filter here
+ * C-02 fix: `SPEND_PART_WHERE` (src/lib/spend-where.ts) replaces a bare transfer-only filter here
  * -- MUST-3.1/3.2 at the top of this file promise this module's spend agrees with budgets.ts,
  * and a loan-linked row that budgets.ts now excludes as principal (not spend) must be excluded
  * from a suggestion's history too, or a suggested budget would be inflated by a $4,500 lend-out
@@ -67,7 +67,7 @@ function cells(
   const clauses = [
     gte(transactions.date, monthStart(months[0])),
     lte(transactions.date, monthEnd(months[months.length - 1])),
-    ...SPEND_ROW_WHERE,
+    ...SPEND_PART_WHERE,
     isNotNull(EFFECTIVE_CATEGORY),
   ];
   if (scope === 'personal') {
@@ -287,7 +287,7 @@ const NOT_INSTALLMENT_PAYMENT: SQL = sql`not exists (select 1 from ${billInstall
  * (src/lib/predict/pace.ts).
  *
  * One grouped read, served by transactions_date_idx: rows after the day by the stored date text
- * (no Date, no zone -- the stored date is already the household's), SPEND_ROW_WHERE, no
+ * (no Date, no zone -- the stored date is already the household's), SPEND_PART_WHERE, no
  * installment payment, the scope (a personal read counts the PART's person, v1.63.0), grouped by
  * (month, effective category, merchant, row) through the split join cells() uses. Then, in
  * memory: drop the rows `excludeRow` names (those that paid a bill), netSpentCents per
@@ -303,7 +303,7 @@ export function restOfMonthSpend(input: {
   dayOfMonth: number;
   scope: 'household' | 'personal';
   userId: number | null;
-  /** True for a row that paid a bill the check-in counts itself. `amountCents` is the whole row's signed amount. */
+  /** True for a row that paid a bill the check-in counts itself. `amountCents` is all the row counts for, signed, as recurring.ts reads it. */
   excludeRow?: (row: { id: number; merchant: string; amountCents: number }) => boolean;
 }): RestOfMonthSpend {
   if (input.scope === 'personal' && input.userId === null) throw new Error('Personal rest-of-month spend requires a user');
@@ -317,7 +317,7 @@ export function restOfMonthSpend(input: {
     gte(transactions.date, monthStart(months[0])),
     lte(transactions.date, monthEnd(months[months.length - 1])),
     sql`cast(substr(${transactions.date}, 9, 2) as integer) > ${input.dayOfMonth}`,
-    ...SPEND_ROW_WHERE,
+    ...SPEND_PART_WHERE,
     NOT_INSTALLMENT_PAYMENT,
     SPEND_ARM,
   ];
@@ -329,8 +329,8 @@ export function restOfMonthSpend(input: {
       categoryId: EFFECTIVE_CATEGORY,
       id: transactions.id,
       merchant: transactions.normalizedMerchant,
-      // The whole row's amount (constant inside a row's group), which a bill's price is held against.
-      amountCents: transactions.amountCents,
+      // All the row counts for (constant inside a row's group), which a bill's price is held against.
+      amountCents: COUNTED_AMOUNT,
       total: sql<number>`sum(${EFFECTIVE_AMOUNT})`,
     })
     .from(transactions)

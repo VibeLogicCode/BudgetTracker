@@ -6,6 +6,7 @@ import { applyRenameRules, runEngine } from '@/lib/categorize/engine';
 import { nowIso } from '@/lib/clock';
 import { assignTransactionToLoan, settleLoans, syncLoanParts, type MovedLoan } from '@/lib/loans';
 import { formatCents, sumCents } from '@/lib/money';
+import { OWN_CATEGORY_COUNTS, PART_COUNTS, PART_FOLLOWS } from '@/lib/spend-where';
 import type { SplitPerson } from '@/lib/split-person';
 import { countsInFullError, LOAN_PART_CATEGORY_ERROR, loanMoneyIsSpending, type LoanDirection } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
@@ -89,6 +90,9 @@ const SPLIT_SELECTION = {
  *   .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
  * -- so this file exports the coalesce fragments only, not a join helper: the join belongs
  * next to whatever WHERE/GROUP BY each aggregate already has.
+ *
+ * v2.1.0: a part on a loan that is neither income nor spending has no category to read, so
+ * EFFECTIVE_CATEGORY gives its transaction's. Every reader leaves such a part out (PART_COUNTS).
  */
 export const EFFECTIVE_CATEGORY = sql<number | null>`coalesce(${transactionSplits.categoryId}, ${transactions.categoryId})`;
 export const EFFECTIVE_AMOUNT = sql<number>`coalesce(${transactionSplits.amountCents}, ${transactions.amountCents})`;
@@ -163,27 +167,51 @@ export function soleOwnerClause(person: number): SQL {
 }
 
 /**
- * v1.63.0 (S3). A row's amount for `person`: the whole amount when it is unsplit, else the sum of
- * the parts whose effective person is theirs (0 when none is). Over transactions WITHOUT the split
- * join; the parts are read in correlated subqueries.
+ * v2.1.0. Which of a transaction's money is meant: all of it, what is income or spending (without
+ * the parts on loans that are neither), or only what its own category is about.
+ */
+export type RowMoney = 'all' | 'counted' | 'own';
+
+const PARTS_MEANT: Record<RowMoney, SQL> = { all: sql`(1 = 1)`, counted: PART_COUNTS, own: PART_FOLLOWS };
+
+/** v2.1.0. An unsplit row, or one with a part that is `person`'s and of the money meant. */
+export function holdsMoneyClause(person: SplitPersonScope, money: RowMoney): SQL {
+  const parts = sql`select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id}`;
+  return sql`(not exists (${parts}) or exists (${parts} and ${PARTS_MEANT[money]} and ${effectivePersonIs(person)}))`;
+}
+
+/**
+ * v1.63.0 (S3). A row's amount for `person` (null: for everyone): the whole amount when it is
+ * unsplit, else the sum of the parts whose effective person is theirs (0 when none is). Over
+ * transactions WITHOUT the split join; the parts are read in correlated subqueries. v2.1.0: `money`
+ * narrows it to the parts meant.
  *
  * The columns sit inside a nested fragment on purpose: drizzle strips the table name from a column
  * at the TOP level of a select-list fragment when the query reads one table (see
  * transactionHasSplits below), and an unqualified `id` inside the subquery would resolve to
  * transaction_splits.id.
  */
-export function scopedAmountSql(person: SplitPersonScope): SQL<number> {
-  const share = sql`(case when exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id}) then coalesce((select sum(${transactionSplits.amountCents}) from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id} and ${effectivePersonIs(person)}), 0) else ${transactions.amountCents} end)`;
+export function scopedAmountSql(person: SplitPersonScope | null, money: RowMoney = 'all'): SQL<number> {
+  if (person === null && money === 'all') return sql<number>`${transactions.amountCents}`;
+  const theirs = person === null ? PARTS_MEANT[money] : sql`${PARTS_MEANT[money]} and ${effectivePersonIs(person)}`;
+  const share = sql`(case when exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id}) then coalesce((select sum(${transactionSplits.amountCents}) from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id} and ${theirs}), 0) else ${transactions.amountCents} end)`;
   return sql<number>`${share}`;
 }
 
 /**
- * v1.63.0 (S3). True when the row is split and some part belongs to someone other than `person`:
- * what a person scope shows of this row is only part of the charge. Over transactions without the
- * split join, nested for the reason scopedAmountSql gives.
+ * v2.1.0. How much of a whole transaction is income or spending, for the reads that take it whole
+ * (insights, recurring charges, unusual charges). SPEND_ROW_WHERE leaves out a row with none.
  */
-export function hasPartOutsideSql(person: SplitPersonScope): SQL<boolean> {
-  const outside = sql`exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id} and ${effectivePersonIsNot(person)})`;
+export const COUNTED_AMOUNT: SQL<number> = scopedAmountSql(null, 'counted');
+
+/**
+ * v1.63.0 (S3). True when the row is split and some part belongs to someone other than `person`, or
+ * (v2.1.0) is not of the money meant: what is shown of this row is only part of the charge. Over
+ * transactions without the split join, nested for the reason scopedAmountSql gives.
+ */
+export function hasPartOutsideSql(person: SplitPersonScope | null, money: RowMoney = 'all'): SQL<boolean> {
+  const others = person === null ? sql`not ${PARTS_MEANT[money]}` : sql`(${effectivePersonIsNot(person)} or not ${PARTS_MEANT[money]})`;
+  const outside = sql`exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id} and ${others})`;
   return sql<boolean>`${outside}`.mapWith((value: unknown) => Number(value) === 1);
 }
 
@@ -217,6 +245,17 @@ export function transactionHasSplits(transactionId: number): boolean {
   );
 }
 
+/** v2.1.0. Split, and every part has an answer of its own, so the transaction's own category is not one (OWN_CATEGORY_COUNTS). */
+export function filedByItsParts(transactionId: number): boolean {
+  return (
+    getDb()
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(and(eq(transactions.id, transactionId), sql`not ${OWN_CATEGORY_COUNTS}`))
+      .get() !== undefined
+  );
+}
+
 export function getSplits(txnId: number): SplitRow[] {
   return getDb().select(SPLIT_SELECTION).from(transactionSplits).where(eq(transactionSplits.txnId, txnId)).orderBy(asc(transactionSplits.id)).all();
 }
@@ -238,6 +277,21 @@ export function splitsForTransactions(txnIds: number[]): Map<number, SplitRow[]>
       list.push(row);
       out.set(row.txnId, list);
     }
+  }
+  return out;
+}
+
+/** v2.1.0. Of these transactions' parts, the ones that are the money meant. */
+export function partsMeant(txnIds: readonly number[], money: RowMoney): Set<number> {
+  const out = new Set<number>();
+  for (let offset = 0; offset < txnIds.length; offset += ID_CHUNK) {
+    const rows = getDb()
+      .select({ id: transactionSplits.id })
+      .from(transactionSplits)
+      .innerJoin(transactions, eq(transactions.id, transactionSplits.txnId))
+      .where(and(inArray(transactionSplits.txnId, txnIds.slice(offset, offset + ID_CHUNK)), PARTS_MEANT[money]))
+      .all();
+    for (const row of rows) out.add(row.id);
   }
   return out;
 }

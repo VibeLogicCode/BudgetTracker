@@ -15,7 +15,7 @@ import {
 } from '@/lib/predict/anomalies';
 import { DUPLICATE_LOOKBACK_DAYS, DUPLICATE_WINDOW_DAYS, UNUSUAL_BASELINE_DAYS, UNUSUAL_LOOKBACK_DAYS } from '@/lib/predict/constants';
 import { SPEND_ROW_WHERE } from '@/lib/spend-where';
-import { soleOwnerClause, splitsForTransactions } from '@/lib/splits';
+import { COUNTED_AMOUNT, soleOwnerClause, splitsForTransactions } from '@/lib/splits';
 
 /**
  * v1.13.0 ruling R6 (item AJ / PROD-2). The maths already existed and was tested; it was
@@ -64,7 +64,8 @@ export const INSIGHTS_MAX_ROWS = 8;
  * v1.63.0 (plan 2026-11-12, S3): a finding is about a whole charge -- its merchant baseline, its
  * duplicate, its price -- so a personal read keeps a charge only when it is the person's and no part
  * of it is set to anyone else (soleOwnerClause). A shared charge stays in household reads, whole;
- * splitting its baseline per person is not built.
+ * splitting its baseline per person is not built. v2.1.0: a charge partly on a loan is read at what
+ * counts of it (COUNTED_AMOUNT).
  */
 function readSlice(sliceStart: string, scope: number | null): SpendRow[] {
   const clauses = [gte(transactions.date, sliceStart), ...SPEND_ROW_WHERE, lt(transactions.amountCents, 0)];
@@ -75,7 +76,7 @@ function readSlice(sliceStart: string, scope: number | null): SpendRow[] {
       date: transactions.date,
       merchant: transactions.normalizedMerchant,
       categoryId: transactions.categoryId,
-      amountCents: transactions.amountCents,
+      amountCents: COUNTED_AMOUNT,
     })
     .from(transactions)
     .where(and(...clauses))

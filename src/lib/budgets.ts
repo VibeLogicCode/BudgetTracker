@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { budgetRollover, budgets, transactions, transactionSplits } from '@/db/schema';
 import { isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
@@ -8,7 +8,7 @@ import { nowIso } from '@/lib/clock';
 import { addMonths, isMonthKey, monthEnd, monthRange, monthStart } from '@/lib/dates';
 import { netSpentCents, pctOf } from '@/lib/money';
 import { EFFECTIVE_AMOUNT, EFFECTIVE_CATEGORY, partPersonClause, scopedAmountSql } from '@/lib/splits';
-import { SPEND_ROW_WHERE, SPENDING_OUT_WHERE } from '@/lib/spend-where';
+import { PART_FOLLOWS, SPEND_PART_WHERE } from '@/lib/spend-where';
 import { descriptionFor } from '@/lib/transactions';
 
 export type BudgetScope = 'household' | 'personal';
@@ -368,13 +368,13 @@ export function budgetFigureSeries(
  * reading the PARENT's columns -- a split has no date of its own. The person is the part's
  * (v1.63.0, partPersonClause): a part set to someone else counts in their personal budget.
  *
- * C-02 fix: `SPEND_ROW_WHERE` (src/lib/spend-where.ts) is both halves of "a row that counts as
+ * C-02 fix: `SPEND_PART_WHERE` (src/lib/spend-where.ts) is both halves of "a row that counts as
  * spend" -- transfers AND loan-principal movements (lending out, being repaid on a loan we
  * lent, borrowing on a loan we owe) are excluded, the same rule reports.ts's rangeClauses
  * applies. Before this, a loan-linked row that had already picked up a category from an import
  * rule counted here even though reports.ts correctly read it as $0 -- see NOT_PRINCIPAL_
  * MOVEMENT's own docblock for exactly which movement stays spend (repaying a debt we owe,
- * MUST-13.2) and why.
+ * MUST-13.2) and why. v2.1.0: a part of a transaction on a loan follows the same rule by itself.
  */
 export function categorySpend(
   month: string,
@@ -387,7 +387,7 @@ export function categorySpend(
   const clauses = [
     gte(transactions.date, monthStart(month)),
     lte(transactions.date, monthEnd(month)),
-    ...SPEND_ROW_WHERE,
+    ...SPEND_PART_WHERE,
     sql`${EFFECTIVE_CATEGORY} is not null`,
   ];
   if (opts.scope !== 'household' && opts.attributedUserId !== undefined && opts.attributedUserId !== null) {
@@ -417,7 +417,7 @@ export interface CategoryTransactionRow {
   amountCents: number;
   /** The text rules match on: names the filing rule and prefills Always ask. */
   normalizedMerchant: string;
-  /** The transaction's own source; 'rule' is what the card calls out. A split part is always 'manual': a person made it. */
+  /** The transaction's own source; 'rule' is what the card calls out. A split part is 'manual' (a person made it) unless it follows its transaction. */
   source: 'rule' | 'bayes' | 'manual' | 'none';
   /** transaction_splits.id for a part, null for an unsplit row. A part's parts are its categorization: the card offers Edit split, not Change category. */
   splitId: number | null;
@@ -462,7 +462,7 @@ export function categoryTransactions(
   const clauses = [
     gte(transactions.date, monthStart(month)),
     lte(transactions.date, monthEnd(month)),
-    ...SPEND_ROW_WHERE,
+    ...SPEND_PART_WHERE,
     sql`${EFFECTIVE_CATEGORY} = ${categoryId}`,
   ];
   if (opts.scope !== 'household' && opts.attributedUserId !== undefined && opts.attributedUserId !== null) {
@@ -495,7 +495,7 @@ export function categoryTransactions(
       merchant: descriptionFor(viewerScope),
       amountCents: EFFECTIVE_AMOUNT,
       normalizedMerchant: transactions.normalizedMerchant,
-      source: sql<CategoryTransactionRow['source']>`case when ${transactionSplits.id} is null then ${transactions.categorizationSource} else 'manual' end`,
+      source: sql<CategoryTransactionRow['source']>`case when ${transactionSplits.id} is null or ${PART_FOLLOWS} then ${transactions.categorizationSource} else 'manual' end`,
       splitId: transactionSplits.id,
       parentAmountCents: viewerScope === null ? transactions.amountCents : scopedAmountSql(viewerScope),
     })
@@ -515,13 +515,12 @@ export interface UncategorizedSpend {
 }
 
 /**
- * The month's spending with no category and no split parts (UNCATEGORIZED_WHERE, the definition
- * Review uses too): money that is in no category's figure.
+ * The month's spending with no category (UNCATEGORIZED_WHERE, the definition Review uses too, and of
+ * a split row only the parts that follow it): money that is in no category's figure.
  *
  * Money OUT only: with no category, a refund cannot be told from income, so counting money in would
  * net a deposit against real spending. Everything else that is not spending (transfers, loan
- * principal) is left out by SPEND_ROW_WHERE, as in categorySpend; SPENDING_OUT_WHERE is the two
- * together.
+ * principal) is left out by SPEND_PART_WHERE, as in categorySpend.
  *
  * A repayment on a loan the household owes counts here although Review hides every loan-linked row
  * (REVIEW_WHERE): it is spending, and leaving it out would hide real money from the page.
@@ -529,12 +528,7 @@ export interface UncategorizedSpend {
  * (`category=uncategorized&spending=1`). It is false for a self-only viewer, who has no Review.
  *
  * `opts` answers "whose budget is this" and `viewer` answers "who is asking"; the viewer's owner
- * scope is appended after the person clause for the reason categoryTransactions gives. One query
- * over `transactions` alone: a row with no split parts needs no split join.
- *
- * The person clauses stay on transactions.attributed_user_id: a split part is the one place a person
- * can differ from the transaction's, and UNCATEGORIZED_WHERE already leaves every split row out
- * (the written exemption in tests/ops/split-person.test.ts).
+ * scope is appended after the person clause for the reason categoryTransactions gives.
  */
 export function uncategorizedSpend(
   month: string,
@@ -555,24 +549,32 @@ export function uncategorizedSpend(
   }
   const scoped = [gte(transactions.date, monthStart(month)), lte(transactions.date, opts.through ?? monthEnd(month))];
   if (opts.scope !== 'household' && opts.attributedUserId !== null) {
-    scoped.push(eq(transactions.attributedUserId, opts.attributedUserId));
+    scoped.push(partPersonClause(opts.attributedUserId));
   }
   const viewerScope = ownerScope(viewer);
-  if (viewerScope !== null) scoped.push(eq(transactions.attributedUserId, viewerScope));
-  const clauses = [...scoped, ...SPENDING_OUT_WHERE, UNCATEGORIZED_WHERE];
+  if (viewerScope !== null) scoped.push(partPersonClause(viewerScope));
+  const clauses = [
+    ...scoped,
+    ...SPEND_PART_WHERE,
+    lt(transactions.amountCents, 0),
+    UNCATEGORIZED_WHERE,
+    sql`(${transactionSplits.id} is null or ${PART_FOLLOWS})`,
+  ];
 
   const row = getDb()
     .select({
-      totalCents: sql<number>`coalesce(sum(-${transactions.amountCents}), 0)`,
-      count: sql<number>`count(*)`,
+      totalCents: sql<number>`coalesce(sum(-${EFFECTIVE_AMOUNT}), 0)`,
+      count: sql<number>`count(distinct ${transactions.id})`,
     })
     .from(transactions)
+    .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
     .where(and(...clauses))
     .get();
 
   const inReview = getDb()
-    .select({ n: sql<number>`count(*)` })
+    .select({ n: sql<number>`count(distinct ${transactions.id})` })
     .from(transactions)
+    .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
     .where(and(...clauses, REVIEW_WHERE))
     .get();
   const count = Number(row?.count ?? 0);
@@ -619,7 +621,7 @@ export function categorySpendWithRollupSeries(
   const clauses = [
     gte(transactions.date, monthStart(months[0] as string)),
     lte(transactions.date, monthEnd(months[months.length - 1] as string)),
-    ...SPEND_ROW_WHERE,
+    ...SPEND_PART_WHERE,
     sql`${EFFECTIVE_CATEGORY} is not null`,
   ];
   if (scope === 'personal' && userId !== null) clauses.push(partPersonClause(userId));
@@ -847,7 +849,7 @@ function spendSeriesByCategory(
   const clauses = [
     gte(transactions.date, monthStart(months[0] as string)),
     lte(transactions.date, monthEnd(months[months.length - 1] as string)),
-    ...SPEND_ROW_WHERE,
+    ...SPEND_PART_WHERE,
     sql`${EFFECTIVE_CATEGORY} is not null`,
   ];
   if (scope === 'personal' && userId !== null) clauses.push(partPersonClause(userId));

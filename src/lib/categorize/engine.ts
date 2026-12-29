@@ -3,7 +3,8 @@ import { cache } from 'react';
 import { getDb } from '@/db/client';
 import { loanPayments, transactions, transactionSplits } from '@/db/schema';
 import { nowIso } from '@/lib/clock';
-import { transactionHasSplits } from '@/lib/splits';
+import { HAS_LOAN_PART, OWN_CATEGORY_COUNTS } from '@/lib/spend-where';
+import { filedByItsParts, transactionHasSplits } from '@/lib/splits';
 // Ruling R24 (R-03): the ONE definition of which display_description writer outranks which.
 import { displaySourceMayWrite, displaySourcesAbove, type DisplaySource } from '@/lib/display-source';
 import { applyPaymentMatchers, loanLinksForTransactions, restoreLoanDescription } from '@/lib/loans';
@@ -220,11 +221,12 @@ export interface EngineResult {
  * every report/budget aggregate excludes transfers, so that one flag would silently erase
  * every one of its split parts everywhere. Served by transaction_splits_txn_idx (migration
  * 0009).
+ *
+ * v2.1.0: unless a part follows the transaction (OWN_CATEGORY_COUNTS). A salary with a repayment on
+ * a loan in it is filed like any salary, for the rest. It is still never made a transfer
+ * (staysAPurchase, below).
  */
-const ELIGIBLE = and(
-  or(isNull(transactions.categoryId), eq(transactions.categorizationSource, 'bayes')),
-  sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
-);
+const ELIGIBLE = and(or(isNull(transactions.categoryId), eq(transactions.categorizationSource, 'bayes')), OWN_CATEGORY_COUNTS);
 
 /**
  * ELIGIBLE, asked of a row already in hand -- the JavaScript half of the SAME predicate, and
@@ -241,11 +243,18 @@ const ELIGIBLE = and(
  * The two halves still cannot be literally the same expression -- one is a drizzle `SQL` handed to
  * `.where()`, the other runs over rows already fetched -- so what binds them is this comment plus
  * adjacency plus the fact that every JS caller now goes through this function and no other.
- * `hasSplits` is a number rather than a boolean because that is the shape selectRowsByIds derives
- * from its membership query; see its own note.
+ * `filedByParts` comes from selectRowsByIds' membership query; see its own note.
  */
-function isEligibleRow(row: { categoryId: number | null; source: string; hasSplits: number }): boolean {
-  return (row.categoryId === null || row.source === 'bayes') && row.hasSplits === 0;
+function isEligibleRow(row: { categoryId: number | null; source: string; filedByParts: boolean }): boolean {
+  return (row.categoryId === null || row.source === 'bayes') && !row.filedByParts;
+}
+
+/**
+ * v2.1.0. A rule that says "transfer" is not obeyed on a row with parts: a transfer is left out of
+ * every figure, and with it the parts a person filed. The row keeps what it has and waits for them.
+ */
+function staysAPurchase(row: { hasParts: boolean }, outcome: { isTransfer: boolean }): boolean {
+  return row.hasParts && outcome.isTransfer;
 }
 
 /**
@@ -302,9 +311,13 @@ function selectRowsByIds(ids: number[]) {
      * "ONE predicate serves both paths, instead of two that agree today and drift tomorrow", and
      * that was not true: the flag was available, and three separate call sites then each spelled
      * the two-clause test out for themselves. isEligibleRow (beside ELIGIBLE, above) is the one
-     * predicate this sentence was promising, and it is now the only reader of this field.
+     * predicate this sentence was promising.
+     *
+     * v2.1.0: true only when no part follows the transaction (OWN_CATEGORY_COUNTS is false).
      */
-    hasSplits: number;
+    filedByParts: boolean;
+    /** v2.1.0. Any part at all, following or not. */
+    hasParts: boolean;
   }[] = [];
   for (let offset = 0; offset < ids.length; offset += ID_CHUNK) {
     const chunk = ids.slice(offset, offset + ID_CHUNK);
@@ -325,12 +338,11 @@ function selectRowsByIds(ids: number[]) {
       .all();
     // A drizzle column reference interpolated into a raw sql fragment is not table-qualified
     // when that fragment sits in the SELECT list (only in a .where() condition -- see the
-    // identical warning on transactionHasSplits, below). A correlated `hasSplits` subquery
+    // identical warning on transactionHasSplits, below). A correlated subquery
     // written directly into this .select() would have its bare `id` resolve against
     // transaction_splits' OWN id column instead of this outer transactions row, so it would
     // come back true for every row in the chunk the moment ANY split exists anywhere in the
-    // database. Querying transaction_splits' txn_id directly, scoped to this same chunk, keeps
-    // the same "not exists (select 1 from transaction_splits where txn_id = transactions.id)"
+    // database. Querying transaction_splits directly, scoped to this same chunk, keeps the
     // predicate ELIGIBLE (above) uses -- just resolved as a second membership query instead of
     // an unqualified correlated one.
     const splitTxnIds = new Set(
@@ -341,7 +353,17 @@ function selectRowsByIds(ids: number[]) {
         .all()
         .map((row) => row.txnId),
     );
-    rows.push(...chunkRows.map((row) => ({ ...row, hasSplits: splitTxnIds.has(row.id) ? 1 : 0 })));
+    const byParts = new Set(
+      splitTxnIds.size === 0
+        ? []
+        : db
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(and(inArray(transactions.id, [...splitTxnIds]), not(OWN_CATEGORY_COUNTS)))
+            .all()
+            .map((row) => row.id),
+    );
+    rows.push(...chunkRows.map((row) => ({ ...row, hasParts: splitTxnIds.has(row.id), filedByParts: byParts.has(row.id) })));
   }
   return rows;
 }
@@ -416,6 +438,7 @@ export function runEngine(txnIds: number[]): EngineResult {
     });
 
     for (const { row, outcome, newStore } of outcomes) {
+      if (staysAPurchase(row, outcome)) continue;
       if (outcome.isTransfer) transfers += 1;
       if (outcome.categoryId !== null) categorized += 1;
       if (outcome.matchedRuleId !== null) {
@@ -540,6 +563,7 @@ export function previewRerun(txnIds: number[]): RerunPreview {
     );
     // E1: the same one-directional rule the run itself applies, or the preview would promise a
     // change ("N would change") that the run then declines to make.
+    if (staysAPurchase(row, outcome)) continue;
     if (outcome.categoryId !== row.categoryId || transferFlagAfterRun(row, outcome) !== row.isTransfer) {
       wouldChange += 1;
     }
@@ -850,7 +874,7 @@ export function setRuleDisabled(input: { ruleId: number; disabled: boolean; at?:
  * PAST import events), this answers the question a person actually has: what is this rule doing
  * to my data RIGHT NOW. The honest definition of "affects" differs by kind:
  *
- *  - category: every non-manual, non-split transaction, re-simulated fresh through
+ *  - category: every non-manual transaction not filed by its parts, re-simulated fresh through
  *    categorizeTransaction (the same function runEngine itself calls -- so this can never
  *    silently disagree with what a real run would do) and attributed to whichever rule wins.
  *    Deliberately WIDER than ELIGIBLE/eligibleForRerun (which excludes an already-'rule'-sourced
@@ -912,12 +936,7 @@ export function ruleImpactCounts(ctx: CategorizeContext = buildContext()): Map<n
       c: sql<number>`count(*)`,
     })
     .from(transactions)
-    .where(
-      and(
-        ne(transactions.categorizationSource, 'manual'),
-        sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
-      ),
-    )
+    .where(and(ne(transactions.categorizationSource, 'manual'), OWN_CATEGORY_COUNTS))
     .groupBy(
       ...(amountMatters ? [transactions.normalizedMerchant, transactions.amountCents] : [transactions.normalizedMerchant]),
       ...(categoryMatters ? [transactions.categoryId] : []),
@@ -1024,7 +1043,7 @@ export function ruleImpactCounts(ctx: CategorizeContext = buildContext()): Map<n
  * Before, the transfer kinds skipped attribution entirely and matched exact merchant text, which
  * is the P1 this release fixes -- see attributedRuleId's docblock for what that cost.
  *
- *  - category: non-manual, non-split rows. Deliberately WIDER than ELIGIBLE (which treats an
+ *  - category: non-manual rows not filed by their parts. Deliberately WIDER than ELIGIBLE (which treats an
  *    already-'rule'-sourced row as settled) -- see ruleImpactCounts' own docblock: a rule that
  *    already set 200 rows is affecting all 200 right now, and a 'rule'-sourced row is precisely
  *    what somebody clearing this rule wants cleared.
@@ -1089,7 +1108,7 @@ export function ruleImpactIds(ruleId: number, scope: RuleScope = {}, ctx: Catego
  * chain of early returns so ruleImpactIds and ruleClearIds cannot drift on the candidate set the
  * way they once drifted on attribution.
  *
- * The splits check stays inside `.where()`, never a select-list field -- a drizzle column
+ * The parts check stays inside `.where()`, never a select-list field -- a drizzle column
  * reference interpolated into a raw `sql` fragment used as a SELECT-list value is not
  * table-qualified, so the correlated subquery's bare `id` would resolve against
  * transaction_splits' OWN id column and match every row the moment ANY split exists anywhere.
@@ -1106,10 +1125,7 @@ function candidateRowsFor(kind: RuleKind) {
   if (kind === 'transfer') return eq(transactions.isTransfer, false);
   if (kind === 'not_transfer') return eq(transactions.isTransfer, true);
   if (kind === 'rename') return eq(transactions.displaySource, 'rename');
-  return and(
-    ne(transactions.categorizationSource, 'manual'),
-    sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
-  );
+  return and(ne(transactions.categorizationSource, 'manual'), OWN_CATEGORY_COUNTS);
 }
 
 /** attributedRuleId as a row predicate, memoized per distinct merchant -- and, once any bounded
@@ -1307,7 +1323,8 @@ export function clearRuleFromTransactions(input: { ruleId: number; scope?: RuleS
  * previous category on a recategorization.
  *
  * Returns `{ ok: false, reason: 'has_splits' }`, and does NOTHING (no category write, no rule, no
- * Bayes training), for a transaction that has splits. Spec ruling 2a: a split row is categorized
+ * Bayes training), for a transaction whose split parts all have an answer of their own (v2.1.0: one
+ * with a part that follows it is filed here like any purchase). Spec ruling 2a: a split row is categorized
  * BY ITS PARTS (transaction_splits, see src/lib/splits.ts), never by the parent's own category_id,
  * so overwriting that column here would misrepresent what the transaction "is" AND poison the
  * categorizer -- this function trains Bayes and writes an exact merchant rule from whatever ONE
@@ -1453,7 +1470,7 @@ export function confirmCategory(input: {
     .where(eq(transactions.id, input.transactionId))
     .get();
   if (!row) throw new Error(`No transaction ${input.transactionId}`);
-  if (transactionHasSplits(input.transactionId)) return { ok: false, reason: 'has_splits' };
+  if (filedByItsParts(input.transactionId)) return { ok: false, reason: 'has_splits' };
 
   // Spec 2026-10-21 §2.1: a purchase that asks is saved and teaches nothing -- no rule, no training.
   // One that asks only because its store sells a bit of everything still learns when the person
@@ -1573,7 +1590,7 @@ export function clearCategory(input: {
     .where(eq(transactions.id, input.transactionId))
     .get();
   if (!row) throw new Error(`No transaction ${input.transactionId}`);
-  if (transactionHasSplits(input.transactionId)) return false;
+  if (filedByItsParts(input.transactionId)) return false;
 
   retrain(row, null);
   if (input.deleteRule) deleteExactRule(row.normalizedMerchant, 'category');
@@ -1598,7 +1615,8 @@ export function clearCategory(input: {
  * Review again. Rows only: no rule is written, which is what sets it apart from confirmCategory and
  * is why the caller settles what the store does next time first and passes a context read after it.
  *
- * Split rows and transfers have no category of their own to set, so they are skipped and returned.
+ * Rows filed by their parts and transfers have no category of their own to set, so they are skipped
+ * and returned.
  * A purchase from a store that asks teaches the guess nothing.
  */
 export function fileRowsByHand(
@@ -1622,7 +1640,7 @@ export function fileRowsByHand(
   getDb().transaction((tx) => {
     for (const id of ids) {
       const row = rows.get(id);
-      if (row === undefined || row.hasSplits !== 0 || row.isTransfer) {
+      if (row === undefined || row.filedByParts || row.isTransfer) {
         skipped.push(id);
         continue;
       }
@@ -2177,9 +2195,8 @@ function merchantMarkCandidates(): { normalizedMerchant: string; c: number }[] {
  * upsertRuleFromCorrection stores it. `groups` lets ruleImpactCounts pass rows it already counted.
  *
  * Send back (below) offers only the rows REVIEW_WHERE would show once cleared: filed by a rule or a
- * guess, with a category, not a transfer, no split parts and no loan link, so a person's own
- * decision never goes back. The two `not exists` clauses stay inside `.where()`, never the select
- * list (transactionHasSplits' docblock says why).
+ * guess, with a category, not a transfer, not filed by its parts and not linked whole to a loan, so a
+ * person's own decision never goes back.
  */
 export function alwaysAskMatchCount(
   input: { pattern: string; matchType: MatchType },
@@ -2216,23 +2233,22 @@ export function alwaysAskSendBackIds(ruleId: number): number[] {
   const rule = ctx.rules.find((candidate) => candidate.id === ruleId);
   if (!rule || !alwaysAskRuleOn(rule)) return [];
   const candidates = getDb()
-    .select({ id: transactions.id, merchant: transactions.normalizedMerchant })
+    .select({ id: transactions.id, merchant: transactions.normalizedMerchant, byPart: sql<number>`${HAS_LOAN_PART}` })
     .from(transactions)
     .where(
       and(
         inArray(transactions.categorizationSource, ['rule', 'bayes']),
         isNotNull(transactions.categoryId),
         eq(transactions.isTransfer, false),
-        sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
+        OWN_CATEGORY_COUNTS,
       ),
     )
     .orderBy(asc(transactions.id))
     .all()
-    .filter((row) => alwaysAskRowMatches(rule, row.merchant, ctx))
-    .map((row) => row.id);
+    .filter((row) => alwaysAskRowMatches(rule, row.merchant, ctx));
   // The link table is consulted through loans.ts here, not named in this file (MUST-13.2 guard).
-  const linked = loanLinksForTransactions(candidates);
-  return candidates.filter((id) => !linked.has(id));
+  const linked = loanLinksForTransactions(candidates.map((row) => row.id));
+  return candidates.filter((row) => Number(row.byPart) === 1 || !linked.has(row.id)).map((row) => row.id);
 }
 
 export function sendAlwaysAskRowsToReview(input: { ruleId: number; at?: Date }): { sent: number } {
@@ -2280,6 +2296,10 @@ export function sendAlwaysAskRowsToReview(input: { ruleId: number; at?: Date }):
  * matching every transaction the moment ANY loan link exists anywhere. Served by
  * loan_payments_txn_idx (migration 0007) -- no new index, no migration needed.
  *
+ * v2.1.0: both clauses are about the whole row, and a loan can take a part of one. What is left of
+ * it still needs a category, so a row with a part that follows it waits here like any purchase
+ * (OWN_CATEGORY_COUNTS), and a loan its part is on is not a decision about the rest.
+ *
  * v1.60.0: the first two terms are literal SQL, word for word the predicate of the partial index
  * transactions_review_idx (drizzle/0035), so the count the layout runs on every page reads that
  * index. With the values bound as parameters SQLite could match the index only by planning the
@@ -2289,8 +2309,8 @@ export function sendAlwaysAskRowsToReview(input: { ruleId: number; at?: Date }):
 export const REVIEW_WHERE = and(
   sql`${transactions.isTransfer} = 0`,
   sql`(${transactions.categoryId} is null or ${transactions.categorizationSource} = 'bayes' or ${transactions.newStore} = 1)`,
-  sql`not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id})`,
-  sql`not exists (select 1 from ${loanPayments} where ${loanPayments.txnId} = ${transactions.id})`,
+  OWN_CATEGORY_COUNTS,
+  sql`(not exists (select 1 from ${loanPayments} where ${loanPayments.txnId} = ${transactions.id}) or ${HAS_LOAN_PART})`,
 );
 
 /**
@@ -2309,7 +2329,8 @@ export const REVIEW_SUGGESTED_WHERE = and(
 );
 
 /**
- * What "uncategorized" means, as a filter: no category of its own AND no split parts. A split
+ * What "uncategorized" means, as a filter: no category of its own AND not filed by its parts
+ * (v2.1.0: a part that follows the row is as uncategorized as the row). A split
  * row's categories live in transaction_splits and its own category_id stays null (setTransactionSplits
  * never invents one), so a bare `category_id is null` listed every split row as uncategorized
  * while the split-aware reports counted it under its parts -- a
@@ -2318,7 +2339,7 @@ export const REVIEW_SUGGESTED_WHERE = and(
  * A `.where()` predicate, never a select field, for the reason transactionHasSplits gives
  * (src/lib/splits.ts): only in a condition is the correlated subquery's column table-qualified.
  */
-export const UNCATEGORIZED_WHERE: SQL = sql`(${transactions.categoryId} is null and not exists (select 1 from ${transactionSplits} where ${transactionSplits.txnId} = ${transactions.id}))`;
+export const UNCATEGORIZED_WHERE: SQL = sql`(${transactions.categoryId} is null and ${OWN_CATEGORY_COUNTS})`;
 
 /** The review queue's uncategorized tab. REVIEW_WHERE already excludes split rows; this is the
  *  same definition every other "uncategorized" filter uses, so the two can never drift. */

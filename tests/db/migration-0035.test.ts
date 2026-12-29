@@ -159,7 +159,7 @@ describe('0035: the review count reads the index', () => {
     const predicate = live.slice(live.indexOf(' where ') + ' where '.length);
     const where = plain(new SQLiteSyncDialect().sqlToQuery(sql`${REVIEW_WHERE}`).sql).replace(/^\(/, '');
     expect(predicate).toBe("is_transfer = 0 and (category_id is null or categorization_source = 'bayes' or new_store = 1)");
-    expect(where.startsWith(`${predicate} and not exists`)).toBe(true);
+    expect(where.startsWith(`${predicate} and (not exists`)).toBe(true);
   });
 
   it('explain query plan names transactions_review_idx for the count', () => {

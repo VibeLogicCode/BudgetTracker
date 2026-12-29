@@ -58,6 +58,7 @@ export function checkInOf(checkIn: MonthCheckIn | null, row: BudgetRow): CheckIn
 /**
  * What each payment to come is filed under: the bill's own category when it has one, else its newest
  * payment's. A split payment with parts in more than one has no single one, so it counts in the total only.
+ * v2.1.0: of a payment that is part of a transaction, only that part says what it is filed under.
  */
 function categoriesOf(payments: readonly PaymentToCome[]): (number | null)[] {
   const db = getDb();
@@ -70,18 +71,20 @@ function categoriesOf(payments: readonly PaymentToCome[]): (number | null)[] {
       .all()
       .map((row) => [row.id, row.categoryId]),
   );
-  const byPayment = new Map<number, Set<number | null>>();
+  const partsOf = new Map<number, { categoryId: number | null; loanItemId: number | null }[]>();
   const rows = db
-    .select({ id: transactions.id, categoryId: EFFECTIVE_CATEGORY })
+    .select({ id: transactions.id, categoryId: EFFECTIVE_CATEGORY, loanItemId: transactionSplits.loanItemId })
     .from(transactions)
     .leftJoin(transactionSplits, eq(transactionSplits.txnId, transactions.id))
     .where(inArray(transactions.id, payments.flatMap(({ lastPaymentId }) => (lastPaymentId === null ? [] : [lastPaymentId]))))
     .all();
-  for (const row of rows) byPayment.set(row.id, (byPayment.get(row.id) ?? new Set()).add(row.categoryId));
+  for (const row of rows) partsOf.set(row.id, [...(partsOf.get(row.id) ?? []), row]);
   return payments.map(({ itemId, lastPaymentId }) => {
     const own = itemId === null ? null : (byItem.get(itemId) ?? null);
-    const filed = lastPaymentId === null ? undefined : byPayment.get(lastPaymentId);
-    return own ?? (filed?.size === 1 ? [...filed][0] : null);
+    const parts = (lastPaymentId === null ? undefined : partsOf.get(lastPaymentId)) ?? [];
+    const itsOwn = parts.filter((part) => part.loanItemId !== null && part.loanItemId === itemId);
+    const filed = new Set((itsOwn.length > 0 ? itsOwn : parts.filter((part) => part.loanItemId === null)).map((part) => part.categoryId));
+    return own ?? (filed.size === 1 ? [...filed][0] : null);
   });
 }
 

@@ -38,12 +38,7 @@ function stripComments(source: string): string {
  * column by hand. The behaviour is proved by tests/lib/split-aggregates.test.ts and the fixture
  * tests beside it; this file proves only that the obvious spelling has not come back.
  */
-const EXEMPT: Record<string, string> = {
-  'src/lib/budgets.ts#uncategorizedSpend':
-    'it counts only rows with no category and no split parts (UNCATEGORIZED_WHERE leaves every split row ' +
-    'out), and reads transactions alone with no split join. A part is the only place a person can differ ' +
-    "from the transaction's, so on every row it counts the transaction's own person is exactly the part person.",
-};
+const EXEMPT: Record<string, string> = {};
 
 const JOINS_SPLITS = /\.(?:leftJoin|innerJoin|rightJoin|fullJoin)\(\s*transactionSplits\b|\bjoin\s+(?:\$\{transactionSplits\}|transaction_splits)\b/;
 

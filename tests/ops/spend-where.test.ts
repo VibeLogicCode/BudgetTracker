@@ -90,3 +90,32 @@ describe('a bare `eq(transactions.isTransfer, false)` never substitutes for SPEN
     }
   });
 });
+
+/**
+ * v2.1.0. A loan can take a part of a transaction, so the rule has two readers. One that joins the
+ * parts asks it of each part (SPEND_PART_WHERE); one that takes transactions whole takes what counts of
+ * them (COUNTED_AMOUNT, src/lib/splits.ts), never the bank's amount.
+ */
+describe('money is counted by the part where a loan can take one', () => {
+  const code = new Map(walk('src').map((file) => [file, stripComments(fs.readFileSync(path.join(ROOT, file), 'utf8'))]));
+  const JOINS_SPLITS = /\.(?:leftJoin|innerJoin)\(\s*transactionSplits\b/;
+  const wholeRowReaders = [...code].filter(
+    ([file, source]) => /\bSPEND_ROW_WHERE\b/.test(source) && !['src/lib/spend-where.ts', 'src/lib/transactions.ts'].includes(file),
+  );
+
+  it('a file that joins transaction_splits never uses SPEND_ROW_WHERE', () => {
+    const joining = [...code].filter(([, source]) => JOINS_SPLITS.test(source));
+    expect(joining.map(([file]) => file)).toEqual(
+      expect.arrayContaining(['src/lib/budgets.ts', 'src/lib/month-checkin.ts', 'src/lib/predict/history.ts', 'src/lib/reports.ts', 'src/lib/tax.ts']),
+    );
+    expect(joining.filter(([, source]) => /\bSPEND_ROW_WHERE\b/.test(source)).map(([file]) => file)).toEqual([]);
+  });
+
+  it('a file that counts whole transactions reads COUNTED_AMOUNT, not amount_cents', () => {
+    expect(wholeRowReaders.map(([file]) => file).sort()).toEqual(['src/lib/insights.ts', 'src/lib/notify/evaluate/anomalies.ts', 'src/lib/recurring.ts']);
+    for (const [file, source] of wholeRowReaders) {
+      expect(source, file).toMatch(/\bCOUNTED_AMOUNT\b/);
+      expect(source, file).not.toMatch(/: transactions\.amountCents\b|\$\{transactions\.amountCents\}/);
+    }
+  });
+});
