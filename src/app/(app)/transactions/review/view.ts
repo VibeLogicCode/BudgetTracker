@@ -21,19 +21,20 @@ export interface Draft {
 
 /** `categoryId` is what it is filed under now, also when that was changed beside the list since. */
 export interface FiledRow extends ReviewRow {
-  became?: 'a transfer' | 'a split';
+  /** What stands in for a category: `a split`, `a transfer` or `part of Car loan`. */
+  became?: string;
 }
 
-/** One store, or one purchase of a store that asks, filed on this visit. */
+/** One store, or one purchase of a store that asks or was answered in the panel, filed on this visit. */
 export interface FiledGroup {
   changeId: number;
   key: string;
   name: string;
   where: 'check' | 'ask';
   rows: FiledRow[];
-  /** What it was accepted as. */
-  categoryId: number;
-  /** Null when there is no store to remember anything for. */
+  /** What it was accepted as; null when that is no category. */
+  categoryId: number | null;
+  /** Null when there is no store to remember anything for, or nothing was decided about it. */
   nextTime: NextChoice | null;
   /** The server's time. */
   at: string;
@@ -132,6 +133,28 @@ function askLine(key: string, line: ReviewLine | null, filed: readonly FiledGrou
     waiting,
     totalCents: rows.reduce((sum, one) => sum + one.row.amountCents, 0),
   };
+}
+
+/** These groups without these purchases, for when one is answered again or waits again. */
+export function withoutRows(groups: readonly FiledGroup[], rowIds: readonly number[]): FiledGroup[] {
+  return groups.flatMap((group) => {
+    const rows = group.rows.filter((row) => !rowIds.includes(row.id));
+    return rows.length === group.rows.length ? [group] : rows.length === 0 ? [] : [{ ...group, rows }];
+  });
+}
+
+/** Where a purchase waits on the page. */
+export interface Spot {
+  row: ReviewRow;
+  line: { where: 'check'; key: string; name: string } | ({ where: 'ask' } & AskLine);
+}
+
+/** Every purchase that waits here now. */
+export function spotsOf(view: ReviewView): [number, Spot][] {
+  return [
+    ...view.check.flatMap(({ key, name, rows }) => rows.map((row): [number, Spot] => [row.id, { row, line: { where: 'check', key, name } }])),
+    ...view.ask.flatMap((line) => line.waiting.map((row): [number, Spot] => [row.id, { row, line: { where: 'ask', ...line } }])),
+  ];
 }
 
 export function choiceOf(line: ReviewLine): NextChoice {

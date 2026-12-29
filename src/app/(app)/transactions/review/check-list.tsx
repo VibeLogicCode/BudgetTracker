@@ -282,17 +282,18 @@ const CheckRow = memo(function CheckRow({
         </span>
       ) : null}
       {open ? (
-        // Even columns, two on a phone. A date from another year may need a second line for its figure.
-        <ul className="col-start-2 -col-end-1 mt-0.5 mb-2 grid grid-cols-2 gap-x-4 gap-y-0.5 rounded-md bg-canvas px-3 py-2 sm:grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] sm:gap-x-8">
+        // Even columns, one on a phone. A date from another year may need a second line for its figure.
+        <ul className="col-start-2 -col-end-1 mt-0.5 mb-2 grid grid-cols-1 gap-x-4 gap-y-0.5 rounded-md bg-canvas px-3 py-2 sm:grid-cols-[repeat(auto-fill,minmax(12.5rem,1fr))] sm:gap-x-8">
           {line.rows.map((row) => (
             <li key={row.id}>
               <button
                 type="button"
                 onClick={() => onOpen(row.id)}
-                className="flex min-h-11 w-full flex-wrap content-center items-baseline gap-x-2 text-left text-sm text-muted underline-offset-3 hover:text-accent-text hover:underline sm:min-h-7"
+                className="group/purchase flex min-h-11 w-full flex-wrap content-center items-baseline gap-x-3 text-left text-sm text-muted sm:min-h-7"
               >
                 <span className="tabnum">{dayLabel(row.date, today)}</span>{' '}
-                <span className="ml-auto font-medium text-ink tabnum">{money(row.amountCents)}</span>
+                <span className="ml-auto font-medium text-ink tabnum">{money(row.amountCents)}</span>{' '}
+                <span className="font-medium text-accent-text underline-offset-3 group-hover/purchase:underline">Edit</span>
               </button>
             </li>
           ))}

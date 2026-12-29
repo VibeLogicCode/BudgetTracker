@@ -20,6 +20,7 @@ const actions = vi.hoisted(() => ({
   undoKeep: vi.fn(),
   undoDrop: vi.fn(),
   loadPanel: vi.fn(),
+  saved: vi.fn(),
 }));
 vi.mock('@/app/(app)/transactions/review/review-actions', () => ({
   fileReviewAction: actions.file,
@@ -41,10 +42,10 @@ vi.mock('@/app/(app)/transactions/actions', () => ({
 }));
 vi.mock('@/app/(app)/transactions/row-actions', () => ({ loadPanelAction: actions.loadPanel }));
 vi.mock('@/app/(app)/transactions/transaction-panel', () => ({
-  TransactionPanel: ({ rowId, onChanged, onClose }: { rowId: number; onChanged: () => void; onClose: () => void }) => (
+  TransactionPanel: ({ rowId, onChanged, onClose }: { rowId: number; onChanged: (...saved: unknown[]) => void; onClose: () => void }) => (
     <aside aria-label="Panel">
       Purchase {rowId}
-      <button type="button" onClick={onChanged}>
+      <button type="button" onClick={() => onChanged(...(actions.saved() ?? []))}>
         Panel saved
       </button>
       <button type="button" onClick={onClose}>
@@ -152,6 +153,7 @@ beforeEach(() => {
   for (const action of [actions.undo, actions.person, actions.next, actions.confirmPair, actions.dismissPair, actions.keepBoth, actions.dropOne]) {
     action.mockReset().mockResolvedValue({ at: FILED_AT });
   }
+  actions.saved.mockReset();
   for (const action of [actions.undoNo, actions.undoKeep, actions.undoDrop]) action.mockReset().mockResolvedValue({ at: UNDONE_AT });
 });
 afterEach(() => {
@@ -244,7 +246,7 @@ describe('the list to check', () => {
     expect(store.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(store);
     expect(store.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'Mar 2 −$19.00' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mar 2 −$19.00 Edit' }));
     expect(screen.getByRole('complementary', { name: 'Panel' }).textContent).toContain('Purchase 2');
   });
 
@@ -387,7 +389,7 @@ describe('after Accept', () => {
     await press('Accept 1');
     act(() => void vi.advanceTimersByTime(16 * 60_000));
     await press('Edit Corner Bistro');
-    const now = { transfer: false, parts: [], categoryId: SHOPPING, personId: ALEX, store: { key: 'Corner Bistro', nextTime: { mode: 'ask' } } };
+    const now = { transfer: false, parts: [], paysLoan: null, waiting: false, categoryId: SHOPPING, personId: ALEX, store: { key: 'Corner Bistro', nextTime: { mode: 'ask' } } };
     actions.loadPanel.mockResolvedValueOnce({ row: now });
     await press('Panel saved');
     expect(screen.getByText(/as Shopping/, { selector: 'p' })).toBeDefined();
@@ -522,6 +524,86 @@ describe('stores that ask', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show 10 more' }));
     expect(within(block()).getAllByRole('combobox', { name: /^Person for/ })).toHaveLength(60);
     expect(chosen('File all from Amazon')).toBe('File all 60 as…');
+  });
+});
+
+describe('Edit, and what is answered beside the list', () => {
+  const store = () => asking('Amazon', [row({ amountCents: -2500 }), row({ amountCents: -4100, date: '2026-03-05' }), row({ amountCents: -900, date: '2026-03-01' })]);
+  const block = () => screen.getByRole('group', { name: 'Amazon' });
+  const now = (over: object = {}) => ({ transfer: false, parts: [], paysLoan: null, waiting: false, categoryId: null, personId: null, store: null, ...over });
+  /** The panel saved something: the change, and the purchase before and after it. */
+  const saves = (over: object, changeId = 205, before: object = { waiting: true }) =>
+    actions.saved.mockReturnValueOnce([{ ok: true, message: 'Saved', changeIds: [changeId], at: FILED_AT, row: now(over) }, before]);
+
+  it('is on every purchase of a store that asks, filed or not, and the date is only a date', async () => {
+    vi.useFakeTimers({ now: new Date(READ_AT) });
+    show({ ask: [store()] });
+    const edits = () => within(block()).getAllByRole('button', { name: /^Edit / }).map((one) => one.getAttribute('aria-label'));
+    const all = ['Edit −$25.00 on Mar 9', 'Edit −$41.00 on Mar 5', 'Edit −$9.00 on Mar 1'];
+    expect(edits()).toEqual(all);
+    expect(screen.getByText('Mar 5').tagName).toBe('SPAN');
+    await press('Groceries: −$25.00 on Mar 9');
+    expect(edits()).toEqual(all);
+    // Once Undo has run out, the same one Edit is still there.
+    act(() => void vi.advanceTimersByTime(16 * 60_000));
+    expect(within(block()).queryByRole('button', { name: /^Undo/ })).toBeNull();
+    expect(edits()).toEqual(all);
+    await press('Edit −$41.00 on Mar 5');
+    expect(screen.getByRole('complementary', { name: 'Panel' }).textContent).toContain('Purchase 2');
+  });
+
+  it('keeps the line whether the page or the answer arrives first', async () => {
+    const asks = store();
+    const bistro = line('Corner Bistro', {}, [row({ amountCents: -6998 }), row()]);
+    const { reread } = show({ ask: [asks], check: [bistro] });
+    await press(/^Corner Bistro/);
+    await press('Mar 9 −$69.98 Edit');
+    // The page was read again, without the purchase, before the panel had its answer.
+    reread({ ask: [asks], check: [{ ...bistro, rows: bistro.rows.slice(1), totalCents: -1250 }] });
+    saves({ paysLoan: 'Car loan' });
+    await press('Panel saved');
+    expect(screen.getByRole('region', { name: 'Filed just now' }).querySelector('p')?.textContent).toBe('Filed Corner Bistro, −$69.98 as part of Car loan');
+    expect(screen.queryByRole('combobox', { name: /^Next time for Corner Bistro, filed/ })).toBeNull();
+    expect(spoken()[0]).toBe('Filed −$69.98 from Corner Bistro as part of Car loan.');
+    expect(tick('Include Corner Bistro').checked).toBe(true);
+    await press('Undo Corner Bistro');
+    expect(actions.undo).toHaveBeenCalledExactlyOnceWith({ changeIds: [205], withLater: true });
+  });
+
+  it('makes no line of a note, a payment of a bill, or a purchase that was not waiting', async () => {
+    show({ ask: [store()] });
+    await press('Edit −$25.00 on Mar 9');
+    saves({ waiting: true });
+    await press('Panel saved');
+    saves({ categoryId: SHOPPING }, 206, { waiting: false });
+    await press('Panel saved');
+    await press('Panel saved');
+    expect(block().textContent).toContain('3 purchases');
+    expect(actions.loadPanel).not.toHaveBeenCalled();
+  });
+
+  it('is counted with the ones filed here, and two of one store have a line each', async () => {
+    const [first, second] = [row({ amountCents: -6998 }), row({ amountCents: -1250 })];
+    show({ ask: [store()], check: [line('Corner Bistro', {}, [first, second])] });
+    await press('Groceries: −$25.00 on Mar 9');
+    await press('Edit −$41.00 on Mar 5');
+    saves({ parts: [{}, {}] });
+    await press('Panel saved');
+    expect(block().textContent).toContain('2 of 3 filed');
+    expect(block().textContent).toContain('Filed as a split');
+
+    await press(/^Corner Bistro/);
+    await press('Mar 9 −$69.98 Edit');
+    saves({ transfer: true }, 206);
+    await press('Panel saved');
+    await press('Mar 9 −$12.50 Edit');
+    saves({ categoryId: SHOPPING, store: { key: 'Corner Bistro', nextTime: { mode: 'file', categoryId: SHOPPING } } }, 207);
+    await press('Panel saved');
+    expect(screen.getAllByRole('button', { name: /^Undo Corner Bistro/ }).map((one) => one.getAttribute('aria-label'))).toEqual([
+      'Undo Corner Bistro, −$12.50',
+      'Undo Corner Bistro, −$69.98',
+    ]);
+    expect(chosen('Next time for Corner Bistro, −$12.50, filed')).toBe('File as Shopping');
   });
 });
 

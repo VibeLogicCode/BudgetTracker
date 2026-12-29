@@ -28,8 +28,8 @@ export interface TransactionPanelProps {
   /** The name the list already shows, for the moment before the rest arrives. */
   title?: string;
   onClose: () => void;
-  /** After every save and undo, with what came of it, for a page whose own list has to follow. */
-  onChanged?: (saved?: SavedRow) => void;
+  /** After every save and undo, with what came of it and how it read before, for a page whose own list has to follow. */
+  onChanged?: (saved?: SavedRow, before?: PanelData | null) => void;
   /** After it is deleted; the panel has closed by then. */
   onDeleted?: (name: string) => void;
   /** Read it again when this changes, for a list that changes the same row itself. */
@@ -86,7 +86,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
     setRow((now) => (now === null ? null : { ...now, ...choice }));
     setSaid({ kind: 'saving' });
     const done = await send().catch(() => ({ ok: false as const, error: NO_ANSWER }));
-    if (done.ok) onChanged?.(done);
+    if (done.ok) onChanged?.(done, before);
     if (mine !== turn.current) return;
     if (!done.ok) {
       setRow(before);

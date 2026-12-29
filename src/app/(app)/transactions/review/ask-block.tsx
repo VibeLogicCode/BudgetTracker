@@ -14,8 +14,9 @@ import { plural, which } from './words';
 /** As many rows as a person works through before asking for more; a store can have hundreds. */
 const SHOWN = 25;
 
+/** Date, person, Edit and amount on one line with the answer under them; from 54rem of room, all of it on one. */
 const ROW =
-  'grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 @min-[54rem]:min-h-13 @min-[54rem]:grid-cols-[3.875rem_7.5rem_minmax(0,1fr)_6rem] @min-[54rem]:gap-x-3.5';
+  'grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 @min-[54rem]:min-h-13 @min-[54rem]:grid-cols-[3.875rem_7.5rem_minmax(0,1fr)_auto_minmax(6rem,auto)] @min-[54rem]:gap-x-3.5';
 
 /** One store that asks, one raised block: its purchases are rows in it and stay in place once filed. */
 export function AskBlock({
@@ -130,14 +131,7 @@ function Purchase({
   const together = filed?.rows.length ?? 0;
   return (
     <>
-      <button
-        type="button"
-        onClick={() => onOpen(row.id)}
-        aria-label={`${dayLabel(row.date, today)}, ${money(row.amountCents)}: open`}
-        className="min-h-11 text-left text-sm text-muted underline-offset-3 hover:text-accent-text hover:underline sm:min-h-0"
-      >
-        {dayLabel(row.date, today)}
-      </button>
+      <span className="text-sm text-muted">{dayLabel(row.date, today)}</span>
       <PersonSelect
         label={`Person for ${about}`}
         value={filed === null && drafted !== undefined ? drafted : row.personId}
@@ -147,7 +141,7 @@ function Purchase({
         }
         className="w-auto max-w-full justify-self-start @min-[54rem]:w-full"
       />
-      <span className="col-start-3 row-start-1 text-right font-semibold tabnum @min-[54rem]:col-start-4">{money(row.amountCents)}</span>
+      <span className="col-start-4 row-start-1 text-right font-semibold tabnum @min-[54rem]:col-start-5">{money(row.amountCents)}</span>
       <div className="col-span-full flex min-w-0 flex-wrap items-center gap-2 @min-[54rem]:col-span-1 @min-[54rem]:col-start-3 @min-[54rem]:row-start-1">
         {filed === null ? (
           <>
@@ -193,14 +187,18 @@ function Purchase({
               >
                 {together > 1 ? `Undo all ${together}` : 'Undo'}
               </button>
-            ) : (
-              <button type="button" aria-label={`Edit ${about}`} onClick={() => onOpen(row.id)} className={buttonClass('secondary', 'sm')}>
-                Edit
-              </button>
-            )}
+            ) : null}
           </>
         )}
       </div>
+      <button
+        type="button"
+        aria-label={`Edit ${about}`}
+        onClick={() => onOpen(row.id)}
+        className={buttonClass('text', 'sm', 'col-start-3 row-start-1 max-sm:min-w-11 @min-[54rem]:col-start-4')}
+      >
+        Edit
+      </button>
     </>
   );
 }

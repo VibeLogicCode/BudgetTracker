@@ -37,6 +37,12 @@ export function ReviewTab({ data, people, categories }: { data: ReviewData; peop
 
   const { check, ask } = review.view;
   const { note, noteUndo } = review;
+  /** An answer given in the panel took its button away from the list; the keyboard goes on at the new line. */
+  const closePanel = () => {
+    const line = review.view.filed.find((group) => group.rows.some((row) => row.id === openId));
+    if (line !== undefined && review.canUndo(line)) focusSoon([`undo:${line.changeId}`, 'undo-all']);
+    setOpenId(null);
+  };
   const left = check.length + ask.filter((line) => line.waiting.length > 0).length + decide.left;
 
   return (
@@ -117,8 +123,9 @@ export function ReviewTab({ data, people, categories }: { data: ReviewData; peop
           <TransactionPanel
             rowId={openId}
             version={review.round}
-            onClose={() => setOpenId(null)}
-            onChanged={() => void review.reread(openId)}
+            undone={review.undone}
+            onClose={closePanel}
+            onChanged={(saved, before) => void review.follow(openId, saved, before)}
           />
         )}
       </div>

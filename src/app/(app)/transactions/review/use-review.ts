@@ -3,21 +3,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReviewRow } from '@/lib/review';
 import { money, NO_ANSWER } from '../words';
+import type { PanelData, SavedRow } from '../row-types';
 // Relative, not `@/`: the client-bundle guard cannot tell a 'use server' file from a database module.
 import { loadPanelAction } from '../row-actions';
 import { fileReviewAction, setReviewNextTimeAction, setReviewPersonAction, undoReviewAction } from './review-actions';
 import { UNDO_FOR_MS, type FileItem, type Refused, type ReviewData, type ReviewLine } from './types';
 import {
   categoryOf,
+  filedAs,
   hasStore,
   isIncluded,
   reviewView,
+  spotsOf,
+  withoutRows,
   type AskLine,
   type Draft,
   type FiledGroup,
   type FiledRow,
   type NextChoice,
   type Pin,
+  type Spot,
 } from './view';
 import { lateWords, plural } from './words';
 
@@ -69,9 +74,18 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
   const [clock, setClock] = useState(0);
   /** Counts what was done here, so a purchase open beside the list is read again. */
   const [round, setRound] = useState(0);
+  /** The changes taken back here, so the panel beside the list stops offering their Undo. */
+  const [undone, setUndone] = useState<ReadonlySet<number>>(new Set());
   const flying = useRef(new Set<string>());
 
   const view = useMemo(() => reviewView(data, { filed, answered, pins }), [data, filed, answered, pins]);
+  // Where each purchase last waited: a save in the panel can be answered after the page was read without it.
+  const spots = useRef(new Map<number, Spot>());
+  const standing = useRef(view.standing);
+  useEffect(() => {
+    for (const [id, spot] of spotsOf(view)) spots.current.set(id, spot);
+    standing.current = view.standing;
+  }, [view]);
 
   // Undo gives way to Edit when its 15 minutes are over, also on a page nobody touches.
   const watching = filed.length > 0;
@@ -141,7 +155,7 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
           },
         ];
       });
-    setFiled((before) => [...groups, ...before]);
+    setFiled((before) => [...groups, ...withoutRows(before, [...partOf.keys()])]);
     setAnswered((before) => ({ ...before, ...Object.fromEntries([...partOf.keys()].map((id) => [id, answer.at])) }));
     setDrafts((before) => omit(before, place === 'check' ? parts.map((part) => part.key) : []));
     const late = answer.skipped > 0 ? lateWords(answer.skipped) : null;
@@ -208,6 +222,7 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
       return;
     }
     const rows = groups.flatMap((group) => group.rows);
+    setUndone((before) => new Set([...before, ...changeIds]));
     setFiled((before) => before.filter((group) => !changeIds.includes(group.changeId)));
     setAnswered((before) => omit(before, rows.map((row) => row.id)));
     setDrafts((before) => ({
@@ -257,25 +272,64 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
 
   const setAskNext = (line: AskLine, choice: NextChoice) => setNext(line.key, choice, `ask:${line.key}`, (next) => pin(line, next), line.nextTime);
 
-  /** Something was changed beside the list: a filed line says what is true now. */
-  const reread = async (rowId: number) => {
-    if (!filed.some((group) => group.rows.some((row) => row.id === rowId))) return;
-    const answer = await loadPanelAction(rowId).catch(() => null);
-    if (answer === null) return;
-    const now = 'row' in answer ? answer.row : null;
-    setFiled((before) =>
-      before.map((group) => {
-        const next = now?.store?.nextTime;
-        const rows = group.rows.flatMap((row): FiledRow[] => {
-          if (row.id !== rowId) return [row];
-          if (now === null) return [];
-          const became = now.transfer ? 'a transfer' : now.parts.length > 0 ? 'a split' : undefined;
-          return [{ ...row, categoryId: now.categoryId, personId: now.personId, became }];
-        });
-        const nextTime = now?.store?.key !== group.key || next === undefined || next.mode === 'unset' ? group.nextTime : next.mode === 'ask' ? 'ask' : next.categoryId;
-        return { ...group, rows, nextTime };
-      }),
-    );
+  /**
+   * Something was saved or taken back in the panel beside the list. A filed line says what is true
+   * now; a purchase that was waiting and got its answer there becomes a line with Undo like any other.
+   */
+  const follow = async (rowId: number, saved?: SavedRow, before?: PanelData | null) => {
+    const group = standing.current.find((one) => one.rows.some((row) => row.id === rowId));
+    let now = saved?.row;
+    if (now === undefined) {
+      if (group === undefined) return;
+      const answer = await loadPanelAction(rowId).catch(() => null);
+      if (answer === null) return;
+      now = 'row' in answer ? answer.row : null;
+    }
+
+    if (now === null || now.waiting) {
+      if (group === undefined) return;
+      setFiled((all) => withoutRows(all, [rowId]));
+      if (now !== null) setAnswered((all) => omit(all, [rowId]));
+      if (group.rows.length === 1) setNote((said) => (said?.undo.includes(group.changeId) === true ? null : said));
+      return;
+    }
+
+    const { categoryId, personId, store } = now;
+    const became = now.transfer ? 'a transfer' : now.parts.length > 0 ? 'a split' : now.paysLoan === null ? undefined : `part of ${now.paysLoan}`;
+    const next = store === null || store.nextTime.mode === 'unset' ? null : store.nextTime.mode === 'ask' ? 'ask' : store.nextTime.categoryId;
+    if (group !== undefined) {
+      setFiled((all) =>
+        all.map((one) => ({
+          ...one,
+          rows: one.rows.map((row): FiledRow => (row.id === rowId ? { ...row, categoryId, personId, became } : row)),
+          nextTime: store?.key === one.key && next !== null && one.nextTime !== null ? next : one.nextTime,
+        })),
+      );
+      return;
+    }
+
+    const changeId = saved?.changeIds[0];
+    const spot = spots.current.get(rowId);
+    if (saved === undefined || changeId === undefined || spot === undefined || before?.waiting !== true) return;
+    const { line } = spot;
+    const row: FiledRow = { ...spot.row, categoryId, personId, became };
+    if (line.where === 'ask') pin(line, store?.key === line.key ? (next ?? line.nextTime) : line.nextTime);
+    setFiled((all) => [
+      {
+        changeId,
+        key: line.key,
+        name: line.name,
+        where: line.where,
+        rows: [row],
+        categoryId,
+        nextTime: line.where === 'ask' || became !== undefined || store?.key !== line.key ? null : next,
+        at: saved.at,
+        until: Date.now() + UNDO_FOR_MS,
+      },
+      ...withoutRows(all, [rowId]),
+    ]);
+    setAnswered((all) => ({ ...all, [rowId]: saved.at }));
+    setNote({ text: `Filed ${money(row.amountCents)} from ${line.name} as ${filedAs([row], categoryName)}.`, undo: [changeId] });
   };
 
   const edit = useCallback((key: string, change: Draft) => setDrafts((before) => ({ ...before, [key]: { ...before[key], ...change } })), []);
@@ -317,7 +371,8 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     setFiledNext,
     setAskNext,
     setRowPerson,
-    reread,
+    follow,
+    undone,
     edit,
     editMany,
     clearFiled,

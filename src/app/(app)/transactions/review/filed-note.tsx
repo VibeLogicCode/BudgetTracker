@@ -91,13 +91,16 @@ function FiledLine({
   onOpen: (rowId: number) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { name, rows, categoryId } = group;
-  const choices = [...new Set([categoryId, ...(typeof group.nextTime === 'number' ? [group.nextTime] : [])])];
+  const { rows, categoryId } = group;
+  const amount = money(rows[0]?.amountCents ?? 0);
+  // Two purchases of one store can each have a line, answered one at a time.
+  const name = review.view.filed.some((one) => one !== group && one.key === group.key) ? `${group.name}, ${amount}` : group.name;
+  const choices = [...new Set([categoryId, group.nextTime])].filter((one) => typeof one === 'number');
   return (
     <div className={LINE}>
       <p className="min-w-0 flex-1 basis-0 wrap-anywhere sm:basis-48">
-        <span className="font-semibold text-positive">Filed</span> <b className="font-semibold">{name}</b>,{' '}
-        {rows.length > 1 ? plural(rows.length, 'purchase') : <span className="tabnum">{money(rows[0]?.amountCents ?? 0)}</span>} as {filedAs(rows, nameOf)}
+        <span className="font-semibold text-positive">Filed</span> <b className="font-semibold">{group.name}</b>,{' '}
+        {rows.length > 1 ? plural(rows.length, 'purchase') : <span className="tabnum">{amount}</span>} as {filedAs(rows, nameOf)}
       </p>
       {/* On a phone the two answers wait behind one tap, so the line stays a line. */}
       <button
