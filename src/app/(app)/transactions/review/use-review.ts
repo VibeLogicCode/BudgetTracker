@@ -13,6 +13,7 @@ import {
   filedAs,
   hasStore,
   isIncluded,
+  partlyOf,
   personOf,
   reviewView,
   spotsOf,
@@ -363,13 +364,20 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     }
 
     const { categoryId, personId, store } = now;
-    const became = now.transfer ? 'a transfer' : now.parts.length > 0 ? 'a split' : now.paysLoan === null ? undefined : `part of ${now.paysLoan}`;
+    const partly = now.partly ?? undefined;
+    const became = now.transfer
+      ? 'a transfer'
+      : now.divided && partly === undefined
+        ? 'a split'
+        : now.paysLoan === null
+          ? undefined
+          : `part of ${now.paysLoan}`;
     const next = store === null || store.nextTime.mode === 'unset' ? null : store.nextTime.mode === 'ask' ? 'ask' : store.nextTime.categoryId;
     if (group !== undefined) {
       setFiled((all) =>
         all.map((one) => ({
           ...one,
-          rows: one.rows.map((row): FiledRow => (row.id === rowId ? { ...row, categoryId, personId, became } : row)),
+          rows: one.rows.map((row): FiledRow => (row.id === rowId ? { ...row, categoryId, personId, became, partly } : row)),
         })),
       );
       return;
@@ -379,7 +387,7 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
     const spot = spots.current.get(rowId);
     if (saved === undefined || changeId === undefined || spot === undefined || before?.waiting !== true) return;
     const { line } = spot;
-    const row: FiledRow = { ...spot.row, categoryId, personId, became };
+    const row: FiledRow = { ...spot.row, categoryId, personId, became, partly };
     if (line.where === 'ask') pin(line, store?.key === line.key ? (next ?? line.nextTime) : line.nextTime);
     setFiled((all) => [
       {
@@ -395,7 +403,8 @@ export function useReview(data: ReviewData, categoryName: (id: number) => string
       ...withoutRows(all, [rowId]),
     ]);
     setAnswered((all) => ({ ...all, [rowId]: saved.at }));
-    setNote({ text: `Filed ${money(row.amountCents)} from ${line.name} as ${filedAs([row], categoryName)}.`, undo: [changeId] });
+    const as = `${partlyOf([row]) === null ? '' : `${partly}, rest `}${filedAs([row], categoryName)}`;
+    setNote({ text: `Filed ${money(row.amountCents)} from ${line.name} as ${as}.`, undo: [changeId] });
   };
 
   const edit = useCallback((key: string, change: Draft) => {

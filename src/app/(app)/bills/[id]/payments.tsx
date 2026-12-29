@@ -75,7 +75,9 @@ export function Payments({
               </span>
               <b className="tabnum text-right font-semibold text-ink sm:order-last">
                 {loan !== undefined && !isLoanRepayment(loan, row.amountCents) ? '+' : ''}
-                {formatCents(amount)}
+                {formatCents(amount)}{' '}
+                {/* Only part of this transaction is on the loan. */}
+                {Math.abs(row.wholeCents) === amount ? null : <span className="block text-sm font-normal text-muted">of {formatCents(Math.abs(row.wholeCents))}</span>}
               </b>
               <ActionButton
                 action={unlinkLedgerTransactionAction}

@@ -98,13 +98,17 @@ export async function manualEntryAction(_prev: ActionState, formData: FormData):
   return { message: 'Transaction added.', rowId };
 }
 
-const splitPartSchema = z.object({
-  categoryId: z.number().int().positive(),
-  amountCents: z.number().int(),
-  note: z.string().trim().max(TRANSACTION_NOTE_MAX_CHARS).nullable().optional(),
-  /** Left out, a part belongs to whoever the transaction does. */
-  person: z.union([z.literal('follow'), z.literal('household'), z.number().int().positive()]).optional(),
-});
+const splitPartSchema = z
+  .object({
+    categoryId: z.number().int().positive().nullable(),
+    /** The loan it is a payment on. */
+    loanItemId: z.number().int().positive().nullable().optional(),
+    amountCents: z.number().int(),
+    note: z.string().trim().max(TRANSACTION_NOTE_MAX_CHARS).nullable().optional(),
+    /** Left out, a part belongs to whoever the transaction does. */
+    person: z.union([z.literal('follow'), z.literal('household'), z.number().int().positive()]).optional(),
+  })
+  .refine((part) => part.categoryId !== null || part.loanItemId != null);
 const splitPartsSchema = z.array(splitPartSchema).max(MAX_SPLIT_PARTS);
 
 /**
@@ -138,6 +142,7 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
   if (!partsParsed.success) return { error: 'Invalid split parts.' };
   const parts = partsParsed.data.map((part) => ({
     categoryId: part.categoryId,
+    loanItemId: part.loanItemId ?? null,
     amountCents: part.amountCents,
     note: part.note ?? null,
     person: part.person ?? ('follow' as const),
@@ -159,7 +164,7 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
     changeId = getDb().transaction(() => {
       const before = captureBefore({ rowIds: [row.id] });
       if (personId !== undefined) bulkSetAttribution([row.id], personId, at);
-      setTransactionSplits({ txnId: row.id, parts, userId: user.id });
+      setTransactionSplits({ txnId: row.id, parts, userId: user.id, viewer: user, at });
       const label = `${displayNameOf(row)}: ${parts.length === 0 ? 'no longer split' : `split into ${parts.length} parts`}`;
       return recordChange({ userId: user.id, kind: 'split', label, before, at });
     });

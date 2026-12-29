@@ -6,6 +6,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import { listCategories } from '@/lib/categories';
 import { setNextTime, storeMemory } from '@/lib/categorize/next-time';
 import { recentChanges } from '@/lib/changes';
+import { setLoanPart } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
 import { createWarrantyItem } from '@/lib/warranty/items';
 import { createItemType } from '@/lib/warranty/types';
@@ -62,7 +63,7 @@ function show() {
 }
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
 const press = async (name: string | RegExp) => act(async () => void fireEvent.click(button(name)));
-const pick = async (name: string, value: string) => act(async () => void fireEvent.change(screen.getByLabelText(name), { target: { value } }));
+const pick = async (name: string | RegExp, value: string) => act(async () => void fireEvent.change(screen.getByLabelText(name), { target: { value } }));
 const panel = () => screen.getByRole('complementary');
 const inPanel = async (name: string | RegExp) => act(async () => void fireEvent.click(within(panel()).getByRole('button', { name })));
 const openRow = async (name: string | RegExp) => {
@@ -103,8 +104,8 @@ const answers = [
     as: 'a split',
     give: async () => {
       await inPanel('Split…');
-      await pick('Category for part 1', String(h.category('Groceries')));
-      await pick('Category for part 2', String(h.category('Gifts')));
+      await pick(/^Category (or loan )?for part 1$/, String(h.category('Groceries')));
+      await pick(/^Category (or loan )?for part 2$/, String(h.category('Gifts')));
       await pick('Amount for part 1', '30');
       await pick('Amount for part 2', '39.98');
       await press('Save split');
@@ -212,6 +213,56 @@ describe.each(answers)('answered in the panel as $as', ({ as, give }) => {
       expect(chosen('Person', panel())).toBe('Sam');
     }
     expect([chosen('Person for −$69.98 on Mar 9'), chosen('Person for LAKE OUTFITTERS')]).toEqual(['Sam', 'Sam']);
+  });
+});
+
+describe('part of it on a loan', () => {
+  const only = async (amount: string) => {
+    await inPanel(/^(Only part…|Change how much is on)/);
+    await pick('How much of it', amount);
+    await inPanel('Save');
+  };
+
+  it('waits for the category of the rest, says so on its line, and reads part and rest once filed', async () => {
+    addedLoan = addItem('loan', 'Work expenses');
+    const id = h.add('LAKE OUTFITTERS', -6_998);
+    const { reread } = show();
+    await press(/^LAKE OUTFITTERS/);
+    await openRow('Mar 9 −$69.98 Edit');
+    await pick('Part of a bill or loan', `loan:${addedLoan}`);
+    await waitFor(() => expect(lines()).toEqual(['Filed LAKE OUTFITTERS, −$69.98 as part of Work expenses']));
+    reread();
+    // Paying back what the household owes needs a category, so this one gets it first.
+    await pick('Category', String(h.category('Gas')));
+    reread();
+    await only('20');
+    await waitFor(() => expect(lines()).toEqual(['Filed LAKE OUTFITTERS, −$69.98 as $20.00 on Work expenses, rest Gas']));
+    reread();
+    await pick('Category', String(h.category('Gifts')));
+    await waitFor(() => expect(lines()).toEqual(['Filed LAKE OUTFITTERS, −$69.98 as $20.00 on Work expenses, rest Gifts']));
+    expect(h.row(id)).toMatchObject({ categoryId: h.category('Gifts') });
+  });
+
+  it('is answered from the list like any other, in both kinds of line', async () => {
+    const work = createWarrantyItem({
+      name: 'Work expenses', vendor: null, model: null, serial: null, purchaseDate: '2026-01-05', warrantyMonths: null, isLifetime: false, priceCents: null,
+      transactionId: null, typeId: createItemType('Loan type', 'loan').id, notes: null, ownerUserId: h.alex.id, currentBalanceCents: 50_000, loanDirection: 'lent',
+    });
+    asks('CORNER MARKET');
+    const [listed, asked] = [h.add('ACME TOOLS INC', 222_000), h.add('CORNER MARKET', -6_998)];
+    for (const [txnId, amountCents] of [[listed, 12_000], [asked, 2_000]] as const) setLoanPart({ txnId, itemId: work, amountCents, viewer: h.alex, at: AT });
+    const { reread } = show();
+    // Folded, the line says it already.
+    expect(button(/^ACME TOOLS INC/).textContent).toContain('$120.00 on Work expenses');
+    await pick('Category for ACME TOOLS INC', String(h.category('Salary')));
+    await press('Accept 1');
+    await waitFor(() => expect(lines()).toEqual(['Filed ACME TOOLS INC, $2,220.00 as $120.00 on Work expenses, rest Salary']));
+    reread();
+    const block = () => screen.getByRole('group', { name: 'CORNER MARKET' });
+    expect(block().textContent).toContain('For the rest, after $20.00 on Work expenses.');
+    await pick('Category for −$69.98 on Mar 9', String(h.category('Groceries')));
+    await waitFor(() => expect(block().textContent).toContain('Filed as $20.00 on Work expenses, rest Groceries'));
+    expect([h.row(listed).categoryId, h.row(asked).categoryId]).toEqual([h.category('Salary'), h.category('Groceries')]);
   });
 });
 

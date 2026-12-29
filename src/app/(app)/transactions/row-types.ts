@@ -1,5 +1,6 @@
 import type { CategoryLike } from '@/lib/category-order';
 import type { SplitRow } from '@/lib/splits';
+import type { LoanDirection } from '@/lib/warranty/constants';
 
 /** What the transaction screens and their server actions say to each other. Types only, safe in the browser. */
 
@@ -26,6 +27,19 @@ export interface PanelLink {
   name: string;
   /** Which payment of a bill it is, `due Mar 3`. */
   detail: string | null;
+  /** How much of the transaction it takes, without its sign. */
+  cents: number;
+  /** What was owing on the loan before this paid it back, when that is less than the transaction. */
+  owedCents: number | null;
+}
+
+export interface PanelLoan extends Named {
+  direction: LoanDirection;
+}
+
+export interface PanelPart extends SplitRow {
+  /** The loan it is on, by name; `A loan` for somebody who cannot see it. */
+  loan: string | null;
 }
 
 export interface PanelDue {
@@ -56,7 +70,13 @@ export interface PanelData {
   personId: number | null;
   personName: string | null;
   note: string;
-  parts: SplitRow[];
+  parts: PanelPart[];
+  /** Divided by hand, so its parts are listed. False with one part on a loan: that still reads as one purchase. */
+  divided: boolean;
+  /** How much `categoryId` is about when parts take some of it, signed. Null without parts, or when each has its own answer. */
+  restCents: number | null;
+  /** What that leaves out: `$120.00 on Work expenses`. */
+  partly: string | null;
   store: PanelStore | null;
   /** Whether its store is a bill, or null when the question makes no sense here. */
   bill: BillAnswer | 'unset' | null;
@@ -65,7 +85,7 @@ export interface PanelData {
   links: PanelLink[];
   /** The loan it pays, when that and no category is what it was filed as. */
   paysLoan: string | null;
-  loans: Named[];
+  loans: PanelLoan[];
   dues: PanelDue[];
   categories: CategoryLike[];
   people: Named[];
@@ -101,9 +121,9 @@ export interface RowEditInput {
   note?: string;
 }
 
-/** What a transaction pays, or `unlink` to take that away again. */
+/** What a transaction pays, or `unlink` to take that away again. `amountCents`, without a sign, is for only part of it. */
 export type PartOf =
-  | { kind: 'loan'; itemId: number }
+  | { kind: 'loan'; itemId: number; amountCents?: number }
   | { kind: 'bill'; itemId: number; installmentId: number }
   | { kind: 'unlink'; itemId: number };
 

@@ -6,9 +6,9 @@ import { buttonClass } from '@/components/ui/Button';
 import { dayLabel } from '@/lib/dates';
 import { money } from '../words';
 import { SaidHere } from './check-list';
-import { PersonSelect, PickOnce } from './parts';
+import { FiledAs, PersonSelect, PickOnce } from './parts';
 import type { Review } from './use-review';
-import { filedAs, type AskLine, type AskRow } from './view';
+import type { AskLine, AskRow } from './view';
 import { plural, which } from './words';
 
 /** As many rows as a person works through before asking for more; a store can have hundreds. */
@@ -170,11 +170,12 @@ function Purchase({
             >
               {categories}
             </PickOnce>
+            {row.partly === undefined ? null : <span className="text-xs text-muted">For the rest, after {row.partly}.</span>}
           </>
         ) : (
           <>
             <span className="text-sm text-muted max-sm:flex-1">
-              Filed as <b className="font-semibold text-ink">{filedAs([row], nameOf)}</b>
+              Filed as <FiledAs rows={[row]} nameOf={nameOf} bold />
             </span>
             {review.canUndo(filed) ? (
               <button

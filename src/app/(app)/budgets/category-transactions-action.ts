@@ -8,7 +8,7 @@ import { isBounded } from '@/lib/categorize/amount-bounds';
 import { buildContext, categoryRuleThatFiled } from '@/lib/categorize/engine';
 import { alwaysAskRuleFor, listRules, type MatchType } from '@/lib/categorize/rules';
 import { isMonthKey } from '@/lib/dates';
-import { splitsForTransactions, type SplitRow } from '@/lib/splits';
+import { sharesOf, splitsForTransactions, type SplitRow } from '@/lib/splits';
 import { effectivePartPerson } from '@/lib/split-person';
 import { NOT_YOURS_ERROR, ownerScope } from '@/lib/auth/viewer';
 import { z } from '@/lib/zod';
@@ -27,6 +27,8 @@ export interface CategoryPanelRow extends CategoryTransactionRow {
    * it): every change to it is refused server-side, so the card offers none. True otherwise.
    */
   yours?: boolean;
+  /** v2.1.0. Some of it is on a loan and this is the rest, or what paying that loan was spent on. Nobody split it. */
+  onLoanInPart?: boolean;
   /** v1.63.0. The transaction's own person, for the split editor; null for Household and for a self viewer. */
   personName?: string | null;
 }
@@ -77,6 +79,8 @@ export async function categoryTransactionsAction(input: {
   // v1.63.0: the transaction's own person decides who may act on a row and whose parts a self viewer may read.
   const owners = transactionOwners([...new Set(rows.map((row) => row.id))]);
   const names = new Map(listAttributablePeople().map((person) => [person.id, person.name]));
+  const splitIds = [...new Set(rows.filter((row) => row.splitId !== null).map((row) => row.id))];
+  const shares = sharesOf(splitIds, user);
   const panelRows: CategoryPanelRow[] = rows.map((row) => {
     const owner = owners.get(row.id) ?? null;
     const yours = own === null || owner === own;
@@ -89,12 +93,12 @@ export async function categoryTransactionsAction(input: {
       // A self viewer never receives the whole of a charge that is someone else's.
       parentAmountCents: yours ? row.parentAmountCents : row.amountCents,
       yours,
+      onLoanInPart: shares.get(row.id)?.divided === false,
       personName: own === null && owner !== null ? (names.get(owner) ?? null) : null,
       filedBy: rule ? { ruleId: rule.id, pattern: rule.pattern, matchType: rule.matchType, bounded: isBounded(rule) } : null,
       alwaysAsked: alwaysAskRuleFor(row.normalizedMerchant, askRules) !== null,
     };
   });
-  const splitIds = [...new Set(rows.filter((row) => row.splitId !== null).map((row) => row.id))];
   const byTxn = splitsForTransactions(splitIds);
   // v1.63.0 (S4): a self viewer receives only the parts that are theirs.
   if (own !== null) {

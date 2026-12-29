@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
+import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { addItem } from '../helpers/items';
 import type { SessionUser } from '@/lib/auth/session';
 import { itemLedger, listLoanAnchors, listLoanRules, setLoanAnchor } from '@/lib/loans';
+import { setTransactionSplits } from '@/lib/splits';
 import { getWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
 import { SaidHere } from '@/components/ui/Said';
 import ItemPage from '@/app/(app)/bills/[id]/page';
@@ -138,6 +139,25 @@ describe('a loan page', () => {
     expect(t.sqlite.prepare('select date, amount_cents, account_id from transactions').all()).toEqual([
       { date: '2026-12-28', amount_cents: -2_145_00, account_id: chequing },
     ]);
+  });
+
+  it('says how much of a transaction is on it when that is not all', async () => {
+    const id = mortgage();
+    await open(id);
+    await record(id, '2145.00', '2026-11-03');
+    await record(id, '500.00', '2026-12-03');
+    const [first, second] = itemLedger(id, user).rows;
+    const spent = categoryIdByName(t.db, 'Groceries');
+    setTransactionSplits({
+      txnId: second!.txnId,
+      parts: [{ categoryId: spent, loanItemId: id, amountCents: -1_700_00 }, { categoryId: spent, amountCents: -445_00 }],
+      userId: alex,
+      viewer: user,
+    });
+    await reopen(id);
+    const amounts = within(screen.getByRole('region', { name: 'Payments' })).getAllByRole('listitem').map((row) => textOf(row.querySelector('b.text-right')));
+    expect(amounts).toEqual(['$500.00', '$1,700.00 of $2,145.00']);
+    expect(first!.amountCents).toBe(-500_00);
   });
 
   it('unlinks a payment and leaves the transaction', async () => {

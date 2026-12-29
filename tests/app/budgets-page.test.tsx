@@ -7,6 +7,7 @@ import { setRollover } from '@/lib/budgets';
 import { assignTransactionToLoan } from '@/lib/loans';
 import { setPersonalBudgets } from '@/lib/personal-budgets';
 import { PLACES } from '@/lib/places';
+import { setLoanPart, setTransactionSplits } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
 import { setBudgetCategory } from '@/lib/warranty/items';
 import { addItem } from '../helpers/items';
@@ -230,6 +231,19 @@ describe('the purchases of a row', () => {
     expect(await within(panel).findByText('−$12.50')).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('says what one was part of: a purchase partly on a loan, or a split', async () => {
+    const work = addItem('loan', { name: 'Work expenses', ownerUserId: h.alex.id, currentBalanceCents: 10_00, loanDirection: 'lent' });
+    const [partly, split] = [h.spend('Groceries', 50_00, { merchant: 'MAPLE GROCER' }), h.spend('Groceries', 12_00, { merchant: 'CORNER SHOP' })];
+    setLoanPart({ txnId: partly, itemId: work, amountCents: 40_00, viewer: h.alex });
+    const parts = ['Groceries', 'Coffee'].map((name) => ({ categoryId: h.category(name), amountCents: -6_00 }));
+    setTransactionSplits({ txnId: split, parts, userId: h.alex.id });
+    await h.open();
+    unfold('Food');
+    fireEvent.click(screen.getByRole('button', { name: 'Groceries' }));
+    const said = within(await purchases('Groceries')).getAllByRole('listitem').map(textOf);
+    expect(said).toEqual(expect.arrayContaining([expect.stringContaining('MAPLE GROCER, part of $50.00−$10.00'), expect.stringContaining('CORNER SHOP, part of a split−$6.00')]));
   });
 
   it('drops one that was deleted in the panel, and says so', async () => {

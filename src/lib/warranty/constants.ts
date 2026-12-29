@@ -263,6 +263,12 @@ export function countsInPartError(name: string): string {
   return `Part of it already counts on ${name}. Unlink it there first.`;
 }
 
+/** v2.1.0. Why this much of a transaction (both unsigned) cannot be on a loan, or null. The field and the save read the same. */
+export function loanPartProblem(amountCents: number | null, wholeCents: number): string | null {
+  if (amountCents === null || !Number.isInteger(amountCents) || amountCents <= 0) return 'Enter an amount above zero.';
+  return amountCents > wholeCents ? `The whole transaction is ${formatCents(wholeCents)}. Enter that or less.` : null;
+}
+
 /** Addendum A, ruling A7: the double-submit guard for the create-a-loan path only. */
 export const LOAN_ALREADY_LINKED_ERROR = 'That transaction is already assigned to a loan.';
 

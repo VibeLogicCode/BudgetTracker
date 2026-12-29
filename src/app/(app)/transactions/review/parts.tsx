@@ -3,6 +3,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { categorySelectOptions, type CategoryLike } from '@/lib/category-order';
 import type { Named } from '../row-types';
+import { filedAs, partlyOf, type FiledRow } from './view';
 
 /** Made once and handed to every select: the same elements, so 150 lists are not built again on each change. */
 export function categoryChoices(categories: CategoryLike[]): ReactNode {
@@ -29,6 +30,19 @@ export function personChoices(people: readonly Named[]): ReactNode {
       {person.name}
     </option>
   ));
+}
+
+/** What a filed line says these purchases are filed as; with part of one on a loan, that part and then the rest. */
+export function FiledAs({ rows, nameOf, bold = false }: { rows: readonly FiledRow[]; nameOf: (categoryId: number) => string; bold?: boolean }) {
+  const partly = partlyOf(rows);
+  const said = filedAs(rows, nameOf);
+  const strong = 'font-semibold text-ink';
+  if (partly === null) return bold ? <b className={strong}>{said}</b> : said;
+  return (
+    <>
+      <b className={strong}>{partly}</b>, rest <b className={strong}>{said}</b>
+    </>
+  );
 }
 
 /** Null is Shared. `mixed` shows only while nobody has picked one person for all of them. */

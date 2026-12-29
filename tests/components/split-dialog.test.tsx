@@ -101,3 +101,62 @@ describe('SplitDialog', () => {
     expect(archived('Category for part 1')).toEqual([]);
   });
 });
+
+describe('with loans', () => {
+  const LOANS = [
+    { id: 7, name: 'Car loan', direction: 'owed' as const },
+    { id: 8, name: 'Work expenses', direction: 'lent' as const },
+  ];
+  function show(amountCents: number, existing: SplitRow[] = []) {
+    const action = vi.fn();
+    render(
+      <SplitDialog
+        target={{ id: 9, merchant: 'ACME TOOLS INC', date: 'Mar 9', amountCents }}
+        existing={existing}
+        categories={CATEGORIES}
+        loans={LOANS}
+        people={PEOPLE}
+        action={action}
+        onClose={() => {}}
+      />,
+    );
+    return () => JSON.parse(String((action.mock.lastCall?.[0] as FormData).get('parts'))) as unknown;
+  }
+  const pick = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+  const amount = (n: number, value: string) => fireEvent.change(screen.getByRole('textbox', { name: `Amount for part ${n}` }), { target: { value } });
+
+  it('lists them above the categories, and sends a part on one with no category when it is only money moving', () => {
+    const sent = show(222_000);
+    const list = field('Category or loan for part 1');
+    expect(within(list).getAllByRole('option').map((one) => one.textContent)).toEqual(['Pick a category', 'Car loan', 'Work expenses', 'Groceries', 'Phone']);
+    pick('Category or loan for part 1', 'loan:8');
+    amount(1, '120');
+    // Money in pays nothing back that the household owes.
+    pick('Category or loan for part 2', 'loan:7');
+    expect(screen.queryByRole('combobox', { name: /was spent on$/ })).toBeNull();
+    pick('Category or loan for part 2', '1');
+    amount(2, '2100');
+    fireEvent.click(save());
+    expect(sent()).toEqual([
+      { categoryId: null, loanItemId: 8, amountCents: 12_000, note: null, person: 'follow' },
+      { categoryId: 1, amountCents: 210_000, note: null, person: 'follow' },
+    ]);
+  });
+
+  it('asks what a repayment was spent on, and does not keep a category from before it was one', () => {
+    const sent = show(-50_000, [
+      { id: 1, txnId: 9, categoryId: 2, amountCents: -40_000, note: null, personSet: false, attributedUserId: null },
+      { id: 2, txnId: 9, categoryId: 1, amountCents: -10_000, note: null, personSet: false, attributedUserId: null },
+    ]);
+    pick('Category or loan for part 1', 'loan:7');
+    expect(field('What part 1 was spent on').value).toBe('');
+    expect([save().disabled, screen.queryByText('Pick a category too. Paying back a loan is spending.') === null]).toEqual([true, false]);
+    pick('What part 1 was spent on', '2');
+    expect(save().disabled).toBe(false);
+    fireEvent.click(save());
+    expect(sent()).toEqual([
+      { categoryId: 2, loanItemId: 7, amountCents: -40_000, note: null, person: 'follow' },
+      { categoryId: 1, amountCents: -10_000, note: null, person: 'follow' },
+    ]);
+  });
+});

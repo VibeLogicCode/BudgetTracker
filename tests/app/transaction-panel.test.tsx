@@ -5,7 +5,7 @@ import { household, type Household } from '../helpers/ledger';
 import type { SessionUser } from '@/lib/auth/session';
 import type { Viewer } from '@/lib/auth/viewer';
 import { setNextTime } from '@/lib/categorize/next-time';
-import { setTransactionSplits } from '@/lib/splits';
+import { setLoanPart, setTransactionSplits } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
 import { createWarrantyItem } from '@/lib/warranty/items';
 import { createItemType } from '@/lib/warranty/types';
@@ -65,7 +65,10 @@ async function savesAndUndoes(change: () => void, after: () => void, before: () 
   before();
 }
 
-function addItem(kind: 'loan' | 'bill', name: string, currentBalanceCents: number | null = null): number {
+/** Each loan or bill it is on, as its line reads. */
+const linked = () => [...(screen.getByRole('heading', { name: 'Part of' }).nextElementSibling?.children ?? [])].map((one) => one.textContent);
+
+function addItem(kind: 'loan' | 'bill', name: string, currentBalanceCents: number | null = null, loanDirection: 'owed' | 'lent' = 'owed'): number {
   return createWarrantyItem({
     name,
     vendor: null,
@@ -80,6 +83,7 @@ function addItem(kind: 'loan' | 'bill', name: string, currentBalanceCents: numbe
     notes: null,
     ownerUserId: h.alex.id,
     currentBalanceCents,
+    loanDirection,
   });
 }
 
@@ -325,20 +329,147 @@ describe('TransactionPanel', () => {
     expect(screen.queryByLabelText('Also part of')).toBeNull();
   });
 
-  it('says a loan counts the whole of a split purchase', async () => {
+  it('says what counts of a split purchase on a loan: all of it, and its dialog is the way to put one part there', async () => {
     const { add, category, alex } = h;
     const car = addItem('loan', 'Car loan', 900_000);
-    const [whole, split] = [add('MAPLE AUTO FIN', -50_000), add('MAPLE AUTO FIN', -50_000)];
+    const split = add('MAPLE AUTO FIN', -50_000);
     const parts = [20_000, 30_000].map((cents) => ({ categoryId: category('Gifts'), amountCents: -cents }));
     setTransactionSplits({ txnId: split, parts, userId: alex.id });
-    const hint = 'A loan counts the whole $500.00, not one part.';
-    const { rerender } = await open(whole);
-    expect(screen.queryByText(hint)).toBeNull();
-    rerender(<TransactionPanel rowId={split} onClose={() => {}} />);
-    await screen.findByText(hint);
+    await open(split);
     pick('Part of a bill or loan', `loan:${car}`);
-    await screen.findByRole('button', { name: 'Unlink from Car loan' });
-    expect(screen.getByText(hint)).toBeTruthy();
+    await screen.findByText('Counts the whole $500.00.');
+    expect(screen.queryByRole('button', { name: 'Only part…' })).toBeNull();
+
+    press('Change the split…');
+    pick('Category or loan for part 1', `loan:${car}`);
+    // It was spent on something too, and says so before it can be saved.
+    expect(screen.getByText('Pick a category too. Paying back a loan is spending.')).toBeTruthy();
+    expect(button('Save split').disabled).toBe(true);
+    pick('What part 1 was spent on', category('Gas'));
+    press('Save split');
+    await screen.findByText('Saved');
+    expect(screen.getByRole('heading', { name: 'Split into parts' }).nextElementSibling?.textContent).toBe('Car loan, Gas−$200.00Gifts−$300.00');
+    expect(linked()).toEqual(['Car loan, $200.00 of $500.00Unlink']);
+  });
+
+  it('only part of it on a loan: one field, and it still reads as one purchase', async () => {
+    const work = addItem('loan', 'Work expenses', 12_000, 'lent');
+    const id = h.add('ACME TOOLS INC', 222_000);
+    await open(id);
+    pick('Part of a bill or loan', `loan:${work}`);
+    await screen.findByText('Counts the whole $2,220.00.');
+    expect(linked()).toEqual(['Work expensesUnlinkCounts the whole $2,220.00.Only part…']);
+
+    press('Only part…');
+    // What was owing, and the keyboard is in it.
+    expect(field('How much of it').value).toBe('120.00');
+    expect(document.activeElement).toBe(field('How much of it'));
+    for (const [typed, problem] of [['0', 'Enter an amount above zero.'], ['', 'Enter an amount above zero.'], ['2,220.01', 'The whole transaction is $2,220.00. Enter that or less.']] as const) {
+      fireEvent.change(field('How much of it'), { target: { value: typed } });
+      press('Save');
+      expect((await screen.findByRole('alert')).textContent).toBe(problem);
+      expect(linked()[0]).toContain('Counts the whole $2,220.00.');
+    }
+    fireEvent.change(field('How much of it'), { target: { value: '120' } });
+    press('Save');
+    await screen.findByText('For the other $2,100.00.');
+    expect(linked()).toEqual(['Work expenses, $120.00 of $2,220.00Change…Unlink']);
+    expect(screen.queryByLabelText('How much of it')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Split into parts' })).toBeNull();
+    expect(screen.queryByLabelText('Also part of')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Kind' })).toBeNull();
+    // The rest still wants its category.
+    expect(field('Category').options[0]?.text).toBe('Needs a category');
+    expect(screen.getByText('Waiting in Review')).toBeTruthy();
+    pick('Category', h.category('Salary'));
+    await screen.findByText('Filed by hand');
+    expect(screen.getByText('For the other $2,100.00.')).toBeTruthy();
+
+    // Another amount, and all of it is a link of the whole again.
+    press('Change how much is on Work expenses');
+    expect(field('How much of it').value).toBe('120.00');
+    fireEvent.change(field('How much of it'), { target: { value: '150.00' } });
+    press('Save');
+    await screen.findByText('For the other $2,070.00.');
+    press('Undo');
+    await screen.findByText('For the other $2,100.00.');
+    press('Change how much is on Work expenses');
+    fireEvent.change(field('How much of it'), { target: { value: '2220' } });
+    press('Save');
+    await screen.findByText('Counts the whole $2,220.00.');
+    press('Undo');
+    await screen.findByText('For the other $2,100.00.');
+
+    press('Unlink from Work expenses');
+    await waitFor(() => expect(field('Part of a bill or loan').value).toBe(''));
+    expect(screen.queryByText(/^For the other/)).toBeNull();
+    expect(field('Category').value).toBe(String(h.category('Salary')));
+  });
+
+  it('Cancel and Escape leave the amount as it was, and the keyboard goes back to the button', async () => {
+    const work = addItem('loan', 'Work expenses', 500_000, 'lent');
+    await open(h.add('ACME TOOLS INC', 222_000));
+    pick('Part of a bill or loan', `loan:${work}`);
+    await screen.findByText('Counts the whole $2,220.00.');
+    for (const leave of [() => press('Cancel'), () => fireEvent.keyDown(field('How much of it'), { key: 'Escape' })]) {
+      press('Only part…');
+      // More is owing than came in, so there is nothing to offer.
+      expect(field('How much of it').value).toBe('');
+      leave();
+      await waitFor(() => expect(document.activeElement).toBe(button('Only part…')));
+      expect(screen.queryByLabelText('How much of it')).toBeNull();
+    }
+  });
+
+  it('keeps what was typed when paying back needs a category first, and shows what it was spent on after', async () => {
+    const car = addItem('loan', 'Car loan', 40_000);
+    await open(h.add('MAPLE AUTO FIN', -50_000));
+    pick('Part of a bill or loan', `loan:${car}`);
+    await screen.findByText('Counts the whole $500.00.');
+    press('Only part…');
+    press('Save');
+    await screen.findByText('Pick a category too. Paying back a loan is spending.');
+    expect(field('How much of it').value).toBe('400.00');
+    pick('Category', h.category('Gas'));
+    await screen.findByText('Saved');
+    press('Save');
+    await screen.findByText('For the other $100.00.');
+    pick('Category', h.category('Groceries'));
+    await screen.findByText('Filed as Gas');
+    expect(linked()).toEqual(['Car loan, $400.00 of $500.00Filed as GasChange…Unlink']);
+  });
+
+  it('Split… opens on the part and the rest', async () => {
+    const work = addItem('loan', 'Work expenses', 50_000, 'lent');
+    const id = h.add('ACME TOOLS INC', 222_000);
+    setLoanPart({ txnId: id, itemId: work, amountCents: 12_000, viewer: h.alex, at: AT });
+    await open(id);
+    press('Split…');
+    const chosen = (part: number) => [field(`Category or loan for part ${part}`).selectedOptions[0]?.text, field(`Amount for part ${part}`).value];
+    expect([chosen(1), chosen(2)]).toEqual([['Work expenses', '120.00'], ['Pick a category', '2100.00']]);
+    expect(within(field('Category or loan for part 2')).getByRole('group', { name: 'Loans' }).textContent).toBe('Work expenses');
+    press('Cancel');
+    pick('Category', h.category('Salary'));
+    await screen.findByText('Filed by hand');
+    button('Split…').focus();
+    press('Split…');
+    expect([chosen(1), chosen(2)]).toEqual([['Work expenses', '120.00'], ['Salary', '2100.00']]);
+    press('Save split');
+    await screen.findByText('Split into 2 parts');
+    expect(document.activeElement).toBe(button('Change the split…'));
+  });
+
+  it('a self-only member reads that some of it is on a loan, not which', async () => {
+    const work = addItem('loan', 'Work expenses', 50_000, 'lent');
+    const id = h.add('ACME TOOLS INC', 222_000, { person: h.riley.id });
+    setLoanPart({ txnId: id, itemId: work, amountCents: 12_000, viewer: h.alex, at: AT });
+    as(h.riley, 'Riley');
+    await open(id);
+    expect(screen.getByText('For the other $2,100.00, after $120.00 on a loan.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Work expenses');
+    pick('Category', h.category('Salary'));
+    await screen.findByText('Saved');
+    expect(h.row(id)).toMatchObject({ categoryId: h.category('Salary') });
   });
 
   it('money that came in can only start a loan', async () => {

@@ -126,6 +126,11 @@ function Household() {
           <li>
             <b>Edit.</b> Opens one purchase, to split it between categories, count it toward a loan, or say its store is a bill.
           </li>
+          <li>
+            <b>Only part of it for a loan.</b> Pay can arrive with a repayment in it. Open the deposit, pick the loan under Part of
+            a bill or loan, press Only part… and type how much. That much comes off the loan and is not income. The rest is filed
+            like any other purchase.
+          </li>
         </ul>
       </Part>
 

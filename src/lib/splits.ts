@@ -1,14 +1,14 @@
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { billInstallments, categories, loanPayments, transactions, transactionSplits, users, warrantyItems } from '@/db/schema';
-import type { Viewer } from '@/lib/auth/viewer';
+import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { applyRenameRules, runEngine } from '@/lib/categorize/engine';
 import { nowIso } from '@/lib/clock';
-import { assignTransactionToLoan, settleLoans, syncLoanParts, type MovedLoan } from '@/lib/loans';
+import { assignTransactionToLoan, settleLoans, syncLoanParts, visibleLoanLinksForTransactions, type MovedLoan } from '@/lib/loans';
 import { formatCents, sumCents } from '@/lib/money';
 import { OWN_CATEGORY_COUNTS, PART_COUNTS, PART_FOLLOWS } from '@/lib/spend-where';
 import type { SplitPerson } from '@/lib/split-person';
-import { countsInFullError, LOAN_PART_CATEGORY_ERROR, loanMoneyIsSpending, type LoanDirection } from '@/lib/warranty/constants';
+import { countsInFullError, LOAN_PART_CATEGORY_ERROR, loanMoneyIsSpending, loanPartProblem, type LoanDirection } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
 
 export type { SplitPerson } from '@/lib/split-person';
@@ -281,15 +281,15 @@ export function splitsForTransactions(txnIds: number[]): Map<number, SplitRow[]>
   return out;
 }
 
-/** v2.1.0. Of these transactions' parts, the ones that are the money meant. */
-export function partsMeant(txnIds: readonly number[], money: RowMoney): Set<number> {
+/** v2.1.0. Of these transactions' parts, the ones that are the money meant, and `person`'s when one is named. */
+export function partsMeant(txnIds: readonly number[], money: RowMoney, person: SplitPersonScope | null = null): Set<number> {
   const out = new Set<number>();
   for (let offset = 0; offset < txnIds.length; offset += ID_CHUNK) {
     const rows = getDb()
       .select({ id: transactionSplits.id })
       .from(transactionSplits)
       .innerJoin(transactions, eq(transactions.id, transactionSplits.txnId))
-      .where(and(inArray(transactionSplits.txnId, txnIds.slice(offset, offset + ID_CHUNK)), PARTS_MEANT[money]))
+      .where(and(inArray(transactionSplits.txnId, txnIds.slice(offset, offset + ID_CHUNK)), PARTS_MEANT[money], person === null ? undefined : effectivePersonIs(person)))
       .all();
     for (const row of rows) out.add(row.id);
   }
@@ -325,6 +325,39 @@ export function asOnePurchase(parts: readonly SplitRow[]): { loan: SplitRow; res
   const loan = parts.find((part) => part !== rest);
   if (rest === undefined || loan === undefined || (loan.loanItemId ?? null) === null) return null;
   return loan.personSet === true || (loan.note ?? null) !== null ? null : { loan, rest };
+}
+
+/** v2.1.0. How a transaction with parts reads on a screen, for one viewer. */
+export interface Shares {
+  /** Divided by hand, so its parts are what is shown. False while it still reads as one purchase. */
+  divided: boolean;
+  /** How much the transaction's own category is about, signed; null when every part has its own answer. */
+  restCents: number | null;
+  /** What that leaves out: `$120.00 on Work expenses`. Null when there is no such rest. */
+  partly: string | null;
+}
+
+/** Of these transactions, the ones with parts. A loan the viewer cannot see has no name here, and a part that is not theirs no amount. */
+export function sharesOf(txnIds: readonly number[], viewer: Viewer): Map<number, Shares> {
+  const own = ownerScope(viewer);
+  const splits = splitsForTransactions([...txnIds]);
+  const ids = [...splits.keys()];
+  const follows = partsMeant(ids, 'own', own);
+  const links = visibleLoanLinksForTransactions(ids, viewer);
+  const out = new Map<number, Shares>();
+  for (const [txnId, parts] of splits) {
+    const one = asOnePurchase(parts);
+    const rest = parts.filter((part) => follows.has(part.id));
+    const total = (some: readonly SplitRow[]) => formatCents(Math.abs(sumCents(some.map((part) => part.amountCents))));
+    const loan = links.get(txnId)?.find((link) => link.itemId === one?.loan.loanItemId)?.itemName ?? 'a loan';
+    const partly = one !== null ? `${total([one.loan])} on ${loan}` : own === null ? `${total(parts.filter((part) => !rest.includes(part)))} in other parts` : null;
+    out.set(txnId, {
+      divided: one === null,
+      restCents: rest.length === 0 ? null : sumCents(rest.map((part) => part.amountCents)),
+      partly: rest.length === 0 ? null : partly,
+    });
+  }
+  return out;
 }
 
 /** The loans a transaction's parts are on. */
@@ -555,7 +588,7 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
 }
 
 /** setLoanPart's refusal for a purchase whose parts were chosen one by one. */
-export const DIVIDED_ALREADY_ERROR = 'This one is split. Use Split… to put a part of it on a loan.';
+export const DIVIDED_ALREADY_ERROR = 'This one is split. Use Change the split… to put a part of it on a loan.';
 
 /**
  * v2.1.0. Counts `amountCents` (unsigned) of a transaction on a loan and leaves the rest alone: the
@@ -573,8 +606,8 @@ export function setLoanPart(input: { txnId: number; itemId: number; amountCents:
       .get();
     if (txn === undefined) throw new Error('That transaction no longer exists.');
     const whole = Math.abs(txn.amountCents);
-    if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Error('Enter an amount above zero.');
-    if (amountCents > whole) throw new Error(`The whole transaction is ${formatCents(whole)}. Enter that or less.`);
+    const problem = loanPartProblem(amountCents, whole);
+    if (problem !== null) throw new Error(problem);
     const parts = getSplits(txnId);
     const one = asOnePurchase(parts);
     if (parts.length > 0 && one === null) throw new Error(DIVIDED_ALREADY_ERROR);

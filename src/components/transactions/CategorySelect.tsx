@@ -22,11 +22,6 @@ export function CategorySelect({
   onPick: (categoryId: number | null) => void;
   className?: string;
 }) {
-  const option = (one: { id: number; label: string; disabled?: boolean }) => (
-    <option key={one.id} value={one.id} disabled={one.disabled}>
-      {one.label}
-    </option>
-  );
   return (
     <select
       id={id}
@@ -36,15 +31,25 @@ export function CategorySelect({
       className={className}
     >
       <option value="">{empty}</option>
-      {categoryOptionGroups(categories, { kind: 'assign', current: value }).map((group) =>
-        group.label === null ? (
-          group.options.map(option)
-        ) : (
-          <optgroup key={group.label} label={group.label}>
-            {group.options.map(option)}
-          </optgroup>
-        ),
-      )}
+      <CategoryOptions categories={categories} current={value} />
     </select>
+  );
+}
+
+/** The options alone, for a list that offers something else as well. An archived category is only there while it is `current`. */
+export function CategoryOptions({ categories, current }: { categories: CategoryLike[]; current: number | null }) {
+  const option = (one: { id: number; label: string; disabled?: boolean }) => (
+    <option key={one.id} value={one.id} disabled={one.disabled}>
+      {one.label}
+    </option>
+  );
+  return categoryOptionGroups(categories, { kind: 'assign', current }).map((group) =>
+    group.label === null ? (
+      group.options.map(option)
+    ) : (
+      <optgroup key={group.label} label={group.label}>
+        {group.options.map(option)}
+      </optgroup>
+    ),
   );
 }

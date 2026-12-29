@@ -10,7 +10,7 @@ import { categoryProblem, storeMemory, type StoreMemory, type SwitchedStore } fr
 import { ruleOwnedError } from '@/lib/categorize/rules';
 import { purchaseAsks, storeKey, storeName, writeStoreRule } from '@/lib/categorize/stores';
 import { captureBefore, recordChange } from '@/lib/changes';
-import { UNKNOWN_SPLIT_PERSON_ERROR } from '@/lib/splits';
+import { sharesOf, UNKNOWN_SPLIT_PERSON_ERROR } from '@/lib/splits';
 import { bulkSetAttribution } from '@/lib/transactions';
 
 /**
@@ -32,6 +32,8 @@ export interface ReviewRow {
   /** Null is Shared. */
   personId: number | null;
   categoryId: number | null;
+  /** v2.1.0. What of it has an answer already, `$120.00 on Work expenses`: the category is about the rest. */
+  partly?: string;
 }
 
 export interface ReviewStore {
@@ -80,8 +82,11 @@ export function reviewStores(viewer: Viewer): { check: ReviewStore[]; ask: Revie
     .all();
 
   const ctx = buildContext();
+  const shares = sharesOf(rows.map((row) => row.id), viewer);
   const groups = new Map<string, WaitingRow[]>();
   for (const row of rows) {
+    const partly = shares.get(row.id)?.partly ?? null;
+    if (partly !== null) row.partly = partly;
     const key = row.merchant === '' ? `row:${row.id}` : storeKey(row.merchant, ctx);
     const group = groups.get(key);
     if (group === undefined) groups.set(key, [row]);
@@ -130,7 +135,7 @@ function storeLine(
     key,
     name: first.merchant === '' ? first.bankText.trim() || 'No name' : storeName(first.merchant, ctx),
     why,
-    rows: shown.map(({ id, date, amountCents, account, bankText, personId, categoryId: own }) => ({
+    rows: shown.map(({ id, date, amountCents, account, bankText, personId, categoryId: own, partly }) => ({
       id,
       date,
       amountCents,
@@ -138,6 +143,7 @@ function storeLine(
       bankText,
       personId,
       categoryId: own,
+      ...(partly === undefined ? {} : { partly }),
     })),
     totalCents: group.reduce((sum, row) => sum + row.amountCents, 0),
     categoryId,

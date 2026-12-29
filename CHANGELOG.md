@@ -21,6 +21,18 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+### Added
+
+- Part of a transaction can be on a loan. When pay arrives with the repayment of a loan in it, open
+  the deposit, pick the loan, press Only part… and type how much. That much comes off the loan and is
+  not income, and the rest is filed like any other purchase. In Split…, each part can go to a loan or
+  a category.
+
+### Changed
+
+- A loan the household owes names a payment "Payment to" it and borrowed money "Loan from" it. The two
+  had the words of a loan that is owed to the household.
+
 ## [2.0.1] - 2026-12-29
 
 Split, loans and bills are easy to find in Review again. No migration.

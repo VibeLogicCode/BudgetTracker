@@ -172,7 +172,13 @@ export function personOf(rows: readonly ReviewRow[]): number | null | 'mixed' {
   return rows.every((row) => row.personId === first) ? first : 'mixed';
 }
 
-/** What these purchases are filed as, in one or two words. */
+/** `$120.00 on Work expenses`, for one purchase whose category is about the rest of it. */
+export function partlyOf(rows: readonly FiledRow[]): string | null {
+  const [only, ...others] = rows;
+  return only === undefined || others.length > 0 || only.became !== undefined ? null : (only.partly ?? null);
+}
+
+/** What these purchases are filed as, in one or two words. Where one is partly on a loan, what the rest of it is. */
 export function filedAs(rows: readonly FiledRow[], nameOf: (categoryId: number) => string): string {
   const words = new Set(rows.map((row) => row.became ?? (row.categoryId === null ? 'No category' : nameOf(row.categoryId))));
   return words.size === 1 ? ([...words][0] as string) : 'different categories';

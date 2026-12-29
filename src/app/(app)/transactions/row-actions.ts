@@ -18,8 +18,10 @@ import {
   unlinkItemTransaction,
 } from '@/lib/loans';
 import { nowIso } from '@/lib/clock';
+import { formatCents } from '@/lib/money';
 import { pickForRows } from '@/lib/pick-rows';
 import { editProblem, editRows, NO_EDIT_ERROR } from '@/lib/row-edits';
+import { setLoanPart } from '@/lib/splits';
 import { bulkSetAttribution, displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
 import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
@@ -172,14 +174,14 @@ export async function saveBillMarkAction(input: { rowId: number; mark: BillAnswe
 const partInput = z.object({
   rowId: id,
   to: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('loan'), itemId: id }),
+    z.object({ kind: z.literal('loan'), itemId: id, amountCents: z.number().int().optional() }),
     z.object({ kind: z.literal('bill'), itemId: id, installmentId: id }),
     z.object({ kind: z.literal('unlink'), itemId: id }),
   ]),
   personId: id.nullable().optional(),
 });
 
-/** Says which loan or bill a transaction pays, or that it pays none. */
+/** Says which loan or bill a transaction pays, how much of it a loan takes, or that it pays none. */
 export async function savePartAction(input: { rowId: number; to: PartOf; personId?: number | null }): Promise<RowSaved> {
   const user = await adult();
   if ('error' in user) return no(user.error);
@@ -196,6 +198,7 @@ export async function savePartAction(input: { rowId: number; to: PartOf; personI
     const before = captureBefore({ rowIds: [rowId] });
     withPerson(user, rowId, personId, at);
     let message = 'Saved';
+    let what = to.kind === 'unlink' ? `${named(row)}: no longer part of` : `${named(row)}: part of`;
     if (to.kind === 'unlink') {
       if (!unlinkItemTransaction(to.itemId, rowId, user)) throw new Refused('That link is already gone.');
       // The loan gave the row its name; without the link a rename the household wrote applies again.
@@ -203,26 +206,32 @@ export async function savePartAction(input: { rowId: number; to: PartOf; personI
     } else if (to.kind === 'bill') {
       const linked = assignTransactionToBill({ txnId: rowId, itemId: to.itemId, installmentId: to.installmentId, at });
       if (!linked.linked) throw new Refused(linked.reason ?? 'That payment could not be saved.');
+    } else if (to.amountCents !== undefined) {
+      setLoanPart({ txnId: rowId, itemId: to.itemId, amountCents: to.amountCents, viewer: user, at });
+      message = loanMessage(user, row, to.itemId);
+      // Only partly on it, the loan's name for the whole transaction is gone again.
+      if (to.amountCents !== Math.abs(row.amountCents)) what = `${named(getTransaction(rowId, user) ?? row)}: ${formatCents(to.amountCents)} on`;
     } else {
       const linked = assignTransactionToLoan({ txnId: rowId, itemId: to.itemId, viewer: user, at });
-      if (linked.linked) message = loanMessage(user, row, to.itemId, linked.appliedCents);
+      if (linked.linked) message = loanMessage(user, row, to.itemId);
     }
-    const label = `${named(row)}: ${to.kind === 'unlink' ? 'no longer part' : 'part'} of ${item.name}`;
-    return { message, changeId: recordChange({ userId: user.id, kind: 'part_of', label, before, at }) };
+    return { message, changeId: recordChange({ userId: user.id, kind: 'part_of', label: `${what} ${item.name}`, before, at }) };
   }, 'Could not save that.');
   return 'error' in done ? no(done.error) : saved(user, rowId, at, [done.changeId], done.message);
 }
 
-/** What the link did to the loan, in the loan's own direction. */
-function loanMessage(user: SessionUser, row: TransactionRow, itemId: number, appliedCents: number): string {
-  const total = (loanLinksForTransactions([row.id]).get(row.id) ?? []).reduce((sum, link) => sum + link.amountCents, 0);
+/** What the payment did to the loan, in the loan's own direction. */
+function loanMessage(user: SessionUser, row: TransactionRow, itemId: number): string {
+  const links = loanLinksForTransactions([row.id]).get(row.id) ?? [];
+  const { amountCents, appliedCents } = links.find((link) => link.itemId === itemId) ?? { amountCents: 0, appliedCents: 0 };
+  const total = links.reduce((sum, link) => sum + link.amountCents, 0);
   if (total > Math.abs(row.amountCents)) return 'Saved. It now pays more than its own amount across its loans.';
   const item = getWarrantyItem(itemId, user);
   const direction = item?.loanDirection ?? 'owed';
   const isRepayment = isLoanRepayment(direction, row.amountCents);
   const said = loanAssignedMessage({ direction, isRepayment, appliedCents, balanceAfterCents: item === null ? 0 : item.currentBalanceCents });
-  const short = isRepayment && appliedCents > 0 && appliedCents < Math.abs(row.amountCents);
-  return short ? `${said} ${loanClampWarning(Math.abs(row.amountCents), appliedCents)}` : said;
+  const short = isRepayment && appliedCents > 0 && appliedCents < amountCents;
+  return short ? `${said} ${loanClampWarning(amountCents, appliedCents)}` : said;
 }
 
 const loanInput = z.object({

@@ -593,7 +593,7 @@ describe('Edit, and what is answered beside the list', () => {
     show({ ask: [store()], check: [line('Corner Bistro', {}, [first, second])] });
     await press('Groceries: −$25.00 on Mar 9');
     await press('Edit −$41.00 on Mar 5');
-    saves({ parts: [{}, {}] });
+    saves({ parts: [{}, {}], divided: true });
     await press('Panel saved');
     expect(block().textContent).toContain('2 of 3 filed');
     expect(block().textContent).toContain('Filed as a split');

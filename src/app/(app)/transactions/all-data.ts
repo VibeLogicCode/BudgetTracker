@@ -7,7 +7,7 @@ import { dayLabel, monthEnd, monthLabel, monthOf, monthStart } from '@/lib/dates
 import { getImport } from '@/lib/import/commit';
 import { waitingAmong } from '@/lib/row-edits';
 import { effectivePartPerson } from '@/lib/split-person';
-import { splitsForTransactions, type SplitRow } from '@/lib/splits';
+import { sharesOf, splitsForTransactions, type SplitRow } from '@/lib/splits';
 import { displayNameOf, listTransactions, OTHER_ACCOUNT_LABEL, type TransactionRow } from '@/lib/transactions';
 import { addressOf, FILED_BY, filedByOf, isOn, KINDS, kindOf, NO_CATEGORY, without, type FilterName, type Query } from './address';
 import { readFilter, readSort, type Sort } from './filter-params';
@@ -69,6 +69,7 @@ export function loadAll(input: { viewer: Viewer; query: Query; range: ResolvedRa
   const list = listTransactions(filter, viewer);
   const ids = list.rows.map((row) => row.id);
   const splits = splitsForTransactions(ids);
+  const shares = sharesOf(ids, viewer);
   const waiting = waitingAmong(ids);
   const nameOf = (id: number | null) => (id === null ? 'No category' : (names.categories.find((one) => one.id === id)?.name ?? 'Another category'));
 
@@ -81,7 +82,8 @@ export function loadAll(input: { viewer: Viewer; query: Query; range: ResolvedRa
       accountName: row.accountName === OTHER_ACCOUNT_LABEL ? '' : row.accountName,
       amountCents: row.amountCents,
       wholeCents: row.partial === true ? (row.parentAmountCents ?? null) : null,
-      instead: insteadOfCategory(row, splits.get(row.id) ?? [], mayOpen ? null : own, nameOf),
+      // One with only a part on a loan has the category of the rest, and so has a split that still waits for one.
+      instead: mayOpen && (waiting.has(row.id) || shares.get(row.id)?.divided === false) ? null : insteadOfCategory(row, splits.get(row.id) ?? [], mayOpen ? null : own, nameOf),
       categoryId: row.categoryId,
       waiting: waiting.has(row.id),
       hasNote: row.notes !== null && row.notes !== '',
@@ -109,7 +111,7 @@ function insteadOfCategory(row: TransactionRow, parts: SplitRow[], partOf: numbe
   if (parts.length === 0) return null;
   if (partOf === null) return 'Split';
   const mine = parts.filter((part) => effectivePartPerson(part, row.attributedUserId) === partOf);
-  return [...new Set(mine.map((part) => nameOf(part.categoryId ?? row.categoryId)))].join(', ');
+  return [...new Set(mine.map((part) => (part.loanItemId != null && part.categoryId === null ? 'A loan' : nameOf(part.categoryId ?? row.categoryId))))].join(', ');
 }
 
 function periodLabel(range: ResolvedRange | null, today: string): string {

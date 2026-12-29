@@ -79,7 +79,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
 
   // Splitting takes away the very button it was opened with; the keyboard goes on at the one in its place.
   const splitButton = useRef<HTMLButtonElement | null>(null);
-  const split = row === null ? null : row.parts.length > 0;
+  const split = row === null ? null : row.divided;
   const wasSplit = useRef(split);
   useEffect(() => {
     if (wasSplit.current !== null && wasSplit.current !== split && document.activeElement === document.body) splitButton.current?.focus();
@@ -178,8 +178,12 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
       {shown !== null && dialog === 'split' ? (
         <SplitDialog
           target={{ id: shown.id, merchant: shown.name, date: shown.day, amountCents: shown.amountCents, personName: shown.personName }}
-          existing={shown.parts}
+          // A part that follows its transaction shows the category it has from it.
+          existing={shown.parts.map((part) =>
+            part.categoryId === null && part.loan === null && !shown.waiting ? { ...part, categoryId: shown.categoryId } : part,
+          )}
           categories={shown.categories}
+          loans={shown.loans}
           people={shown.people}
           action={(sent) => {
             if (drafted !== undefined) sent.set('personId', drafted === null ? 'household' : String(drafted));
@@ -204,7 +208,8 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
 
   function fields(row: PanelData): ReactNode {
     const { store } = row;
-    const split = row.parts.length > 0;
+    // Its own category says something: it has no parts, or what is left beside them follows it.
+    const filed = !row.transfer && (row.parts.length === 0 || row.restCents !== null);
     return (
       <>
         <div className="flex flex-col gap-0.5">
@@ -212,8 +217,8 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
           <NameLine row={row} onSave={(typed, all) => void save(() => renameRowAction({ rowId, name: typed, all }))} />
         </div>
         {store === null ? null : <SwitchedNotice store={store} onKeep={() => void save(() => keepFilingAction(rowId))} />}
-        {split ? <Parts row={row} button={splitButton} onChange={() => setDialog('split')} /> : null}
-        {split || row.transfer ? null : (
+        {row.divided ? <Parts row={row} button={splitButton} onChange={() => setDialog('split')} /> : null}
+        {!filed ? null : (
           <CategoryField
             row={row}
             button={splitButton}
@@ -225,7 +230,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
             onSplit={() => setDialog('split')}
           />
         )}
-        {split || row.transfer || store === null ? null : (
+        {!filed || store === null ? null : (
           <NextTimeField
             row={row}
             store={store}
@@ -242,10 +247,10 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
               row={row}
               onPick={(personId) => void pickPerson(personId)}
             />
-            {split ? null : <KindField row={row} onPick={(kind) => void edit({ kind, ...withPerson }, { transfer: kind === 'transfer' })} />}
+            {row.parts.length > 0 ? null : <KindField row={row} onPick={(kind) => void edit({ kind, ...withPerson }, { transfer: kind === 'transfer' })} />}
             <PartOfField
               row={row}
-              onPick={(to) => void save(() => savePartAction({ rowId, to, ...(to.kind === 'loan' ? withPerson : {}) }))}
+              onPick={async (to) => (await save(() => savePartAction({ rowId, to, ...(to.kind === 'loan' ? withPerson : {}) }))) !== null}
               onNewLoan={(loan, direction) => void save(() => newLoanAction({ rowId, name: loan, direction, ...withPerson }))}
             />
           </>
@@ -325,7 +330,7 @@ function DeleteDialog({ row, onClose, onDeleted }: { row: PanelData; onClose: ()
         </p>
         <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
           <li>It leaves every total: the budget, the reports and Home.</li>
-          {row.parts.length > 0 ? <li>Its {row.parts.length} parts go with it.</li> : null}
+          {row.divided ? <li>Its {row.parts.length} parts go with it.</li> : null}
           {row.links.map((link) => (
             <li key={link.itemId}>
               {link.kind === 'loan' ? `${link.name} no longer counts it as a payment.` : `${link.name}, ${link.detail ?? ''}, is unpaid again.`}

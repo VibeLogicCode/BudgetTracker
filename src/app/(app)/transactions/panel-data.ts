@@ -11,13 +11,15 @@ import { categoryProblem, storeMemory } from '@/lib/categorize/next-time';
 import { billMarkFor, householdRuleFor } from '@/lib/categorize/stores';
 import { dayLabel, daysBetweenIso, todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
-import { listLoanRows, visibleLoanLinksForTransactions } from '@/lib/loans';
+import { listLoanRows, visibleLoanLinksForTransactions, type LoanLink } from '@/lib/loans';
 import { waitingAmong } from '@/lib/row-edits';
 import { effectivePartPerson } from '@/lib/split-person';
-import { splitsForTransactions } from '@/lib/splits';
+import { sharesOf, splitsForTransactions } from '@/lib/splits';
 import { displayNameOf, getTransaction, importedTransactionIds, listTransactions, type TransactionRow } from '@/lib/transactions';
+import { isLoanRepayment } from '@/lib/warranty/constants';
 import { unpaidInstallments } from '@/lib/warranty/installments';
-import type { PanelData, PanelDue, PanelLink, PanelStore } from './row-types';
+import { getWarrantyItem } from '@/lib/warranty/items';
+import type { PanelData, PanelDue, PanelLink, PanelLoan, PanelPart, PanelStore } from './row-types';
 
 /** How far from a bill's due date its payment is still offered. The nearest one always is. */
 const DUE_WITHIN_DAYS = 45;
@@ -34,12 +36,14 @@ export function panelData(rowId: number, viewer: Viewer, now: Date): PanelData |
   const selfOnly = isSelfScoped(viewer);
   const ctx = buildContext();
   const waiting = waitingAmong([rowId]).has(rowId);
-  const parts = (splitsForTransactions([rowId]).get(rowId) ?? []).filter(
-    (part) => own === null || effectivePartPerson(part, row.attributedUserId) === own,
-  );
+  const loanLinks = visibleLoanLinksForTransactions([rowId], viewer).get(rowId) ?? [];
+  const parts = (splitsForTransactions([rowId]).get(rowId) ?? [])
+    .filter((part) => own === null || effectivePartPerson(part, row.attributedUserId) === own)
+    .map((part): PanelPart => ({ ...part, loan: part.loanItemId == null ? null : (loanLinks.find((link) => link.itemId === part.loanItemId)?.itemName ?? 'A loan') }));
+  const shares = sharesOf([rowId], viewer).get(rowId) ?? { divided: false, restCents: null, partly: null };
   const imported = importedTransactionIds([rowId]).length > 0;
   const store = selfOnly || row.normalizedMerchant === '' ? null : storeOf(row.normalizedMerchant, ctx);
-  const links = selfOnly ? [] : linksOf(rowId, today, viewer);
+  const links = selfOnly ? [] : linksOf(row, loanLinks, today, viewer);
 
   return {
     id: row.id,
@@ -52,21 +56,18 @@ export function panelData(rowId: number, viewer: Viewer, now: Date): PanelData |
     transfer: row.isTransfer,
     waiting,
     categoryId: row.categoryId,
-    filedBy: selfOnly ? null : filedBy(row, waiting, parts.length, store, ctx),
+    filedBy: selfOnly ? null : filedBy(row, waiting, shares.divided ? parts.length : 0, store, ctx),
     personId: row.attributedUserId,
     personName: row.attributedUserName,
     note: row.notes ?? '',
     parts,
+    ...shares,
     store,
     bill: store === null ? null : billAnswer(row, links, today, viewer, ctx),
     about: defaultBoundsAround(row.amountCents),
     links,
     paysLoan: parts.length > 0 || row.isTransfer || hasOwnCategory(row) ? null : (links.find((link) => link.kind === 'loan')?.name ?? null),
-    loans: selfOnly
-      ? []
-      : listLoanRows(today, viewer)
-          .filter((loan) => loan.currentBalanceCents !== null)
-          .map((loan) => ({ id: loan.itemId, name: loan.name })),
+    loans: selfOnly ? [] : loansFor(loanLinks, today, viewer),
     dues: selfOnly || row.amountCents >= 0 ? [] : duesNear(row.date, today),
     // Archived ones too, so a purchase filed under one still says so.
     categories: listCategories({ includeArchived: true }).map(({ id, name, parentId, sortOrder, isArchived }) => ({
@@ -112,8 +113,8 @@ function billAnswer(row: TransactionRow, links: readonly PanelLink[], today: str
 }
 
 function filedBy(row: TransactionRow, waiting: boolean, partCount: number, store: PanelStore | null, ctx: CategorizeContext): string | null {
-  if (partCount > 0) return `Split into ${partCount} parts`;
   if (waiting) return 'Waiting in Review';
+  if (partCount > 0) return `Split into ${partCount} parts`;
   if (row.isTransfer || row.categoryId === null) return null;
   if (row.source === 'manual') return 'Filed by hand';
   if (row.source !== 'rule') return 'Filed on the app’s own suggestion';
@@ -122,9 +123,31 @@ function filedBy(row: TransactionRow, waiting: boolean, partCount: number, store
     : `Filed by what was set for ${store?.name ?? 'this store'}`;
 }
 
-function linksOf(rowId: number, today: string, viewer: Viewer): PanelLink[] {
-  const loans = (visibleLoanLinksForTransactions([rowId], viewer).get(rowId) ?? []).map(
-    (link): PanelLink => ({ kind: 'loan', itemId: link.itemId, name: link.itemName, detail: null }),
+/** The loans it can be part of: every one with a balance, and the ones it is on already. */
+function loansFor(links: readonly LoanLink[], today: string, viewer: Viewer): PanelLoan[] {
+  return listLoanRows(today, viewer)
+    .filter((loan) => loan.currentBalanceCents !== null || links.some((link) => link.itemId === loan.itemId))
+    .map((loan) => ({ id: loan.itemId, name: loan.name, direction: loan.loanDirection }));
+}
+
+/** What was owing before this link paid some of it back. */
+function owedBefore(link: LoanLink, amountCents: number, viewer: Viewer): number | null {
+  const loan = getWarrantyItem(link.itemId, viewer);
+  if (loan === null || loan.currentBalanceCents === null || !isLoanRepayment(loan.loanDirection, amountCents)) return null;
+  const owed = loan.currentBalanceCents + link.appliedCents;
+  return owed > 0 && owed < Math.abs(amountCents) ? owed : null;
+}
+
+function linksOf({ id: rowId, amountCents }: TransactionRow, loanLinks: readonly LoanLink[], today: string, viewer: Viewer): PanelLink[] {
+  const loans = loanLinks.map(
+    (link): PanelLink => ({
+      kind: 'loan',
+      itemId: link.itemId,
+      name: link.itemName,
+      detail: null,
+      cents: link.amountCents,
+      owedCents: owedBefore(link, amountCents, viewer),
+    }),
   );
   const bills = getDb()
     .select({ itemId: warrantyItems.id, name: warrantyItems.name, dueDate: billInstallments.dueDate })
@@ -133,7 +156,16 @@ function linksOf(rowId: number, today: string, viewer: Viewer): PanelLink[] {
     .where(eq(billInstallments.paidTxnId, rowId))
     .orderBy(asc(billInstallments.id))
     .all()
-    .map((bill): PanelLink => ({ kind: 'bill', itemId: bill.itemId, name: bill.name, detail: `due ${dayLabel(bill.dueDate, today)}` }));
+    .map(
+      (bill): PanelLink => ({
+        kind: 'bill',
+        itemId: bill.itemId,
+        name: bill.name,
+        detail: `due ${dayLabel(bill.dueDate, today)}`,
+        cents: Math.abs(amountCents),
+        owedCents: null,
+      }),
+    );
   return [...loans, ...bills];
 }
 

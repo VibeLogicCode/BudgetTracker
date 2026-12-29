@@ -5,9 +5,9 @@ import { buttonClass } from '@/components/ui/Button';
 import { ExpandIcon } from '@/components/ui/icons';
 import { money } from '../words';
 import { SaidHere } from './check-list';
-import { PersonSelect } from './parts';
+import { FiledAs, PersonSelect } from './parts';
 import type { Review } from './use-review';
-import { filedAs, hasStore, personOf, type FiledGroup, type FiledRow } from './view';
+import { hasStore, personOf, type FiledGroup, type FiledRow } from './view';
 import { plural, which } from './words';
 
 /** More than this many lines fold into one. */
@@ -107,7 +107,7 @@ function FiledLine({
     <div className={LINE}>
       <p className="min-w-0 flex-1 basis-0 wrap-anywhere sm:basis-48">
         <span className="font-semibold text-positive">Filed</span> <b className="font-semibold">{group.name}</b>,{' '}
-        {rows.length > 1 ? plural(rows.length, 'purchase') : <span className="tabnum">{amount}</span>} as {filedAs(rows, nameOf)}
+        {rows.length > 1 ? plural(rows.length, 'purchase') : <span className="tabnum">{amount}</span>} as <FiledAs rows={rows} nameOf={nameOf} />
       </p>
       {/* On a phone the two answers wait behind one tap, so the line stays a line. */}
       <button

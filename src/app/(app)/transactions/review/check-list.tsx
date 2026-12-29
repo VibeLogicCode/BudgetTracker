@@ -22,6 +22,7 @@ function reason(line: ReviewLine, today: string): string {
     why,
     count === 1 ? dayLabel(line.rows[0]?.date ?? '', today) : plural(count, 'purchase'),
     line.matchedText === null ? '' : `matched “${line.matchedText}”`,
+    count === 1 ? line.rows[0]?.partly : '',
   ]
     .filter(Boolean)
     .join(', ');
@@ -297,6 +298,7 @@ const CheckRow = memo(function CheckRow({
                 className="group/purchase flex min-h-11 w-full flex-wrap content-center items-baseline gap-x-3 text-left text-sm text-muted sm:min-h-7"
               >
                 <span className="tabnum">{dayLabel(row.date, today)}</span>{' '}
+                {row.partly === undefined ? null : <span className="text-xs">{row.partly}</span>}{' '}
                 <span className="ml-auto flex gap-x-3 font-medium whitespace-nowrap">
                   <span className="text-ink tabnum">{money(row.amountCents)}</span>{' '}
                   <span className="text-accent-text underline-offset-3 group-hover/purchase:underline">Edit</span>
