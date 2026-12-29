@@ -315,16 +315,16 @@ describe('the second correction at a store a broad rule files', () => {
     const ids = [buy(), buy()];
     const untouched = state();
     const first = move([ids[0] as number]);
-    expect(undoChange({ viewer: alex, changeId: first.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: first.changeId as number, now: AT })).toMatchObject({ ok: true, rows: 1 });
     expect(state()).toEqual(untouched);
 
     const again = move([ids[0] as number]);
     const once = state();
     const second = move([ids[1] as number], gifts);
-    expect(undoChange({ viewer: alex, changeId: second.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: second.changeId as number, now: AT })).toMatchObject({ ok: true, rows: 1 });
     expect(state()).toEqual(once);
     expect(counts()).toEqual(counted());
-    expect(undoChange({ viewer: alex, changeId: again.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: again.changeId as number, now: AT })).toMatchObject({ ok: true, rows: 1 });
     expect(state()).toEqual(untouched);
   });
 
@@ -398,7 +398,7 @@ describe('the second correction at a store a broad rule files', () => {
     const earlier = move([elsewhere]);
     move([buy()]);
     expect(counts()).toHaveLength(1);
-    expect(undoChange({ viewer: alex, changeId: earlier.changeId as number, now: AT })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: earlier.changeId as number, now: AT })).toMatchObject({ ok: true, rows: 1 });
     expect(counts()).toHaveLength(1);
   });
 

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { accounts, billInstallments, loanAnchors,
   loanPostings,
@@ -2215,6 +2215,7 @@ export function assignTransactionToLoan(input: { txnId: number; itemId: number; 
     }
 
     if (txn.amountCents === 0) throw new Error('A zero-amount transaction cannot be a loan payment.');
+    moveOpening(tx, input.itemId, input.txnId, openingSeed(item.direction, txn.amountCents));
     // F1 ruling: manual assign supports BOTH signs. A negative txn decrements the balance
     // (a payment), a positive one increments it (a disbursement or an adjustment) -- for an
     // OWED loan. v1.14.0 (ruling P8): this is the ONLY path an incoming repayment on a LENT
@@ -2255,6 +2256,33 @@ function balanceOfItem(itemId: number): number | null {
       .where(eq(warrantyItems.id, itemId))
       .get()?.balance ?? null
   );
+}
+
+/** What a loan started from a purchase opens at, so that the purchase itself leaves |amount| standing (ruling A3). */
+function openingSeed(direction: LoanDirection, amountCents: number): number {
+  return isLoanRepayment(direction, amountCents) ? Math.abs(amountCents) * 2 : 0;
+}
+
+/**
+ * The opening figure of a loan started from a purchase is not a statement: the app worked it out for
+ * that one purchase. With the purchase off the loan and nothing else on it, nothing is owed; with it
+ * back on, the figure is back. A second payment, any other balance or a posting, and it stands.
+ */
+function moveOpening(tx: ReturnType<typeof getDb>, itemId: number, txnId: number, openingCents: number): void {
+  const started = tx.select({ txnId: warrantyItems.transactionId }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get()?.txnId;
+  if (started !== txnId) return;
+  const [anchor, ...others] = tx
+    .select({ id: loanAnchors.id, source: loanAnchors.source, balanceCents: loanAnchors.balanceCents, retractedAt: loanAnchors.retractedAt })
+    .from(loanAnchors)
+    .where(eq(loanAnchors.itemId, itemId))
+    .limit(2)
+    .all();
+  if (anchor === undefined || others.length > 0 || anchor.source !== 'first-entry' || anchor.retractedAt !== null) return;
+  if (anchor.balanceCents === openingCents) return;
+  const otherPayment = and(eq(loanPayments.itemId, itemId), ne(loanPayments.txnId, txnId));
+  if (tx.select({ id: loanPayments.id }).from(loanPayments).where(otherPayment).get() !== undefined) return;
+  if (tx.select({ id: loanPostings.id }).from(loanPostings).where(eq(loanPostings.itemId, itemId)).get() !== undefined) return;
+  tx.update(loanAnchors).set({ balanceCents: openingCents }).where(eq(loanAnchors.id, anchor.id)).run();
 }
 
 export interface NewLoanFromTransaction {
@@ -2334,9 +2362,8 @@ export function createLoanFromTransaction(input: NewLoanFromTransaction, viewer:
   // Ruling A7: the double-submit guard.
   if (paymentLinksForTransaction(input.txnId).loans > 0) throw new Error(LOAN_ALREADY_LINKED_ERROR);
 
-  const magnitude = Math.abs(txn.amountCents);
   // Ruling A3: seed = target - delta. link() is still the only code that moves the balance.
-  const seedCents = isLoanRepayment(input.direction, txn.amountCents) ? magnitude * 2 : 0;
+  const seedCents = openingSeed(input.direction, txn.amountCents);
 
   return getDb().transaction((): NewLoanResult => {
     const typeId = firstLoanTypeId() ?? createLoanItemType().id; // rulings A5, A6
@@ -2444,6 +2471,7 @@ export function unassignTransactionFromLoan(input: {
     tx.delete(loanPayments)
       .where(and(eq(loanPayments.txnId, input.txnId), eq(loanPayments.itemId, input.itemId)))
       .run();
+    moveOpening(tx, input.itemId, input.txnId, 0);
     /*
       REPLAYED, not added back on (review A8).
 
@@ -2508,6 +2536,7 @@ export function reverseLoanLinksForTransactions(txnIds: number[]): { reversed: n
   const db = getDb();
   const rows: {
     itemId: number;
+    txnId: number;
     appliedCents: number;
     txnAmountCents: number;
     direction: LoanDirection;
@@ -2518,6 +2547,7 @@ export function reverseLoanLinksForTransactions(txnIds: number[]): { reversed: n
       ...db
         .select({
           itemId: loanPayments.itemId,
+          txnId: loanPayments.txnId,
           appliedCents: loanPayments.appliedCents,
           txnAmountCents: transactions.amountCents,
           direction: warrantyItems.loanDirection,
@@ -2548,6 +2578,7 @@ export function reverseLoanLinksForTransactions(txnIds: number[]): { reversed: n
   for (const chunk of chunkIds(txnIds)) {
     db.delete(loanPayments).where(inArray(loanPayments.txnId, chunk)).run();
   }
+  for (const row of rows) moveOpening(db, row.itemId, row.txnId, 0);
 
   for (const [itemId, item] of byItem) {
     /*

@@ -202,7 +202,7 @@ describe('fileReview', () => {
     if (!result.ok) throw new Error(result.error);
     expect(memories()).toEqual([expect.objectContaining({ categoryId: gifts })]);
     expect(undoChange({ viewer: alex, changeId: result.changeIds[0] as number, now: SOON }).ok).toBe(false);
-    expect(undoBatch({ viewer: alex, batchId: result.batchId, now: SOON })).toEqual({ ok: true, rows: 2 });
+    expect(undoBatch({ viewer: alex, batchId: result.batchId, now: SOON })).toMatchObject({ ok: true, rows: 2 });
     expect(state()).toEqual(before);
   });
 
@@ -272,7 +272,7 @@ describe('fileReview', () => {
     expect(memories()).toHaveLength(150);
     expect(reviewStores(alex).waiting).toBe(0);
 
-    expect(undoBatch({ viewer: alex, batchId: result.batchId, now: SOON })).toEqual({ ok: true, rows: 1000 });
+    expect(undoBatch({ viewer: alex, batchId: result.batchId, now: SOON })).toMatchObject({ ok: true, rows: 1000 });
     expect(state()).toEqual(before);
     expect(ids).toHaveLength(1000);
   });

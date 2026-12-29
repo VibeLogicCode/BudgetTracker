@@ -1,10 +1,10 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, type SQL } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { billInstallments, changeRows, changes, loanPayments, transactions, transactionSplits } from '@/db/schema';
 import { appendAudit } from '@/lib/audit';
 import { HOUSEHOLD_VIEWER, NOT_YOURS_ERROR, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { revertTraining, trainingDelta, trainingSnapshot, type TrainingSnapshot } from '@/lib/categorize/bayes';
-import { buildContext, type CategorizeContext } from '@/lib/categorize/engine';
+import { applyRenameRules, buildContext, REVIEW_WHERE, type CategorizeContext } from '@/lib/categorize/engine';
 import { tokenize } from '@/lib/categorize/normalize';
 import { exactRuleRows, isRecurringMarkKind, restoreExactRules, type ExactRuleRow, type RuleKind } from '@/lib/categorize/rules';
 import { countsMoved, restoreStoreCounts, storeCounts, type StoreCount } from '@/lib/categorize/store-counts';
@@ -205,7 +205,16 @@ export type ChangeBefore =
       splits: Map<number, SplitPartState[]>;
     };
 
-export type UndoResult = { ok: true; rows: number } | { ok: false; error: string };
+export type UndoResult =
+  | {
+      ok: true;
+      rows: number;
+      /** Every change that was taken back, the later ones that stood on it included. */
+      changeIds: number[];
+      /** The rows that wait in Review again because of it. */
+      back: number[];
+    }
+  | { ok: false; error: string };
 
 function chunked<T>(ids: readonly number[], read: (chunk: number[]) => T[]): T[] {
   const out: T[] = [];
@@ -390,9 +399,10 @@ export function recordChange(
   if (rows.length === 0 && changedRules.length === 0 && Object.values(moved).every((list) => list.length === 0)) return null;
 
   // Whether a store is a bill and what it does next time are two answers; neither stands on the other.
-  const storesDecided = [
-    ...new Set(changedRules.map((rule) => (isRecurringMarkKind(rule.ruleKind) ? `${BILL_ANSWER}${storeKey(rule.pattern, context)}` : storeKey(rule.pattern, context)))),
-  ];
+  const billAnswer = (rule: ExactRuleRow) => `${BILL_ANSWER}${storeKey(rule.pattern, context)}`;
+  const storesDecided = [...new Set(changedRules.map((rule) => (isRecurringMarkKind(rule.ruleKind) ? billAnswer(rule) : storeKey(rule.pattern, context))))];
+  // Both are written on the name a rename gives, so both stand on it.
+  const renamed = changedRules.filter((rule) => rule.ruleKind === 'rename').map(billAnswer);
   // A split, a transfer or a payment is about one purchase, so a later answer about its store is not in its way.
   const filed = rows.filter((row) => !sameColumns(row.before, row.after, FILING_COLUMNS));
   const record: UndoRecord = {
@@ -402,7 +412,7 @@ export function recordChange(
     counts: countsMoved(before.counts, storeCounts(before.patterns)),
     training: trainingDelta(before.training, trainingSnapshot(before.words)),
     ...moved,
-    stores: [...new Set([...filed.map((row) => storeKey(row.merchant, context)), ...storesDecided])].filter((key) => key !== ''),
+    stores: [...new Set([...filed.map((row) => storeKey(row.merchant, context)), ...storesDecided, ...renamed])].filter((key) => key !== ''),
     storesDecided,
   };
   return insertChange(input, touchedIds(record), record);
@@ -450,8 +460,8 @@ function insertChange(
 }
 
 /** Which of these rows exist, for a change too large to have read them. */
-function readIds(ids: readonly number[]): number[] {
-  return chunked(ids, (chunk) => getDb().select({ id: transactions.id }).from(transactions).where(inArray(transactions.id, chunk)).all()).map(
+function readIds(ids: readonly number[], where?: SQL): number[] {
+  return chunked(ids, (chunk) => getDb().select({ id: transactions.id }).from(transactions).where(and(inArray(transactions.id, chunk), where)).all()).map(
     (row) => row.id,
   );
 }
@@ -678,16 +688,24 @@ function undoAll(list: readonly ChangeRecord[], viewer: Viewer, now: Date): Undo
   try {
     return getDb().transaction(() => {
       const rowIds = new Set<number>();
+      const waited = new Set(readIds([...rowIdsOf(newestFirst.map((change) => change.id)).values()].flat(), REVIEW_WHERE));
+      const relabelled = new Set<number>();
+      let renames = false;
       const ruleIds: number[] = [];
       let rulesRemoved = 0;
       let rulesRestored = 0;
       for (const change of newestFirst) {
         const { record, removed, restored } = revert(change, viewer, now);
         for (const id of touchedIds(record)) rowIds.add(id);
-        ruleIds.push(...[...record.rules.created, ...record.rules.removed, ...record.rules.modified.map((pair) => pair.after)].map((rule) => rule.id));
+        for (const row of record.rows) if (row.before.displayDescription !== row.after.displayDescription) relabelled.add(row.id);
+        const rules = [...record.rules.created, ...record.rules.removed, ...record.rules.modified.map((pair) => pair.after)];
+        renames ||= rules.some((rule) => rule.ruleKind === 'rename');
+        ruleIds.push(...rules.map((rule) => rule.id));
         rulesRemoved += removed;
         rulesRestored += restored;
       }
+      // The name a store has now, for a row whose old name came from a rule that has gone or changed since.
+      applyRenameRules(renames ? undefined : [...relabelled]);
       const oldest = newestFirst[newestFirst.length - 1] as ChangeRecord;
       appendAudit({
         userId: viewer.id,
@@ -697,7 +715,8 @@ function undoAll(list: readonly ChangeRecord[], viewer: Viewer, now: Date): Undo
         detail: auditDetail(oldest.label, newestFirst.length - 1, rulesRemoved, rulesRestored),
         at: nowIso(now),
       });
-      return { ok: true as const, rows: rowIds.size };
+      const back = readIds([...rowIds], REVIEW_WHERE).filter((id) => !waited.has(id));
+      return { ok: true as const, rows: rowIds.size, changeIds: newestFirst.map((change) => change.id), back };
     });
   } catch (error) {
     if (error instanceof UndoRefused) return { ok: false, error: error.message };

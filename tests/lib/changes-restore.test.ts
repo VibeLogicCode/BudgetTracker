@@ -145,7 +145,7 @@ describe('what an undo puts back', () => {
     expect(bayes()).not.toEqual(bayesBefore);
     expect(last(alex, SOON)).toEqual({ label: 'Categorized 3 transactions as Groceries.', rows: 3 });
 
-    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 3 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 3 });
     expect(rows()).toEqual(rowsBefore);
     expect(rules()).toEqual(rulesBefore);
     expect(bayes()).toEqual(bayesBefore);
@@ -220,7 +220,7 @@ describe('what an undo puts back', () => {
     });
     expect(rules().map((rule) => rule.rule_kind)).toEqual(['transfer']);
 
-    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 2 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 2 });
     expect(rules()).toEqual(rulesBefore);
     expect(rows()).toEqual(rowsBefore);
     expect(listAudit()[0]?.detail).toBe('Undid: Marked 2 transactions as transfers (1 rule removed, 1 rule restored)');
@@ -246,7 +246,7 @@ describe('what an undo puts back', () => {
     recorded(alex, 'categorize', 'Categorized 1 transaction as Groceries.', [id], () => categorize([id], groceries, alex));
     expect(rules()).toEqual([expect.objectContaining({ id: bounded.ruleId, category_id: groceries, last_modified_by: alex })]);
 
-    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(rules()).toEqual(rulesBefore);
     expect(row(id)).toMatchObject({ categoryId: restaurants, source: 'rule' });
   });
@@ -295,7 +295,7 @@ describe('what an undo puts back', () => {
     expect(outcome).toBe(true);
     expect(rules().map((rule) => rule.rule_kind)).toEqual(['recurring']);
 
-    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 0 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 0 });
     expect(rules()).toEqual(rulesBefore);
     expect(listAudit()).toEqual([
       expect.objectContaining({
@@ -329,7 +329,7 @@ describe('what an undo puts back', () => {
     expect(balance()).toBe(1955000);
     expect(last(alex, SOON)?.rows).toBe(1);
 
-    expect(undoLast({ viewer: household(alex), now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoLast({ viewer: household(alex), now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(t.sqlite.prepare('select count(*) as n from loan_payments').get()).toEqual({ n: 0 });
     expect(balance()).toBe(2000000);
     expect(row(id)).toMatchObject({ categoryId: general, source: 'manual' });

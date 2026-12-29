@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { household, type Household } from '../helpers/ledger';
 import { listAudit } from '@/lib/audit';
 import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
+import { setBillMark } from '@/lib/categorize/bill-marks';
+import { upsertRenameRule } from '@/lib/categorize/engine';
 import { setNextTime } from '@/lib/categorize/next-time';
 import {
   captureBefore,
@@ -17,7 +19,15 @@ import {
   UNDO_NOTHING_ERROR,
   UNDO_STALE_ERROR,
 } from '@/lib/changes';
-import { assignTransactionToBill, assignTransactionToLoan, saveLoanRule, unlinkItemTransaction } from '@/lib/loans';
+import {
+  assignTransactionToBill,
+  assignTransactionToLoan,
+  createLoanFromTransaction,
+  reverseLoanLinksForTransactions,
+  saveLoanRule,
+  setLoanAnchor,
+  unlinkItemTransaction,
+} from '@/lib/loans';
 import { fileReview } from '@/lib/review';
 import { editRows, type RowEdit } from '@/lib/row-edits';
 import { setTransactionSplits } from '@/lib/splits';
@@ -59,7 +69,7 @@ describe('undoing changes', () => {
         edit(alex, [a], { categoryId: restaurants }),
         edit(alex, [b], { categoryId: shopping, note: 'tent' }),
       ];
-      for (const n of order) expect(undoChange({ viewer: alex, changeId: ids[n] as number, now: SOON })).toEqual({ ok: true, rows: 1 });
+      for (const n of order) expect(undoChange({ viewer: alex, changeId: ids[n] as number, now: SOON })).toMatchObject({ ok: true, rows: 1 });
       expect(state()).toEqual(before);
       t.cleanup();
     }
@@ -76,7 +86,7 @@ describe('undoing changes', () => {
     expect(state()).toEqual(after);
     expect(recentChanges({ viewer: alex, now: SOON }).map((change) => change.undoable)).toEqual([true, false]);
 
-    expect(undoChange({ viewer: alex, changeId: filed, now: SOON, withLater: true })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: filed, now: SOON, withLater: true })).toMatchObject({ ok: true, rows: 1 });
     expect(state()).toEqual(before);
     expect(recentChanges({ viewer: alex, now: SOON }).map((change) => change.undone)).toEqual([true, true]);
   });
@@ -145,7 +155,7 @@ describe('undoing changes', () => {
     expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
     expect(state()).toEqual(after);
     undoChange({ viewer: sam, changeId: note, now: SOON });
-    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: true, rows: 2 });
+    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toMatchObject({ ok: true, rows: 2 });
     expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
     expect(listAudit().map((entry) => entry.detail)).toContain(
       'Undid: CORNER BISTRO: filed as Restaurants (and 1 more change, 2 rules removed)',
@@ -158,7 +168,7 @@ describe('undoing changes', () => {
     const before = state();
     const set = setNextTime({ viewer: alex, normalizedMerchant: 'CORNER BISTRO', nextTime: { mode: 'ask' }, at: AT });
     if (!set.ok || set.changeId === null) throw new Error('fixture');
-    expect(undoChange({ viewer: alex, changeId: set.changeId, now: SOON })).toEqual({ ok: true, rows: 0 });
+    expect(undoChange({ viewer: alex, changeId: set.changeId, now: SOON })).toMatchObject({ ok: true, rows: 0 });
     expect(state()).toEqual(before);
   });
 
@@ -171,7 +181,7 @@ describe('undoing changes', () => {
     const before = state();
     const second = edit(alex, [b], { categoryId: gifts });
     expect(memories()[0]?.kind).toBe('always_ask');
-    expect(undoChange({ viewer: alex, changeId: second, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: second, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(state()).toEqual(before);
   });
 
@@ -216,7 +226,7 @@ describe('undoing changes', () => {
     const filed = fileReview({ viewer: alex, items: [{ rowIds: [id], categoryId: category('Utilities'), nextTime: 'file' }], at: AT });
     if (!filed.ok) throw new Error('fixture');
     expect(paid()).toMatchObject({ txn: id });
-    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoBatch({ viewer: alex, batchId: filed.batchId, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(paid()).toEqual({ txn: null, at: null });
     expect(state()).toEqual(before);
   });
@@ -265,10 +275,72 @@ describe('undoing payments and splits', () => {
     expect({ ...world(t), rows: rows() }).toEqual(untied);
 
     expect(undoChange({ viewer: alex, changeId: tie, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
-    expect(undoChange({ viewer: alex, changeId: untie, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: untie, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect({ ...world(t), rows: rows() }).toEqual(tied);
-    expect(undoChange({ viewer: alex, changeId: tie, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: tie, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect({ ...world(t), rows: rows() }).toEqual(untied);
+  });
+
+  it('a loan started from a purchase owes nothing once that purchase is off it, and the same as before once it is back', () => {
+    for (const [direction, cents] of [
+      ['owed', -50_000],
+      ['owed', 50_000],
+      ['lent', -50_000],
+    ] as const) {
+      const { t, alex, add } = start();
+      const id = add('HARBOUR LENDING', cents);
+      const balance = () => (t.sqlite.prepare('select current_balance_cents as cents from warranty_items').get() as { cents: number }).cents;
+      const begun = change(alex, id, 'started', () => createLoanFromTransaction({ txnId: id, name: 'Dock loan', direction, at: AT }, alex));
+      expect(balance()).toBe(50_000);
+      expect(undoChange({ viewer: alex, changeId: begun, now: SOON }).ok).toBe(true);
+      expect(balance()).toBe(0);
+
+      const [{ id: loan }] = t.sqlite.prepare('select id from warranty_items').all() as [{ id: number }];
+      assignTransactionToLoan({ txnId: id, itemId: loan, viewer: alex, at: AT });
+      expect(balance()).toBe(50_000);
+      const untie = change(alex, id, 'untied', () => unlinkItemTransaction(loan, id, alex), minutes(6));
+      expect(balance()).toBe(0);
+      expect(undoChange({ viewer: alex, changeId: untie, now: minutes(7) }).ok).toBe(true);
+      expect(balance()).toBe(50_000);
+      // The same when the purchase itself is on its way out.
+      reverseLoanLinksForTransactions([id]);
+      expect(balance()).toBe(0);
+      t.cleanup();
+    }
+    start();
+  });
+
+  it('a loan somebody gave a balance or another payment since keeps its own figures', () => {
+    const { t, alex, add } = start();
+    const balance = (loan: number) => (t.sqlite.prepare('select current_balance_cents as cents from warranty_items where id = ?').get(loan) as { cents: number }).cents;
+    const begin = (name: string) => {
+      const id = add(name, -50_000);
+      let loan = 0;
+      const changeId = change(alex, id, 'started', () => (loan = createLoanFromTransaction({ txnId: id, name, direction: 'owed', at: AT }, alex).itemId));
+      return { id, loan, changeId };
+    };
+    const updated = begin('HARBOUR LENDING');
+    setLoanAnchor({ itemId: updated.loan, asOfDate: '2026-03-10', balanceCents: 32_000, source: 'reconcile', actorUserId: alex.id, at: minutes(1) });
+    expect(undoChange({ viewer: alex, changeId: updated.changeId, now: SOON }).ok).toBe(true);
+    expect(balance(updated.loan)).toBe(32_000);
+
+    const paid = begin('MAPLE AUTO FINANCE');
+    assignTransactionToLoan({ txnId: add('MAPLE AUTO FINANCE', -10_000), itemId: paid.loan, viewer: alex, at: minutes(1) });
+    const before = balance(paid.loan);
+    unlinkItemTransaction(paid.loan, paid.id, alex);
+    expect([before, balance(paid.loan)]).toEqual([40_000, 90_000]);
+  });
+
+  it('leaves the name the store has now on a purchase it takes off a loan', () => {
+    const { t, alex, add, row } = start();
+    const loan = carLoan(alex);
+    const id = add('MAPLE AUTO FIN', -40_000);
+    const name = () => (t.sqlite.prepare('select display_description as name from transactions where id = ?').get(id) as { name: string | null }).name;
+    const tie = change(alex, id, 'tied', () => assignTransactionToLoan({ txnId: id, itemId: loan, viewer: alex, at: AT }));
+    upsertRenameRule({ pattern: 'MAPLE AUTO FIN', matchType: 'exact', renameTo: 'Maple Auto', userId: alex.id, actorRole: 'admin' });
+    expect(undoChange({ viewer: alex, changeId: tie, now: SOON }).ok).toBe(true);
+    expect(name()).toBe('Maple Auto');
+    expect(row(id).categoryId).toBeNull();
   });
 
   it('keeps saying a payment was tied by a rule after it is taken off and put back', () => {
@@ -300,7 +372,7 @@ describe('undoing payments and splits', () => {
       minutes(1),
     );
     expect(world(t).paid).toMatchObject([{ id: first, txn: null }, { id: second, txn: id }]);
-    expect(undoChange({ viewer: alex, changeId: move, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: move, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(world(t)).toEqual(before);
   });
 
@@ -330,13 +402,13 @@ describe('undoing payments and splits', () => {
     const two = change(alex, id, 'split again', () => setTransactionSplits({ txnId: id, parts: parts(700, 'household'), userId: alex.id }), minutes(1));
     expect(world(t).parts).not.toEqual(split.parts);
 
-    expect(undoChange({ viewer: alex, changeId: two, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: two, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect({ ...world(t), rows: rows() }).toEqual(split);
-    expect(undoChange({ viewer: alex, changeId: one, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(undoChange({ viewer: alex, changeId: one, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect({ ...world(t), rows: rows() }).toEqual(whole);
   });
 
-  it('takes a split back whatever was decided about its store since', () => {
+  it('takes a split back whatever was decided about its store since, the bill question included', () => {
     const { alex, add, row, category } = start();
     const [id, other] = [add('CORNER MARKET', -1000), add('CORNER MARKET', -2000)];
     const [groceries, shopping] = [category('Groceries'), category('Shopping')];
@@ -347,8 +419,9 @@ describe('undoing payments and splits', () => {
     const split = change(alex, id, 'split', () => setTransactionSplits({ txnId: id, parts, userId: alex.id }));
     const filed = fileReview({ viewer: alex, items: [{ rowIds: [other], categoryId: groceries, nextTime: 'file' }], at: minutes(1) });
     expect(filed.ok).toBe(true);
-    expect(recentChanges({ viewer: alex, now: SOON }).map((one) => one.undoable)).toEqual([true, true]);
-    expect(undoChange({ viewer: alex, changeId: split, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(setBillMark({ viewer: alex, text: 'CORNER MARKET', mark: 'recurring', label: 'a bill', at: minutes(2) }).ok).toBe(true);
+    expect(recentChanges({ viewer: alex, now: SOON }).map((one) => one.undoable)).toEqual([true, true, true]);
+    expect(undoChange({ viewer: alex, changeId: split, now: SOON })).toMatchObject({ ok: true, rows: 1 });
     expect(row(other).categoryId).toBe(groceries);
   });
 
@@ -364,7 +437,7 @@ describe('undoing payments and splits', () => {
     expect(undoChanges({ viewer: alex, changeIds: [], now: SOON })).toEqual({ ok: false, error: UNDO_NOTHING_ERROR });
     expect(rows()).toEqual(stood);
     expect(undoChange({ viewer: sam, changeId: theirs, now: SOON }).ok).toBe(true);
-    expect(undoChanges({ viewer: alex, changeIds: ids, now: SOON })).toEqual({ ok: true, rows: 2 });
+    expect(undoChanges({ viewer: alex, changeIds: ids, now: SOON })).toMatchObject({ ok: true, rows: 2 });
     expect(rows()).toEqual(before);
   });
 
@@ -387,7 +460,7 @@ describe('undoing payments and splits', () => {
     const after = state();
     expect(undoChanges({ viewer: alex, changeIds: filed.changeIds, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
     expect(state()).toEqual(after);
-    expect(undoChanges({ viewer: alex, changeIds: filed.changeIds, now: SOON, withLater: true })).toEqual({ ok: true, rows: 2 });
+    expect(undoChanges({ viewer: alex, changeIds: filed.changeIds, now: SOON, withLater: true })).toMatchObject({ ok: true, rows: 2 });
     expect(state()).toEqual(before);
   });
 });
