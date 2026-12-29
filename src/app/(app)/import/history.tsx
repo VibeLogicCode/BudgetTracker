@@ -146,7 +146,7 @@ export function ImportHistory({
                 href={transactionsHref({ range: null, person: null }, { kind: 'import', importId: row.id })}
                 className={buttonClass('text', 'sm', 'min-h-11 sm:min-h-0')}
               >
-                See them<span className="sr-only"> from {row.filename}</span>
+                See them{' '}<span className="sr-only">from {row.filename}</span>
               </Link>
             ) : null}
             <button
@@ -159,7 +159,7 @@ export function ImportHistory({
               onClick={() => void ask(row)}
               className={buttonClass('secondary', 'sm', 'min-h-11 sm:min-h-0')}
             >
-              Undo<span className="sr-only"> the import of {row.filename}</span>
+              Undo{' '}<span className="sr-only">the import of {row.filename}</span>
             </button>
           </div>
         </div>

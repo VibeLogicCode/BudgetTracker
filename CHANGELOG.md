@@ -34,6 +34,22 @@ All notable changes to Budget Tracker are recorded here.
 - A loan the household owes names a payment "Payment to" it and borrowed money "Loan from" it. The two
   had the words of a loan that is owed to the household.
 
+## [2.0.2] - 2026-12-29
+
+Security updates. No migration, and nothing looks different.
+
+### Security
+
+- The packages that write and read backups (tar 8), read bank files (papaparse 5.7), and compare
+  versions (semver) are at versions without known security problems. So are the tools the app is
+  built and tested with.
+- Backups made by earlier versions restore as before.
+- A second check that an uploaded bank file stays in its own folder.
+
+### Changed
+
+- A backup that cannot read one of its files fails and says so, and the earlier backup stays.
+
 ## [2.0.1] - 2026-12-29
 
 Split, loans and bills are easy to find in Review again. No migration.

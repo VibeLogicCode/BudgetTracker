@@ -128,10 +128,9 @@ export function assertArchiveEntriesAreSafe(artifactPath: string, opts: { freeBy
   const seen = new Set<string>();
   let entryCount = 0;
   let expandedBytes = 0;
-  tar.list({
+  tar.listSync({
     file: artifactPath,
-    sync: true,
-    onReadEntry: (entry) => {
+    onEntry: (entry) => {
       entryCount += 1;
       // Past the cap the archive is refused whatever else it holds: stop tracking names so a huge
       // listing cannot grow `seen` or the problem list, and flag it once.
@@ -511,7 +510,7 @@ export function validateArtifact(
   try {
     fs.rmSync(probe, { recursive: true, force: true });
     fs.mkdirSync(probe, { recursive: true });
-    tar.extract({ file: artifactPath, cwd: probe, sync: true, preservePaths: false, strip: 0 });
+    tar.extractSync({ file: artifactPath, cwd: probe, preservePaths: false, strip: 0 });
     const inner = path.join(probe, 'budget.db');
     if (!fs.existsSync(inner)) throw new RestoreError('The archive contains no budget.db.');
     preflightSqliteFile(inner, opts.migrationsFolder);
@@ -550,10 +549,9 @@ export function verifyArchive(artifactPath: string, scratchDir: string): void {
     assertArchiveEntriesAreSafe(artifactPath, { freeBytes: Number.POSITIVE_INFINITY });
     fs.rmSync(scratchDir, { recursive: true, force: true });
     fs.mkdirSync(scratchDir, { recursive: true });
-    tar.extract({
+    tar.extractSync({
       file: artifactPath,
       cwd: scratchDir,
-      sync: true,
       preservePaths: false,
       strip: 0,
       filter: (entryPath) => entryPath.replace(/\/+$/, '') === 'budget.db',
@@ -665,7 +663,7 @@ export function prepareRestore(
     // validateArtifact() already ran assertArchiveEntriesAreSafe() and cleaned up its own
     // probe extraction in a finally, so this is a fresh, independent extraction — not a
     // second copy of the tar-slip check, just a second look at the same already-vetted bytes.
-    tar.extract({ file: artifactPath, cwd: workDir, sync: true, preservePaths: false, strip: 0 });
+    tar.extractSync({ file: artifactPath, cwd: workDir, preservePaths: false, strip: 0 });
     fs.renameSync(path.join(workDir, 'budget.db'), incomingDb);
     const extractedReceipts = path.join(workDir, 'receipts');
     fs.mkdirSync(incomingReceipts, { recursive: true });

@@ -153,8 +153,8 @@ function FileRow({
           className={buttonClass(newBank ? 'secondary' : 'text', 'sm', 'min-h-11 self-start sm:min-h-0')}
           onClick={() => setEditing(!editing)}
         >
-          {newBank ? 'Choose the columns' : 'Columns look wrong?'}
-          <span className="sr-only"> {file.filename}</span>
+          {newBank ? 'Choose the columns' : 'Columns look wrong?'}{' '}
+          <span className="sr-only">{file.filename}</span>
         </button>
       )}
       <div id={`${id}-columns`} hidden={!editing || skipped}>

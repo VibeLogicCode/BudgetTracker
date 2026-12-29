@@ -96,7 +96,7 @@ async function makeArchive(
       names.push('receipts');
     }
     const artifact = path.join(destDir, `archive-${Math.random().toString(36).slice(2)}.tar.gz`);
-    tar.create({ file: artifact, cwd: stage, gzip: true, sync: true }, names);
+    tar.createSync({ file: artifact, cwd: stage, gzip: true }, names);
     return artifact;
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
@@ -109,7 +109,7 @@ async function makeHostileArchive(destDir: string): Promise<string> {
   try {
     fs.writeFileSync(path.join(stage, 'evil.sh'), '#!/bin/sh\nrm -rf /');
     const artifact = path.join(destDir, `hostile-${Math.random().toString(36).slice(2)}.tar.gz`);
-    tar.create({ file: artifact, cwd: stage, gzip: true, sync: true }, ['evil.sh']);
+    tar.createSync({ file: artifact, cwd: stage, gzip: true }, ['evil.sh']);
     return artifact;
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
@@ -585,7 +585,7 @@ describe('verifyArchive: the check a new backup must pass before it replaces any
     const stage = track(fs.mkdtempSync(path.join(os.tmpdir(), 'restore-core-garbage-')));
     fs.writeFileSync(path.join(stage, 'budget.db'), Buffer.alloc(4096, 0x41));
     const artifact = path.join(work, 'garbage.tar.gz');
-    tar.create({ file: artifact, cwd: stage, gzip: true, sync: true }, ['budget.db']);
+    tar.createSync({ file: artifact, cwd: stage, gzip: true }, ['budget.db']);
     const scratch = path.join(work, 'verify-garbage');
     expect(() => verifyArchive(artifact, scratch)).toThrowError(/not a valid SQLite database/);
     expect(fs.existsSync(scratch)).toBe(false);
@@ -645,12 +645,11 @@ describe('archive size and shape', () => {
         else fs.writeFileSync(path.join(stage, name), JPEG);
       }
       const artifact = path.join(work, `dup-${Math.random().toString(36).slice(2)}.tar.gz`);
-      tar.create(
+      tar.createSync(
         {
           file: artifact,
           cwd: stage,
           gzip: true,
-          sync: true,
           onWriteEntry: (entry) => {
             const to = rename[entry.path];
             if (to !== undefined) entry.path = to;
@@ -707,12 +706,11 @@ describe('archive size and shape', () => {
       const names = Array.from({ length: 8 }, (_, i) => `bad${i}-${'x'.repeat(150)}`);
       for (const name of names) fs.writeFileSync(path.join(stage, name), 'x');
       const artifact = path.join(work, 'names.tar.gz');
-      tar.create(
+      tar.createSync(
         {
           file: artifact,
           cwd: stage,
           gzip: true,
-          sync: true,
           onWriteEntry: (entry) => {
             entry.path = `${entry.path.slice(0, 5)}\nline\r${entry.path.slice(5)}`;
           },

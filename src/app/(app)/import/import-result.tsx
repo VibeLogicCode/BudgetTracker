@@ -101,7 +101,7 @@ function FileLine({ file }: { file: ImportedFile }) {
           href={transactionsHref({ range: null, person: null }, { kind: 'import', importId: file.importId })}
           className={buttonClass('text', 'sm', 'min-h-11 sm:min-h-0')}
         >
-          See them<span className="sr-only"> from {file.filename}</span>
+          See them{' '}<span className="sr-only">from {file.filename}</span>
         </Link>
       ) : null}
     </li>

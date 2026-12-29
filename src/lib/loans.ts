@@ -1483,7 +1483,7 @@ function postAfterChange(itemId: number, at: Date): void {
   } catch (error) {
     // A LedgerRangeError here means a corrupt date on THIS loan; every other loan is unaffected and
     // the payment that triggered this has already been linked. Log and carry on (review A4).
-    console.error('[loans] could not post due interest for item ' + itemId, error);
+    console.error('[loans] could not post due interest for item', itemId, error);
   }
 }
 

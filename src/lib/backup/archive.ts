@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { create as tarCreate } from 'tar';
+import { createSync as tarCreate } from 'tar';
 import { getSqlite } from '@/db/client';
 import { todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
@@ -133,8 +133,10 @@ export function buildArchive(targetPath: string, options: { verify?: (partialPat
     }
 
     fs.rmSync(partialTarget, { force: true });
+    // Strict: a file that cannot be read stops the backup. Without it tar 8 only warns, and the
+    // backup would look complete with that file missing.
     tarCreate(
-      { file: partialTarget, cwd: stage, gzip: true, sync: true, portable: true, follow: false },
+      { file: partialTarget, cwd: stage, gzip: true, strict: true, portable: true, follow: false },
       ['budget.db', 'receipts'],
     );
     // Fix round: the staging copy is spent once the tar is written. Removed before the check, which
