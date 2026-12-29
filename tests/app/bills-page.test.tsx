@@ -5,6 +5,7 @@ import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } fr
 import { addItem } from '../helpers/items';
 import type { SessionUser } from '@/lib/auth/session';
 import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
+import { billsOverview } from '@/lib/bills-list';
 import { listRecurringMarkRules, recurringMarkFor, setRecurringMarks } from '@/lib/categorize/rules';
 import { createManualTransaction } from '@/lib/transactions';
 import { addInstallment, listInstallments } from '@/lib/warranty/installments';
@@ -240,6 +241,22 @@ describe('Keep and Not a bill', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not a bill: HARBOUR POWER' }));
     await screen.findByText('HARBOUR POWER is no longer counted as a bill.');
     expect(markOf('HARBOUR POWER')).toBe('not_recurring');
+  });
+
+  it('answers for every spelling of a store, and for one alone when the store is listed as two bills', async () => {
+    const days = (day: string) => months(day, ['2026-09', '2026-10', '2026-11', '2026-12']);
+    spend('STREAMBOX', days('03'), [18_99, 18_99, 18_99, 18_99]);
+    spend('STREAMBOX *AB1CD2EF3', days('19'), [6_49, 6_49, 6_49, 6_49]);
+    spend('PIXEL GYM', days('08'), [31_00, 31_00, 31_00, 31_00]);
+    expect(await mark({ merchant: 'STREAMBOX *AB1CD2EF3', mark: 'not_recurring' })).toMatchObject({ changeId: expect.any(Number) });
+    expect([markOf('STREAMBOX *AB1CD2EF3'), markOf('STREAMBOX')]).toEqual(['not_recurring', null]);
+    // Keeping the other one leaves that answer as it is.
+    await mark({ merchant: 'STREAMBOX', mark: 'recurring' });
+    expect([markOf('STREAMBOX *AB1CD2EF3'), markOf('STREAMBOX')]).toEqual(['not_recurring', 'recurring']);
+    await mark({ merchant: 'PIXEL GYM', mark: 'not_recurring' });
+    spend('PIXEL GYM *CD2EF3GH4', days('08'), [31_00, 31_00, 31_00, 31_00]);
+    const { ask, everyMonth } = billsOverview({ today: TODAY, viewer: user });
+    expect([...ask, ...everyMonth].map((bill) => bill.merchant)).toEqual(['STREAMBOX']);
   });
 
   it('marks only a store the list is showing', async () => {

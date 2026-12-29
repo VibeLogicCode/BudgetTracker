@@ -2,7 +2,7 @@ import { getDb } from '@/db/client';
 import { transactions } from '@/db/schema';
 import { isBounded } from './amount-bounds';
 import type { CategorizeContext } from './engine';
-import { rekeyExactRules, type MerchantRuleRecord } from './rules';
+import { isRecurringMarkKind, rekeyExactRules, type MerchantRuleRecord } from './rules';
 import { dropStoreCount, setStoreCount, storeCounts } from './store-counts';
 import { canFire, isStoreRule, storeKey } from './stores';
 
@@ -13,11 +13,14 @@ import { canFire, isStoreRule, storeKey } from './stores';
  * the next purchase would go to a pack's rule or the guess.
  */
 
-/** The rules on one key that move together: the plain ones, or those sharing one amount window. */
+/** The rules on one key that move together: the plain ones, those sharing one amount window, or its bill mark. */
 interface Memory {
   key: string;
   rules: MerchantRuleRecord[];
 }
+
+/** Whether a store is a bill is its own answer, beside what it does next time. */
+const isMark = (rule: MerchantRuleRecord): boolean => rule.matchType === 'exact' && isRecurringMarkKind(rule.ruleKind);
 
 /** Did a person decide this? The app's own switch to asking is nobody's decision. */
 function decided(rule: MerchantRuleRecord): boolean {
@@ -78,8 +81,8 @@ function keysAfter(before: CategorizeContext, after: CategorizeContext): (key: s
 export function moveStoreMemory(before: CategorizeContext, after: CategorizeContext): void {
   const memories = new Map<string, Memory>();
   for (const rule of after.rules) {
-    if (!isStoreRule(rule)) continue;
-    const slot = JSON.stringify([rule.pattern, rule.amountMinCents, rule.amountMaxCents]);
+    if (!isStoreRule(rule) && !isMark(rule)) continue;
+    const slot = JSON.stringify([isMark(rule), rule.pattern, rule.amountMinCents, rule.amountMaxCents]);
     const memory = memories.get(slot);
     if (memory === undefined) memories.set(slot, { key: rule.pattern, rules: [rule] });
     else memory.rules.push(rule);
@@ -91,9 +94,9 @@ export function moveStoreMemory(before: CategorizeContext, after: CategorizeCont
   const old = new Set(before.rules.map((rule) => rule.id));
   const claims = new Map<string, { key: string; by: Memory[] }>();
   for (const memory of memories.values()) {
-    const { amountMinCents, amountMaxCents } = memory.rules[0] as MerchantRuleRecord;
+    const [first] = memory.rules as [MerchantRuleRecord];
     for (const key of memory.rules.some((rule) => old.has(rule.id)) ? keysOf(memory.key) : [memory.key]) {
-      const slot = JSON.stringify([key, amountMinCents, amountMaxCents]);
+      const slot = JSON.stringify([isMark(first), key, first.amountMinCents, first.amountMaxCents]);
       const claim = claims.get(slot);
       if (claim === undefined) claims.set(slot, { key, by: [memory] });
       else claim.by.push(memory);
@@ -123,7 +126,10 @@ export function moveStoreMemory(before: CategorizeContext, after: CategorizeCont
   rekeyExactRules(change);
 
   // A count goes along too, unless the store has a rule of its own there to count on.
-  const settled = new Set([...won].flatMap(([memory, keys]) => (isBounded(memory.rules[0] as MerchantRuleRecord) ? [] : keys)));
+  const settled = new Set([...won].flatMap(([memory, keys]) => {
+    const [first] = memory.rules as [MerchantRuleRecord];
+    return isBounded(first) || isMark(first) ? [] : keys;
+  }));
   const moved = counts.map((count) => ({ count, keys: keysOf(count.storeKey) })).filter(({ count, keys }) => keys.length > 1 || keys[0] !== count.storeKey);
   for (const { count } of moved) dropStoreCount(count);
   for (const { count, keys } of moved) for (const key of keys) if (!settled.has(key)) setStoreCount({ ...count, storeKey: key });

@@ -3,7 +3,8 @@ import { getDb } from '@/db/client';
 import { accounts, loanMatcherRules, transactions, warrantyItemTypes, warrantyItems } from '@/db/schema';
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { addDaysIso, daysBetweenIso } from '@/lib/dates';
-import { listRecurringMarkRules, recurringMarkFor } from '@/lib/categorize/rules';
+import { buildContext, type CategorizeContext } from '@/lib/categorize/engine';
+import { billMarkFor, ownBillMark, storeKey } from '@/lib/categorize/stores';
 import {
   chargesAsOf,
   creepVerdict,
@@ -99,7 +100,7 @@ export interface RecurringPriceRise {
 }
 
 export interface RecurringChargeRow {
-  /** `transactions.normalized_merchant`, i.e. uppercase, exactly as the ledger groups it. */
+  /** `transactions.normalized_merchant`, i.e. uppercase; the newest one of a marked store spelled more than one way. */
   merchant: string;
   tier: RecurringTier;
   /** Why a Known row is known; null on a Looks or Forming row. A mark wins (only a mark can be undone), then a cover. */
@@ -401,6 +402,60 @@ interface CandidateRead {
   listed: Candidate[];
   byMerchant: Map<string, ChargeRow[]>;
   readThrough: Map<number, string>;
+  spellings: Spellings;
+}
+
+/** The bank texts of a store that are read as one charge, under the newest of them. */
+class Spellings {
+  private readonly under = new Map<string, string>();
+  private readonly all = new Map<string, string[]>();
+
+  join(texts: readonly string[], as: string): void {
+    this.all.set(as, [...texts]);
+    for (const text of texts) this.under.set(text, as);
+  }
+  /** The text this one is read under: itself, unless its store is one bill spelled more than one way. */
+  readUnder(text: string): string {
+    return this.under.get(text) ?? text;
+  }
+  /** Every text read under this one. */
+  of(text: string): readonly string[] {
+    return this.all.get(text) ?? [text];
+  }
+}
+
+/**
+ * A store somebody called a bill is listed once, however the bank spells it. When its spellings
+ * together keep a longer rhythm than any one of them (a new code each month, a new name since
+ * spring), or none has one, they are read as one charge. Otherwise each spelling with a rhythm is a
+ * bill of its own (a phone and an internet bill at one store), and a one-off purchase there is not:
+ * its text goes to `left`, unless it was marked itself.
+ */
+function joinSpellings(byMerchant: Map<string, ChargeRow[]>, today: string, ctx: CategorizeContext): { spellings: Spellings; left: Set<string> } {
+  const spellings = new Spellings();
+  const left = new Set<string>();
+  const stores = new Map<string, string[]>();
+  for (const text of byMerchant.keys()) {
+    if (billMarkFor(text, ctx) !== 'recurring') continue;
+    const key = storeKey(text, ctx);
+    stores.set(key, [...(stores.get(key) ?? []), text]);
+  }
+  const run = (charges: ChargeRow[]) => trailingRhythm({ charges, today })?.chargeCount ?? 0;
+  for (const texts of stores.values()) {
+    if (texts.length < 2) continue;
+    const charges = texts.flatMap((text) => byMerchant.get(text) ?? []).sort((a, b) => (a.date === b.date ? a.id - b.id : a.date < b.date ? -1 : 1));
+    const runs = new Map(texts.map((text) => [text, run(byMerchant.get(text) ?? [])]));
+    const longest = Math.max(...runs.values());
+    if (longest > 0 && run(charges) <= longest) {
+      for (const [text, length] of runs) if (length === 0 && ownBillMark(text, ctx) !== 'recurring') left.add(text);
+      continue;
+    }
+    const as = (charges[charges.length - 1] as ChargeRow).merchant;
+    for (const text of texts) byMerchant.delete(text);
+    byMerchant.set(as, charges);
+    spellings.join(texts, as);
+  }
+  return { spellings, left };
 }
 
 /**
@@ -410,7 +465,7 @@ interface CandidateRead {
 function buildCandidates(input: { today: string; scope: number | null }): CandidateRead {
   const scope = input.scope;
   const sliceStart = addDaysIso(input.today, -RECURRING_LOOKBACK_DAYS);
-  const marks = listRecurringMarkRules();
+  const ctx = buildContext();
 
   const slice = readCharges(sliceStart, scope);
   const readThrough = readThroughByAccount(input.today);
@@ -421,6 +476,7 @@ function buildCandidates(input: { today: string; scope: number | null }): Candid
     if (bucket) bucket.push(row);
     else byMerchant.set(row.merchant, [row]);
   }
+  const { spellings, left } = joinSpellings(byMerchant, input.today, ctx);
 
   const names = accountNames();
   const candidates: Candidate[] = [];
@@ -430,9 +486,9 @@ function buildCandidates(input: { today: string; scope: number | null }): Candid
   };
 
   for (const [merchant, all] of byMerchant) {
-    const mark = recurringMarkFor(merchant, marks);
+    const mark = billMarkFor(merchant, ctx);
     // Spec 2026-10-05 §2.3: a not_recurring merchant is on no list.
-    if (mark === 'not_recurring') continue;
+    if (mark === 'not_recurring' || left.has(merchant)) continue;
     const charges = chargesAsOf(all, input.today);
     if (charges.length === 0) continue;
     // Spec 2026-10-06 §2.3: the rhythm the merchant charges on now (trailingRhythm) -- next expected and late are read from it.
@@ -498,7 +554,7 @@ function buildCandidates(input: { today: string; scope: number | null }): Candid
   if (candidates.length > 0) {
     const covering = needles(input.today, scope);
     for (const { row } of candidates) {
-      const hit = covering.find((needle) => covers(needle, row.merchant));
+      const hit = covering.find((needle) => spellings.of(row.merchant).some((text) => covers(needle, text)));
       row.tracked = hit === undefined ? null : { kind: hit.kind, itemId: hit.itemId, itemName: hit.itemName };
       if (row.tracked !== null && (row.tier === 'looks' || row.knownBy === 'steady')) {
         row.tier = 'known';
@@ -514,7 +570,7 @@ function buildCandidates(input: { today: string; scope: number | null }): Candid
     row.late =
       row.tier === 'known' && row.nextExpected !== null && daysBetweenIso(row.nextExpected, input.today) > RECURRING_LATE_GRACE_DAYS;
   }
-  return { listed, byMerchant, readThrough };
+  return { listed, byMerchant, readThrough, spellings };
 }
 
 /**
@@ -591,6 +647,8 @@ export interface RepeatingCharge {
 export interface ChargeHistory {
   repeating: RepeatingCharge[];
   chargesByMerchant: ReadonlyMap<string, PaidCharge[]>;
+  /** The merchant a bank text is listed under: itself, or the newest spelling of a store that is one bill. */
+  readUnder(text: string): string;
   /** How far the bank's news reaches on an account; null asks for the newest news on any of them. */
   newsThrough(accountId: number | null): string | null;
   /** Does this item's payment rule, name or vendor read as the merchant? Bills count here too. */
@@ -600,7 +658,7 @@ export interface ChargeHistory {
 /** The charges behind recurringCharges, for the list that sets them beside the typed bills (src/lib/bills-list.ts). */
 export function chargeHistory(input: { today: string; ownerUserId: number | null; viewer: Viewer }): ChargeHistory {
   const scope = resolveScope(input.viewer, input.ownerUserId);
-  const { listed, byMerchant, readThrough } = buildCandidates({ today: input.today, scope });
+  const { listed, byMerchant, readThrough, spellings } = buildCandidates({ today: input.today, scope });
   const chargesByMerchant = new Map<string, PaidCharge[]>();
   for (const [merchant, charges] of byMerchant) {
     chargesByMerchant.set(
@@ -651,7 +709,9 @@ export function chargeHistory(input: { today: string; ownerUserId: number | null
     repeating,
     chargesByMerchant,
     newsThrough,
-    itemCovers: (itemId, merchant) => (byItem.get(itemId) ?? []).some((needle) => covers(needle, merchant, split)),
+    readUnder: (text) => spellings.readUnder(text),
+    itemCovers: (itemId, merchant) =>
+      (byItem.get(itemId) ?? []).some((needle) => spellings.of(spellings.readUnder(merchant)).some((text) => covers(needle, text, split))),
   };
 }
 

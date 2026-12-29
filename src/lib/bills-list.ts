@@ -84,6 +84,8 @@ export interface BillsRead extends BillsOverview {
   paidByTransfer: ReadonlySet<number>;
   /** Did this row pay one of these bills? Then it says nothing about everyday spending. */
   paysBill(row: { id: number; merchant: string; amountCents: number }): boolean;
+  /** Is this row, or its store, already the payment of a bill or loan somebody typed in? */
+  paysTypedBill(row: { id: number; merchant: string }): boolean;
   /** Counted charges whose newest one is the first at a new price, by the bank's text. */
   priceRises: { merchant: string; name: string; fromCents: number; toCents: number; cadence: 'monthly' | 'yearly' }[];
 }
@@ -525,10 +527,11 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
       named = true;
     }
     if (named || cadence !== 'monthly' || isOwnCard(last)) continue;
+    const paidAt = schedule.findLast((due) => due.paidTxnMerchant !== null)?.paidTxnMerchant ?? null;
     unnamed.push({
       itemId,
       amountCents: (schedule.find((due) => due.paidAt === null) ?? last).amountCents,
-      paidAt: schedule.findLast((due) => due.paidTxnMerchant !== null)?.paidTxnMerchant ?? null,
+      paidAt: paidAt === null ? null : history.readUnder(paidAt),
     });
   }
   const byAmount = pairByAmount(
@@ -819,7 +822,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
   const paidRows = new Set([...used, ...linked.loan.filter((row) => items.some((item) => item.itemId === row.itemId)).map((row) => row.id)]);
   const schedulesAt = new Map<string, Installment[]>();
   const paysBill: BillsRead['paysBill'] = (row) => {
-    if (paidRows.has(row.id) || billStores.has(row.merchant)) return true;
+    if (paidRows.has(row.id) || billStores.has(history.readUnder(row.merchant))) return true;
     let schedules = schedulesAt.get(row.merchant);
     if (schedules === undefined) {
       schedules = [...billItems].flatMap(([itemId, schedule]) => (history.itemCovers(itemId, row.merchant) ? schedule : []));
@@ -848,6 +851,7 @@ export function billsFor(input: { today: string; ownerUserId: number | null; vie
     toCome: [...stillDue, ...markedPaid],
     paidByTransfer: movesMoney,
     paysBill,
+    paysTypedBill: (row) => paidRows.has(row.id) || claimed.has(history.readUnder(row.merchant)),
     priceRises,
   };
 }

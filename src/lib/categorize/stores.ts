@@ -5,13 +5,16 @@ import {
   deleteRule,
   exactRuleOwner,
   isHouseholdRule,
+  isRecurringMarkKind,
   matchRule,
   patternMatches,
+  recurringMarkFor,
   ruleCategoryArchived,
   ruleOutcomeMissing,
   setRuleDisabledFlag,
   upsertRuleFromCorrection,
   type MerchantRuleRecord,
+  type RecurringMark,
 } from './rules';
 import { dropStoreCounts } from './store-counts';
 
@@ -107,6 +110,9 @@ interface StoreRules {
   byKey: Map<string, MerchantRuleRecord[]>;
   /** The household's own category rules that cover more than one text. */
   broad: MerchantRuleRecord[];
+  /** The bill marks that are on, and of those the ones on one exact text. */
+  marks: MerchantRuleRecord[];
+  exactMarks: MerchantRuleRecord[];
 }
 
 const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
@@ -114,13 +120,17 @@ const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
 function storeRulesIn(ctx: CategorizeContext): StoreRules {
   let found = ruleCache.get(ctx.rules);
   if (found === undefined) {
-    found = { byPattern: new Map(), archived: new Map(), byKey: new Map(), broad: [] };
+    found = { byPattern: new Map(), archived: new Map(), byKey: new Map(), broad: [], marks: [], exactMarks: [] };
     const put = (map: Map<string, MerchantRuleRecord[]>, key: string, rule: MerchantRuleRecord) => {
       const list = map.get(key);
       if (list === undefined) map.set(key, [rule]);
       else list.push(rule);
     };
     for (const rule of ctx.rules) {
+      if (isRecurringMarkKind(rule.ruleKind) && rule.disabledAt === null) {
+        found.marks.push(rule);
+        if (rule.matchType === 'exact') found.exactMarks.push(rule);
+      }
       if (rule.ruleKind === 'category' && rule.matchType !== 'exact' && isHouseholdRule(rule) && canFire(rule)) found.broad.push(rule);
       if (!isStoreRule(rule)) continue;
       if (canFire(rule)) put(found.byPattern, rule.pattern, rule);
@@ -226,6 +236,25 @@ export function purchaseAsks(normalizedMerchant: string, amountCents: number | n
   if (askRuleFor(normalizedMerchant, amountCents, ctx) !== null) return true;
   if (householdRuleFor(normalizedMerchant, amountCents, ctx) !== null) return false;
   return isMixedPurchase(normalizedMerchant, storeKey(normalizedMerchant, ctx));
+}
+
+/** The bill mark written on this one text, whatever the rest of its store is. */
+export function ownBillMark(text: string, ctx: CategorizeContext): RecurringMark | null {
+  return recurringMarkFor(text, storeRulesIn(ctx).exactMarks);
+}
+
+/**
+ * Is this store a bill? The answer given for this exact text, then the one for its store (every
+ * spelling at once), then a mark over more than one text. Null while nobody has said.
+ */
+export function billMarkFor(text: string, ctx: CategorizeContext): RecurringMark | null {
+  if (text === '') return null;
+  return ownBillMark(text, ctx) ?? ownBillMark(storeKey(text, ctx), ctx) ?? recurringMarkFor(text, storeRulesIn(ctx).marks);
+}
+
+/** The texts with a bill mark of their own that belong to this store. */
+export function markedTextsOf(key: string, ctx: CategorizeContext): string[] {
+  return [...new Set(storeRulesIn(ctx).exactMarks.map((rule) => rule.pattern))].filter((text) => storeKey(text, ctx) === key);
 }
 
 /** The name of a store known by its key: the rename that gives this key, else the key's own name. */

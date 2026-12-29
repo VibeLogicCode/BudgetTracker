@@ -6,8 +6,10 @@ import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { billsOverview } from '@/lib/bills-list';
-import { ruleOwnedError, setRecurringMarks } from '@/lib/categorize/rules';
-import { captureBefore, recordChange, undoChange } from '@/lib/changes';
+import { setBillMark } from '@/lib/categorize/bill-marks';
+import { buildContext } from '@/lib/categorize/engine';
+import { markedTextsOf, ownBillMark, storeKey } from '@/lib/categorize/stores';
+import { undoChange } from '@/lib/changes';
 import { todayIso } from '@/lib/dates';
 import { PLACES } from '@/lib/places';
 import { z } from '@/lib/zod';
@@ -25,7 +27,11 @@ function revalidateBills(): void {
   for (const place of [PLACES.bills, PLACES.home, PLACES.budget, PLACES.reports, PLACES.transactions]) revalidatePath(place.href);
 }
 
-/** Answers "Is this a bill?" for one store, by the same mark a rule would carry. */
+/**
+ * Answers "Is this a bill?" for one listed store, by the same mark a rule would carry: for every
+ * spelling of it, or for this one alone when the store is listed as more than one bill, or when
+ * keeping it would turn round a "Not a bill" somebody gave another of its bills.
+ */
 export async function setBillMarkAction(_prev: MarkState, formData: FormData): Promise<MarkState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
@@ -36,17 +42,20 @@ export async function setBillMarkAction(_prev: MarkState, formData: FormData): P
   const { merchant, mark } = parsed.data;
   // Only a store the list is showing can be marked from it.
   const bills = billsOverview({ today: todayIso(), viewer: user });
-  const row = [...bills.ask, ...bills.everyMonth, ...bills.upcoming.flatMap((month) => month.rows)].find((bill) => bill.merchant === merchant);
+  const listed = [...bills.ask, ...bills.everyMonth, ...bills.upcoming.flatMap((month) => month.rows)];
+  const row = listed.find((bill) => bill.merchant === merchant);
   if (row === undefined) return { error: 'That is not on the list any more.' };
+  const ctx = buildContext();
+  const key = storeKey(merchant, ctx);
+  const alone =
+    listed.some((bill) => bill.merchant !== null && bill.merchant !== merchant && storeKey(bill.merchant, ctx) === key) ||
+    (mark === 'recurring' && markedTextsOf(key, ctx).some((text) => text !== merchant && text !== key && ownBillMark(text, ctx) === 'not_recurring'));
 
-  const now = new Date();
   const message = mark === 'recurring' ? `${row.name} is kept as a bill.` : `${row.name} is no longer counted as a bill.`;
-  const before = captureBefore({ rowIds: [], merchants: [merchant] });
-  const result = setRecurringMarks({ merchants: [merchant], mark, userId: user.id, actorRole: user.role, at: now });
-  if (!result.ok) return { error: ruleOwnedError(result.ownerName, user) };
-  const changeId = recordChange({ userId: user.id, kind: 'recurring', label: message, before, at: now });
+  const result = setBillMark({ viewer: user, text: merchant, mark, label: message, alone, at: new Date() });
+  if (!result.ok) return { error: result.error };
   revalidateBills();
-  return { message, ...(changeId === null ? {} : { changeId }) };
+  return { message, ...(result.changeId === null ? {} : { changeId: result.changeId }) };
 }
 
 export async function undoBillMarkAction(_prev: MarkState, formData: FormData): Promise<MarkState> {
