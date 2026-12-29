@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, s
 import { getDb } from '@/db/client';
 import { accounts, billInstallments, loanAnchors,
   loanPostings,
-  loanRateHistory, loanMatcherRules, loanPayments, transactions, users, warrantyItemTypes, warrantyItems } from '@/db/schema';
+  loanRateHistory, loanMatcherRules, loanPayments, transactions, transactionSplits, users, warrantyItemTypes, warrantyItems } from '@/db/schema';
 import { canActOnOwner, ownerScope, NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { withinRecordedAmountBand } from '@/lib/categorize/amount-bounds';
 import { nowIso } from '@/lib/clock';
@@ -11,11 +11,13 @@ import { displaySourceMayWrite } from '@/lib/display-source';
 import { addDaysIso, addMonths, addMonthsClamped, daysBetweenIso, monthEnd, monthOf, monthRange, monthStart, todayIso } from '@/lib/dates';
 import type { RateVerdict } from '@/lib/notify/ratelimit';
 import { meanCents } from '@/lib/predict/stats';
-import { soleOwnerClause } from '@/lib/splits';
+import { releaseLoanParts, soleOwnerClause } from '@/lib/splits';
 import { displayNameOf, getTransaction, OTHER_ACCOUNT_LABEL } from '@/lib/transactions';
 import {
+  countsInPartError,
   isLoanRepayment,
   loanSignedDelta,
+  loanTransactionName,
   LOAN_ALREADY_LINKED_ERROR,
   LOAN_LENT_FIRST_ENTRY_ERROR,
   LOAN_TYPE_UNAVAILABLE_ERROR,
@@ -555,6 +557,8 @@ function recomputeBalance(
     .select({
       id: loanPayments.id,
       txnId: loanPayments.txnId,
+      // The payment's own size: part of a transaction can be on a loan. Only the sign is the transaction's.
+      amountCents: loanPayments.amountCents,
       appliedCents: loanPayments.appliedCents,
       txnDate: transactions.date,
       txnAmountCents: transactions.amountCents,
@@ -630,7 +634,7 @@ function recomputeBalance(
     }
     // Every posting that closed BEFORE this payment landed, applied first.
     applyPostingsThrough(row.txnDate === null ? null : addDaysIso(row.txnDate, -1));
-    const magnitude = Math.abs(row.txnAmountCents);
+    const magnitude = row.amountCents;
     const isRepayment = isLoanRepayment(direction, row.txnAmountCents);
     // Repayments clamp at zero against the balance AS OF THIS ROW'S OWN chronological position;
     // growth applies in full, exactly as before (MUST-11.14 / MUST-13.6).
@@ -1799,6 +1803,8 @@ export function assignTransactionToBill(input: {
     if (item.kind !== 'bill') {
       return { linked: false, reason: `${item.name} has no installments to pay. Only a bill does.` };
     }
+    const partOf = loanOfAPart(tx, input.txnId);
+    if (partOf !== null) return { linked: false, reason: countsInPartError(partOf) };
 
     if (input.installmentId !== undefined) {
       const named = tx
@@ -2032,16 +2038,6 @@ export function backfillLoanRule(
 }
 
 /**
- * Item 13 (v1.21.0 backlog): the label text, worded for the loan's own direction through
- * isLoanRepayment (ruling P4) rather than a raw sign check here -- the same helper every other
- * direction decision in this file goes through, so this can never disagree with what the balance
- * itself just did with the same transaction.
- */
-function loanLinkedDescription(direction: LoanDirection, itemName: string, signedAmountCents: number): string {
-  return isLoanRepayment(direction, signedAmountCents) ? `Repayment from ${itemName}` : `Loan to ${itemName}`;
-}
-
-/**
  * Item 13 (v1.21.0 backlog): "set display_description automatically... with its OWN
  * display_source value ('loan'), distinct from 'manual' and 'rename'."
  *
@@ -2069,7 +2065,7 @@ function applyLoanDescription(
   const row = tx.select({ displaySource: transactions.displaySource }).from(transactions).where(eq(transactions.id, txnId)).get();
   if (row === undefined || !displaySourceMayWrite('loan', row.displaySource)) return false;
   tx.update(transactions)
-    .set({ displayDescription: loanLinkedDescription(direction, itemName, signedAmountCents), displaySource: 'loan', updatedAt: at })
+    .set({ displayDescription: loanTransactionName(direction, itemName, signedAmountCents), displaySource: 'loan', updatedAt: at })
     .where(eq(transactions.id, txnId))
     .run();
   return true;
@@ -2113,11 +2109,13 @@ function revertLoanDescription(tx: ReturnType<typeof getDb>, txnId: number, at: 
  * which is exactly what the row was showing before the clear: each assign overwrites the last
  * one's label.
  *
- * WHY HERE RATHER THAN IN engine.ts. The label text, the direction rule behind it
- * (loanLinkedDescription -> isLoanRepayment) and the precedence gate all already live in this
- * file; rebuilding any of them at the caller would be a second copy of this file's own answer,
+ * WHY HERE RATHER THAN IN engine.ts. The label text and the precedence gate are already used in
+ * this file; rebuilding either at the caller would be a second copy of this file's own answer,
  * which is the defect ruling R24 exists to stop. engine.ts already imports this module, so the
  * dependency runs the way it already ran.
+ *
+ * v2.1.0: a transaction on a loan by a part of it never carries a loan's name, so there is none to
+ * bring back.
  *
  * Returns whether a label was written -- a caller that has just cleared a row should be able to
  * say which source now owns it rather than assume.
@@ -2125,6 +2123,7 @@ function revertLoanDescription(tx: ReturnType<typeof getDb>, txnId: number, at: 
 export function restoreLoanDescription(txnId: number, at?: Date): boolean {
   const stamp = nowIso(at);
   return getDb().transaction((tx) => {
+    if (loanOfAPart(tx, txnId) !== null) return false;
     const link = tx
       .select({
         itemName: warrantyItems.name,
@@ -2213,6 +2212,9 @@ export function assignTransactionToLoan(input: { txnId: number; itemId: number; 
     if (paymentLinksForTransaction(input.txnId).bills > 0) {
       throw new Error('That transaction already pays a bill installment. Unmark that installment first.');
     }
+    // v2.1.0. In full or by its parts, never both: the same money would be on the loan twice.
+    const partOf = loanOfAPart(tx, input.txnId);
+    if (partOf !== null) throw new Error(countsInPartError(partOf));
 
     if (txn.amountCents === 0) throw new Error('A zero-amount transaction cannot be a loan payment.');
     moveOpening(tx, input.itemId, input.txnId, openingSeed(item.direction, txn.amountCents));
@@ -2413,6 +2415,112 @@ export function createLoanFromTransaction(input: NewLoanFromTransaction, viewer:
   });
 }
 
+/** v2.1.0. The name of a loan some part of this transaction is on, or null when none is. */
+function loanOfAPart(tx: ReturnType<typeof getDb>, txnId: number): string | null {
+  return (
+    tx
+      .select({ name: warrantyItems.name })
+      .from(transactionSplits)
+      .innerJoin(warrantyItems, eq(warrantyItems.id, transactionSplits.loanItemId))
+      .where(eq(transactionSplits.txnId, txnId))
+      .orderBy(asc(transactionSplits.id))
+      .get()?.name ?? null
+  );
+}
+
+/** What a transaction pays on one loan: its size, unsigned, and who put it there. */
+export interface PaymentOnLoan {
+  itemId: number;
+  amountCents: number;
+  source: 'rule' | 'manual';
+}
+
+/** A loan whose payments changed. `paidFrom` is the balance before a payment, null when one only left it. */
+export interface MovedLoan {
+  itemId: number;
+  paidFrom: number | null;
+}
+
+/**
+ * v2.1.0. Makes these exactly the loans one transaction is on: a payment that is not in the list
+ * goes, one of another size changes in place, a new one is added, and every loan that moved is
+ * replayed once. For its parts and for undo, which both know the whole answer. It writes no name on
+ * the transaction, and what follows a payment is settleLoans', once everything is stored.
+ */
+export function setPaymentsOf(input: { txnId: number; payments: readonly PaymentOnLoan[]; at: string }): MovedLoan[] {
+  return getDb().transaction((tx) => {
+    const txn = tx.select({ amountCents: transactions.amountCents }).from(transactions).where(eq(transactions.id, input.txnId)).get();
+    if (txn === undefined) return [];
+    const now = new Map(
+      tx.select().from(loanPayments).where(eq(loanPayments.txnId, input.txnId)).all().map((row) => [row.itemId, row]),
+    );
+    const next = new Map(input.payments.map((payment) => [payment.itemId, payment]));
+    const moved: MovedLoan[] = [];
+    for (const itemId of new Set([...now.keys(), ...next.keys()])) {
+      const had = now.get(itemId);
+      const has = next.get(itemId);
+      const item = tx
+        .select({ balance: warrantyItems.currentBalanceCents, direction: warrantyItems.loanDirection })
+        .from(warrantyItems)
+        .where(eq(warrantyItems.id, itemId))
+        .get();
+      if (item === undefined) throw new Error('That loan no longer exists.');
+      if (had !== undefined && has !== undefined && had.amountCents === has.amountCents) {
+        if (had.source !== has.source) tx.update(loanPayments).set({ source: has.source }).where(eq(loanPayments.id, had.id)).run();
+        continue;
+      }
+      const signedCents = Math.sign(txn.amountCents) * (has?.amountCents ?? 0);
+      if (had === undefined) linkRow(tx, { txnId: input.txnId, itemId, signedAmountCents: signedCents, source: has!.source, at: input.at });
+      else if (has === undefined) tx.delete(loanPayments).where(eq(loanPayments.id, had.id)).run();
+      else tx.update(loanPayments).set({ amountCents: has.amountCents, appliedCents: 0, source: has.source }).where(eq(loanPayments.id, had.id)).run();
+      moveOpening(tx, itemId, input.txnId, has === undefined ? 0 : openingSeed(item.direction, signedCents));
+      if (item.balance !== null) {
+        // What the old payment had moved comes off first, for a loan with no figure of its own to start from.
+        const undone = had === undefined ? 0 : isLoanRepayment(item.direction, txn.amountCents) ? had.appliedCents : -had.appliedCents;
+        replayAndStore(tx, itemId, item.direction, Math.max(0, item.balance + undone));
+      }
+      moved.push({ itemId, paidFrom: has === undefined ? null : item.balance });
+    }
+    return moved;
+  });
+}
+
+/**
+ * v2.1.0. The loans a transaction is on once its parts have changed. One payment per loan, the sum
+ * of the parts on it. With no part on a loan, the payments its parts used to make go (`was`) and a
+ * link of the whole transaction stays: a purchase divided by category can be on a loan in full.
+ */
+export function syncLoanParts(input: { txnId: number; was: readonly number[]; at: string }): MovedLoan[] {
+  const db = getDb();
+  const sums = new Map<number, number>();
+  for (const part of db
+    .select({ itemId: transactionSplits.loanItemId, amountCents: transactionSplits.amountCents })
+    .from(transactionSplits)
+    .where(and(eq(transactionSplits.txnId, input.txnId), isNotNull(transactionSplits.loanItemId)))
+    .all()) {
+    if (part.itemId !== null) sums.set(part.itemId, (sums.get(part.itemId) ?? 0) + Math.abs(part.amountCents));
+  }
+  const payments: PaymentOnLoan[] =
+    sums.size > 0
+      ? [...sums].map(([itemId, amountCents]) => ({ itemId, amountCents, source: 'manual' }))
+      : db
+          .select({ itemId: loanPayments.itemId, amountCents: loanPayments.amountCents, source: loanPayments.source })
+          .from(loanPayments)
+          .where(eq(loanPayments.txnId, input.txnId))
+          .all()
+          .filter((row) => !input.was.includes(row.itemId));
+  if (sums.size > 0) revertLoanDescription(db, input.txnId, input.at);
+  return setPaymentsOf({ txnId: input.txnId, payments, at: input.at });
+}
+
+/** What follows a payment on each of these loans: interest that is due, and the word that a loan is paid off. */
+export function settleLoans(moved: readonly MovedLoan[], at: Date): void {
+  for (const { itemId, paidFrom } of moved) {
+    postAfterChange(itemId, at);
+    announceIfPaidOff(itemId, paidFrom, at);
+  }
+}
+
 /**
  * MUST-13.12: deletes the link row and restores current_balance_cents in the SAME
  * transaction. Neither operation touches balance_updated_at (MUST-11.8).
@@ -2440,6 +2548,9 @@ export function createLoanFromTransaction(input: NewLoanFromTransaction, viewer:
  * have set on assign (revertLoanDescription below), unconditionally -- unlike the balance
  * restore, this runs whether or not row.appliedCents was ever nonzero, because the LABEL
  * describes the linkage itself, not the amount it moved.
+ *
+ * v2.1.0: when the transaction is on the loan by its parts, those parts leave the loan too
+ * (releaseLoanParts), and the split goes when nothing else divides it.
  */
 export function unassignTransactionFromLoan(input: {
   txnId: number;
@@ -2468,6 +2579,7 @@ export function unassignTransactionFromLoan(input: {
       .where(and(eq(loanPayments.txnId, input.txnId), eq(loanPayments.itemId, input.itemId)))
       .get();
     if (!row) return false;
+    releaseLoanParts({ itemId: input.itemId, txnId: input.txnId, at: stamp });
     tx.delete(loanPayments)
       .where(and(eq(loanPayments.txnId, input.txnId), eq(loanPayments.itemId, input.itemId)))
       .run();
@@ -2639,7 +2751,10 @@ export interface ItemLedgerRow {
   date: string;
   merchant: string;
   accountName: string;
+  /** What this payment is of the transaction, in the transaction's sign: all of it, or its parts on this loan. */
   amountCents: number;
+  /** The whole transaction, which amountCents equals unless only part of it is on this loan. */
+  wholeCents: number;
   appliedCents: number;
   source: 'rule' | 'manual' | 'installment';
 }
@@ -2702,7 +2817,8 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       displayDescription: transactions.displayDescription,
       ownerId: transactions.attributedUserId,
       accountName: accounts.name,
-      amountCents: transactions.amountCents,
+      wholeCents: transactions.amountCents,
+      paymentCents: loanPayments.amountCents,
       appliedCents: loanPayments.appliedCents,
       source: loanPayments.source,
     })
@@ -2742,7 +2858,9 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       date: row.date,
       merchant: merchantOf(row),
       accountName: accountOf(row),
-      amountCents: row.amountCents,
+      amountCents: Math.sign(row.wholeCents) * row.paymentCents,
+      // How large somebody else's transaction was in all is not theirs to read, only what came to their loan.
+      wholeCents: theirs(row) ? row.wholeCents : Math.sign(row.wholeCents) * row.paymentCents,
       appliedCents: row.appliedCents,
       source: row.source,
     })),
@@ -2756,6 +2874,7 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       merchant: merchantOf(row),
       accountName: accountOf(row),
       amountCents: row.amountCents,
+      wholeCents: row.amountCents,
       appliedCents: row.appliedCents,
       source: 'installment',
     })),

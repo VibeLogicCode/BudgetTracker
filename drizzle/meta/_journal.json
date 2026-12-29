@@ -253,6 +253,13 @@
       "when": 1759017600000,
       "tag": "0035_redesign",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1759104000000,
+      "tag": "0036_part_of_a_loan",
+      "breakpoints": true
     }
   ]
 }

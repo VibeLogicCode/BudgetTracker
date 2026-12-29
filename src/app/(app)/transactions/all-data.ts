@@ -70,7 +70,7 @@ export function loadAll(input: { viewer: Viewer; query: Query; range: ResolvedRa
   const ids = list.rows.map((row) => row.id);
   const splits = splitsForTransactions(ids);
   const waiting = waitingAmong(ids);
-  const nameOf = (id: number) => names.categories.find((one) => one.id === id)?.name ?? 'Another category';
+  const nameOf = (id: number | null) => (id === null ? 'No category' : (names.categories.find((one) => one.id === id)?.name ?? 'Another category'));
 
   const rows = list.rows.map((row): AllRow => {
     const mayOpen = own === null || row.attributedUserId === own;
@@ -104,12 +104,12 @@ export function loadAll(input: { viewer: Viewer; query: Query; range: ResolvedRa
 }
 
 /** `partOf` is the self-only member who sees this one only through a part of theirs: they read that part's own category. */
-function insteadOfCategory(row: TransactionRow, parts: SplitRow[], partOf: number | null, nameOf: (id: number) => string): string | null {
+function insteadOfCategory(row: TransactionRow, parts: SplitRow[], partOf: number | null, nameOf: (id: number | null) => string): string | null {
   if (row.isTransfer) return 'Transfer';
   if (parts.length === 0) return null;
   if (partOf === null) return 'Split';
   const mine = parts.filter((part) => effectivePartPerson(part, row.attributedUserId) === partOf);
-  return [...new Set(mine.map((part) => nameOf(part.categoryId)))].join(', ');
+  return [...new Set(mine.map((part) => nameOf(part.categoryId ?? row.categoryId)))].join(', ');
 }
 
 function periodLabel(range: ResolvedRange | null, today: string): string {

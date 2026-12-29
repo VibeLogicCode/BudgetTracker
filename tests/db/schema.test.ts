@@ -345,7 +345,7 @@ describe('database schema', () => {
     ).toThrowError(/FOREIGN KEY constraint failed/);
   });
 
-  it('gives transaction_splits a person per part, declared last (v1.63.0, drizzle/0032_split_person.sql)', () => {
+  it('gives transaction_splits a person per part (0032) and then a loan (0036)', () => {
     current = createTestDb();
     const columns = current.sqlite.prepare('pragma table_info(transaction_splits)').all() as {
       name: string;
@@ -361,6 +361,7 @@ describe('database schema', () => {
       'created_at',
       'person_set',
       'attributed_user_id',
+      'loan_item_id',
     ]);
     expect(columns.find((column) => column.name === 'person_set')).toMatchObject({ notnull: 1, dflt_value: '0' });
     expect(columns.find((column) => column.name === 'attributed_user_id')).toMatchObject({ notnull: 0, dflt_value: null });

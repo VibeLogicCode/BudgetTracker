@@ -349,7 +349,7 @@ describe('B-1: clearing a hand-typed name hands the row down the precedence orde
     if (!rule.ok) throw new Error('unexpected refusal');
     expect(labelOf(txnId)).toEqual({ text: 'Walmart', source: 'rename' });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId });
-    expect(labelOf(txnId)).toEqual({ text: 'Repayment from Car Loan', source: 'loan' });
+    expect(labelOf(txnId)).toEqual({ text: 'Payment to Car Loan', source: 'loan' });
     return { txnId, itemId };
   }
 
@@ -361,7 +361,7 @@ describe('B-1: clearing a hand-typed name hands the row down the precedence orde
 
     // Before the fix this read { text: 'Walmart', source: 'rename' } -- a live loan payment
     // looking like an ordinary purchase on every loan page.
-    expect(labelOf(txnId)).toEqual({ text: 'Repayment from Car Loan', source: 'loan' });
+    expect(labelOf(txnId)).toEqual({ text: 'Payment to Car Loan', source: 'loan' });
   });
 
   it('is repairable by unlinking, which it was not before', () => {
@@ -416,10 +416,10 @@ describe('B-1: clearing a hand-typed name hands the row down the precedence orde
     const txnId = ctx.spend('CHEQUE 118', -50_000);
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: first.itemId });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: second.itemId });
-    expect(labelOf(txnId)).toEqual({ text: 'Repayment from Boat Loan', source: 'loan' });
+    expect(labelOf(txnId)).toEqual({ text: 'Payment to Boat Loan', source: 'loan' });
 
     setTransactionDisplayName({ transactionId: txnId, displayDescription: 'Two loans at once', userId: ctx.userId });
     setTransactionDisplayName({ transactionId: txnId, displayDescription: null, userId: ctx.userId });
-    expect(labelOf(txnId)).toEqual({ text: 'Repayment from Boat Loan', source: 'loan' });
+    expect(labelOf(txnId)).toEqual({ text: 'Payment to Boat Loan', source: 'loan' });
   });
 });

@@ -1,10 +1,14 @@
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/db/client';
-import { categories, transactions, transactionSplits, users } from '@/db/schema';
-import { runEngine } from '@/lib/categorize/engine';
+import { billInstallments, categories, loanPayments, transactions, transactionSplits, users, warrantyItems } from '@/db/schema';
+import type { Viewer } from '@/lib/auth/viewer';
+import { applyRenameRules, runEngine } from '@/lib/categorize/engine';
 import { nowIso } from '@/lib/clock';
+import { assignTransactionToLoan, settleLoans, syncLoanParts, type MovedLoan } from '@/lib/loans';
 import { formatCents, sumCents } from '@/lib/money';
 import type { SplitPerson } from '@/lib/split-person';
+import { countsInFullError, LOAN_PART_CATEGORY_ERROR, loanMoneyIsSpending, type LoanDirection } from '@/lib/warranty/constants';
+import { getWarrantyItem } from '@/lib/warranty/items';
 
 export type { SplitPerson } from '@/lib/split-person';
 
@@ -27,10 +31,18 @@ export type { SplitPerson } from '@/lib/split-person';
  * transactions.amount_cents is IMMUTABLE after insert (see the comment on that column in
  * schema.ts, and the grep invariant in tests/lib/loans/invariants.test.ts): a split ADDS
  * rows to transaction_splits, it never rewrites the parent's own amount.
+ *
+ * v2.1.0: a part can be a payment on a loan, and a part can leave its category open. An open one
+ * follows its transaction: it has whatever category the transaction has, now and later, and while
+ * the transaction has none it waits in Review. A salary with a repayment in it is a part on the
+ * loan and a following rest, and still reads as one purchase (asOnePurchase).
  */
 
 export interface SplitPart {
-  categoryId: number;
+  /** Null follows the transaction's own category. */
+  categoryId: number | null;
+  /** v2.1.0. The loan this part is a payment on. */
+  loanItemId?: number | null;
   amountCents: number;
   note?: string | null;
   /** v1.63.0. Omitted is 'follow', so every caller from before 0032 writes what it always did. */
@@ -63,6 +75,7 @@ const SPLIT_SELECTION = {
   note: transactionSplits.note,
   personSet: transactionSplits.personSet,
   attributedUserId: transactionSplits.attributedUserId,
+  loanItemId: transactionSplits.loanItemId,
 } as const;
 
 /**
@@ -243,14 +256,114 @@ function storedPerson(person: SplitPerson | undefined): { personSet: boolean; at
   return { personSet: true, attributedUserId: person };
 }
 
+/** A part with nothing of its own but its amount: it goes where its transaction goes. */
+function isPlainRest(part: SplitRow): boolean {
+  return part.categoryId === null && (part.loanItemId ?? null) === null && part.personSet !== true && (part.note ?? null) === null;
+}
+
+/**
+ * v2.1.0. The one part on a loan and the rest, when that is all that divides a transaction: such a
+ * one still looks and is answered like one purchase. Null for every other split.
+ */
+export function asOnePurchase(parts: readonly SplitRow[]): { loan: SplitRow; rest: SplitRow } | null {
+  if (parts.length !== 2) return null;
+  const rest = parts.find(isPlainRest);
+  const loan = parts.find((part) => part !== rest);
+  if (rest === undefined || loan === undefined || (loan.loanItemId ?? null) === null) return null;
+  return loan.personSet === true || (loan.note ?? null) !== null ? null : { loan, rest };
+}
+
+/** The loans a transaction's parts are on. */
+function loansOfParts(txnId: number): number[] {
+  return [...new Set(getSplits(txnId).map((part) => part.loanItemId ?? null).filter((itemId) => itemId !== null))];
+}
+
+/** A row whose parts are gone is as it was before it had any. */
+function afterLastPart(txnId: number, row: { categoryId: number | null; source: string }): void {
+  // Only a row split by a version before 2.0.0 carries a stamp with no category behind it: the engine looks at it anew.
+  if (row.categoryId !== null || row.source !== 'manual') return;
+  getDb().update(transactions).set({ categorizationSource: 'none' }).where(eq(transactions.id, txnId)).run();
+  runEngine([txnId]);
+}
+
+/**
+ * v2.1.0. Takes parts off a loan that is unlinked or about to be deleted. Each goes back to its
+ * transaction's own category, except one that names another: that money was filed there by a person
+ * and leaving the loan does not change what it was spent on. The loan's payment is the caller's to
+ * remove. When nothing divides the transaction any more the split goes.
+ */
+export function releaseLoanParts(input: { itemId: number; txnId?: number; at: string }): void {
+  const db = getDb();
+  const rows = db
+    .selectDistinct({ id: transactions.id, categoryId: transactions.categoryId, source: transactions.categorizationSource })
+    .from(transactionSplits)
+    .innerJoin(transactions, eq(transactions.id, transactionSplits.txnId))
+    .where(and(eq(transactionSplits.loanItemId, input.itemId), input.txnId === undefined ? undefined : eq(transactionSplits.txnId, input.txnId)))
+    .all();
+  for (const row of rows) {
+    const followsRow = (part: SplitRow): SplitRow => (part.categoryId === row.categoryId ? { ...part, categoryId: null } : part);
+    const parts = getSplits(row.id).map((part) => (part.loanItemId === input.itemId ? followsRow({ ...part, loanItemId: null }) : part));
+    const divided = parts.some((part) => !isPlainRest(followsRow(part)));
+    const [first, ...others] = parts.filter(isPlainRest);
+    for (const part of parts) {
+      if (!divided || others.includes(part)) {
+        db.delete(transactionSplits).where(eq(transactionSplits.id, part.id)).run();
+        continue;
+      }
+      const amountCents = part === first ? sumCents([part, ...others].map((one) => one.amountCents)) : part.amountCents;
+      db.update(transactionSplits)
+        .set({ loanItemId: part.loanItemId, categoryId: part.categoryId, amountCents })
+        .where(eq(transactionSplits.id, part.id))
+        .run();
+    }
+    db.update(transactions).set({ updatedAt: input.at }).where(eq(transactions.id, row.id)).run();
+    if (!divided) afterLastPart(row.id, row);
+  }
+}
+
+/** Refuses parts on loans that cannot take them, and gives each loan's direction. */
+function checkLoanParts(txnId: number, loanIds: readonly number[], viewer: Viewer): Map<number, LoanDirection> {
+  const db = getDb();
+  const directions = new Map<number, LoanDirection>();
+  for (const itemId of loanIds) {
+    const loan = getWarrantyItem(itemId, viewer);
+    if (loan === null || loan.kind !== 'loan') throw new Error('That loan no longer exists.');
+    directions.set(itemId, loan.loanDirection);
+  }
+  const bill = db
+    .select({ name: warrantyItems.name })
+    .from(billInstallments)
+    .innerJoin(warrantyItems, eq(warrantyItems.id, billInstallments.itemId))
+    .where(eq(billInstallments.paidTxnId, txnId))
+    .get();
+  if (bill !== undefined) throw new Error(countsInFullError(bill.name));
+  if (loansOfParts(txnId).length > 0) return directions;
+  // A link of the whole to a loan that gets a part now is replaced. One to any other loan would stay, so it has to go first.
+  const other = db
+    .select({ itemId: loanPayments.itemId, name: warrantyItems.name })
+    .from(loanPayments)
+    .innerJoin(warrantyItems, eq(warrantyItems.id, loanPayments.itemId))
+    .where(eq(loanPayments.txnId, txnId))
+    .orderBy(asc(loanPayments.id))
+    .all()
+    .find((link) => !directions.has(link.itemId));
+  if (other !== undefined) throw new Error(countsInFullError(other.name));
+  return directions;
+}
+
 /**
  * Replaces all splits for a txn in ONE db transaction. Empty array clears splits.
  *
  * v1.63.0: each part's `person` is stored as storedPerson says. An id with no users row is refused
  * (UNKNOWN_SPLIT_PERSON_ERROR) before anything is written. Who may set which person (plan S4) is
  * the calling action's decision, not this function's.
+ *
+ * v2.1.0: a part may name a loan, and every loan the old or the new parts name moves with them.
+ * `viewer` is who asks, required for a part on a loan: a loan they cannot see reads as one that does
+ * not exist. A loan part that is spending as well needs a category; on any other a category would
+ * say nothing, so none is stored.
  */
-export function setTransactionSplits(input: { txnId: number; parts: SplitPart[]; userId: number }): void {
+export function setTransactionSplits(input: { txnId: number; parts: SplitPart[]; userId: number; viewer?: Viewer; at?: Date }): void {
   const { txnId, parts } = input;
 
   // "0 to clear" is a first-class shape, not a degenerate 1-part split: a single part is
@@ -260,9 +373,11 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
     throw new Error('A split needs at least 2 parts, or 0 to clear the existing split.');
   }
 
-  const at = nowIso();
+  const now = input.at ?? new Date();
+  const at = nowIso(now);
 
-  getDb().transaction((tx) => {
+  const moved = getDb().transaction((tx): MovedLoan[] => {
+    const was = loansOfParts(txnId);
     const parent = tx
       .select({
         amountCents: transactions.amountCents,
@@ -292,13 +407,9 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
       // until some unrelated transaction happens to change the fingerprint first.
       tx.update(transactions).set({ updatedAt: at }).where(eq(transactions.id, txnId)).run();
 
-      // The row itself was never touched by the split, so it is as it was. Only a row split by a
-      // version before 2.0.0 carries a stamp with no category behind it: the engine looks at it anew.
-      if (parent.categoryId === null && parent.source === 'manual') {
-        tx.update(transactions).set({ categorizationSource: 'none' }).where(eq(transactions.id, txnId)).run();
-        runEngine([txnId]);
-      }
-      return;
+      const loans = syncLoanParts({ txnId, was, at });
+      afterLastPart(txnId, parent);
+      return loans;
     }
 
     // A transfer is excluded from every spend/income aggregate (Global Constraints) and has
@@ -321,9 +432,19 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
       );
     }
 
+    const loanIds = [...new Set(parts.map((part) => part.loanItemId ?? null).filter((itemId) => itemId !== null))];
+    if (loanIds.length > 0 && input.viewer === undefined) throw new Error('A part on a loan needs to know who asks.');
+    const directions = input.viewer === undefined || loanIds.length === 0 ? new Map<number, LoanDirection>() : checkLoanParts(txnId, loanIds, input.viewer);
+    /** Lent, paid back to the household or borrowed: neither income nor spending, so no category. */
+    const onlyMoves = (part: SplitPart): boolean => {
+      const direction = directions.get(part.loanItemId ?? 0);
+      return direction !== undefined && !loanMoneyIsSpending(direction, part.amountCents);
+    };
+    if (parts.some((part) => (part.loanItemId ?? null) !== null && part.categoryId === null && !onlyMoves(part))) throw new Error(LOAN_PART_CATEGORY_ERROR);
+
     // Existence + archived-status checked together, one query for every distinct category
     // in the split rather than one query per part.
-    const categoryIds = [...new Set(parts.map((part) => part.categoryId))];
+    const categoryIds = [...new Set(parts.map((part) => (onlyMoves(part) ? null : part.categoryId)).filter((categoryId) => categoryId !== null))];
     const categoryRows = tx
       .select({ id: categories.id, name: categories.name, isArchived: categories.isArchived })
       .from(categories)
@@ -356,19 +477,71 @@ export function setTransactionSplits(input: { txnId: number; parts: SplitPart[];
       tx.insert(transactionSplits)
         .values({
           txnId,
-          categoryId: part.categoryId,
+          categoryId: onlyMoves(part) ? null : part.categoryId,
           amountCents: part.amountCents,
           note: normalizeNote(part.note),
           personSet,
           attributedUserId,
+          loanItemId: part.loanItemId ?? null,
           createdAt: at,
         })
         .run();
     }
 
     // Nothing else on the row moves. Its parts are what take it out of Review (REVIEW_WHERE leaves
-    // out every row that has some), and without them it has to be back exactly as it waited: a
-    // guess, a new store, or no category at all.
+    // out every row whose parts all have an answer of their own), and without them it has to be back
+    // exactly as it waited: a guess, a new store, or no category at all.
     tx.update(transactions).set({ updatedAt: at }).where(eq(transactions.id, txnId)).run();
+    const loans = syncLoanParts({ txnId, was, at });
+    // The loan gave the whole row its name. Only partly on a loan, it has its own again.
+    if (loanIds.length > 0) applyRenameRules([txnId]);
+    return loans;
+  });
+  settleLoans(moved, now);
+}
+
+/** setLoanPart's refusal for a purchase whose parts were chosen one by one. */
+export const DIVIDED_ALREADY_ERROR = 'This one is split. Use Split… to put a part of it on a loan.';
+
+/**
+ * v2.1.0. Counts `amountCents` (unsigned) of a transaction on a loan and leaves the rest alone: the
+ * part on the loan, and a rest that follows the transaction. All of it is a link of the whole again.
+ * A part that is spending as well takes the category the transaction has, so changing that later is
+ * about the rest only.
+ */
+export function setLoanPart(input: { txnId: number; itemId: number; amountCents: number; viewer: Viewer; at?: Date }): void {
+  const { txnId, itemId, amountCents, viewer, at } = input;
+  getDb().transaction((tx) => {
+    const txn = tx
+      .select({ amountCents: transactions.amountCents, categoryId: transactions.categoryId })
+      .from(transactions)
+      .where(eq(transactions.id, txnId))
+      .get();
+    if (txn === undefined) throw new Error('That transaction no longer exists.');
+    const whole = Math.abs(txn.amountCents);
+    if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Error('Enter an amount above zero.');
+    if (amountCents > whole) throw new Error(`The whole transaction is ${formatCents(whole)}. Enter that or less.`);
+    const parts = getSplits(txnId);
+    const one = asOnePurchase(parts);
+    if (parts.length > 0 && one === null) throw new Error(DIVIDED_ALREADY_ERROR);
+
+    if (amountCents === whole) {
+      if (parts.length > 0) setTransactionSplits({ txnId, parts: [], userId: viewer.id, viewer, at });
+      assignTransactionToLoan({ txnId, itemId, viewer, at });
+      return;
+    }
+    const sign = Math.sign(txn.amountCents);
+    // On the same loan as before it keeps its category: the transaction's own may have changed since.
+    const kept = one !== null && one.loan.loanItemId === itemId ? one.loan.categoryId : null;
+    setTransactionSplits({
+      txnId,
+      parts: [
+        { loanItemId: itemId, categoryId: kept ?? txn.categoryId, amountCents: sign * amountCents },
+        { categoryId: null, amountCents: sign * (whole - amountCents) },
+      ],
+      userId: viewer.id,
+      viewer,
+      at,
+    });
   });
 }

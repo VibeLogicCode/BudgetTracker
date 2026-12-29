@@ -23,6 +23,7 @@ const row = (txnId: number, date: string, amountCents: number): ItemLedgerRow =>
   merchant: 'MAPLE LENDING',
   accountName: 'Chequing',
   amountCents,
+  wholeCents: amountCents,
   appliedCents: Math.abs(amountCents),
   source: 'rule',
 });

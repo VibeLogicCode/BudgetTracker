@@ -98,7 +98,8 @@ describe('fresh database shape', () => {
     expect(byName.get('txn_id')!.type.toLowerCase()).toBe('integer');
     expect(byName.get('txn_id')!.notnull).toBe(1);
     expect(byName.get('category_id')!.type.toLowerCase()).toBe('integer');
-    expect(byName.get('category_id')!.notnull).toBe(1);
+    // Nullable since 0036: such a part follows its transaction's category.
+    expect(byName.get('category_id')!.notnull).toBe(0);
     expect(byName.get('amount_cents')!.type.toLowerCase()).toBe('integer');
     expect(byName.get('amount_cents')!.notnull).toBe(1);
     expect(byName.get('note')!.type.toLowerCase()).toBe('text');

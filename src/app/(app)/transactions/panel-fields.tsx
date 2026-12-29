@@ -66,7 +66,8 @@ function Answers<T>({ label, options, onPick }: { label: string; options: { labe
   );
 }
 
-const nameOf = (row: PanelData, categoryId: number) => row.categories.find((one) => one.id === categoryId)?.name ?? 'that category';
+const nameOf = (row: PanelData, categoryId: number | null) =>
+  categoryId === null ? 'No category' : (row.categories.find((one) => one.id === categoryId)?.name ?? 'that category');
 
 export function NameLine({ row, onSave }: { row: PanelData; onSave: (name: string, all: boolean) => void }) {
   const [editing, setEditing] = useState(false);
@@ -159,7 +160,7 @@ export function Parts({ row, button, onChange }: { row: PanelData; button: Ref<H
           return (
             <li key={part.id} className="flex items-baseline gap-3 border-t border-line py-1.5 first:border-t-0">
               <span className="min-w-0 flex-1 wrap-anywhere">
-                {nameOf(row, part.categoryId)}
+                {nameOf(row, part.categoryId ?? row.categoryId)}
                 {part.personSet && !row.selfOnly ? <span className="text-muted">, {who ?? SHARED}</span> : null}
                 {part.note ? <span className="block text-xs text-muted">{part.note}</span> : null}
               </span>

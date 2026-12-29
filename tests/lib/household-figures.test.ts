@@ -7,6 +7,25 @@ import { figuresNow, figuresThen, HOUSEHOLD_NOW, HOUSEHOLD_PEOPLE, openHousehold
  * everywhere. The right-hand side was written by 2.0.1 itself, so this test may never be "fixed" by
  * recording it again: a figure that moved is a figure somebody's household sees move.
  */
+
+/**
+ * The two things that may read differently: the names the app gives a purchase on a loan the
+ * household owes (migration 0036), and that a loan's payment also says how large its transaction is.
+ */
+const RENAMED: [RegExp, string][] = [
+  [/Payment to (Car loan|Line of credit|Tool loan)/g, 'Repayment from $1'],
+  [/Loan from (Family loan|Line of credit)/g, 'Loan to $1'],
+];
+function as201(value: unknown): unknown {
+  const text = JSON.stringify(value, (_key, one: unknown) => {
+    if (typeof one !== 'object' || one === null || !('wholeCents' in one)) return one;
+    const { wholeCents, ...payment } = one as { wholeCents: number; amountCents: number };
+    expect(wholeCents).toBe(payment.amountCents);
+    return payment;
+  });
+  return JSON.parse(RENAMED.reduce((out, [now, then]) => out.replace(now, then), text));
+}
+
 let household: OpenHousehold;
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(HOUSEHOLD_NOW) });
@@ -23,7 +42,7 @@ describe('a household from 2.0.1, opened by this version', () => {
       const now = figuresNow(who);
       const then = figuresThen(who);
       expect(Object.keys(now)).toEqual(Object.keys(then));
-      for (const figure of Object.keys(then)) expect(now[figure], figure).toEqual(then[figure]);
+      for (const figure of Object.keys(then)) expect(as201(now[figure]), figure).toEqual(then[figure]);
     });
   }
 

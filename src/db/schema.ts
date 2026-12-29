@@ -341,6 +341,11 @@ export const transactionImports = sqliteTable(
  * part follows its transaction's person; true means it belongs to attributedUserId, NULL being
  * Household. EFFECTIVE_PERSON (src/lib/splits.ts) is the one reader of the pair.
  *
+ * v2.1.0 (drizzle/0036_part_of_a_loan.sql, a rebuild) lets a part name a loan it is a payment on
+ * (loanItemId, emptied when the loan is deleted) and lets it follow the transaction's own category
+ * (categoryId null). The loan's side of it is one loan_payments row per transaction and loan,
+ * written by syncLoanParts (src/lib/loans.ts) from the parts' sum.
+ *
  * NOT represented here; SQL only:
  *   - CHECK (amount_cents <> 0)
  *   - CHECK (person_set IN (0, 1))
@@ -356,19 +361,19 @@ export const transactionSplits = sqliteTable(
     txnId: integer('txn_id')
       .notNull()
       .references(() => transactions.id, { onDelete: 'cascade' }),
-    categoryId: integer('category_id')
-      .notNull()
-      .references(() => categories.id),
+    categoryId: integer('category_id').references(() => categories.id),
     amountCents: integer('amount_cents').notNull(),
     note: text('note'),
     createdAt: text('created_at').notNull(),
     personSet: integer('person_set', { mode: 'boolean' }).notNull().default(false),
     attributedUserId: integer('attributed_user_id').references(() => users.id),
+    loanItemId: integer('loan_item_id').references((): AnySQLiteColumn => warrantyItems.id, { onDelete: 'set null' }),
   },
   (t) => [
     index('transaction_splits_txn_idx').on(t.txnId),
     index('transaction_splits_category_idx').on(t.categoryId),
     index('transaction_splits_person_idx').on(t.attributedUserId).where(sql`person_set = 1`),
+    index('transaction_splits_loan_idx').on(t.loanItemId).where(sql`loan_item_id is not null`),
   ],
 );
 

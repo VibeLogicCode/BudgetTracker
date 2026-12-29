@@ -109,6 +109,21 @@ export function isLoanRepayment(direction: LoanDirection, amountCents: number): 
 }
 
 /**
+ * v2.1.0. Money on a loan that is spending as well: what the household pays back. Lending, being
+ * paid back and borrowing are not. src/lib/spend-where.ts says the same in SQL.
+ */
+export function loanMoneyIsSpending(direction: LoanDirection, amountCents: number): boolean {
+  return direction === 'owed' && amountCents < 0;
+}
+
+/** The name the app gives a transaction that is on a loan in full, told from the household's side. */
+export function loanTransactionName(direction: LoanDirection, loanName: string, amountCents: number): string {
+  const repayment = isLoanRepayment(direction, amountCents);
+  if (direction === 'lent') return repayment ? `Repayment from ${loanName}` : `Loan to ${loanName}`;
+  return repayment ? `Payment to ${loanName}` : `Loan from ${loanName}`;
+}
+
+/**
  * Plain-language, in the voice of the household. Used by both item forms and the detail row.
  *
  * A ruling (2026-08-28): the words must make obvious, on their own, what was lent out and
@@ -236,6 +251,17 @@ export const LOAN_DIRECTION_KIND_ERROR = 'Only a loan can be owed to us.';
 
 /** Addendum A, ruling A2. A loan you lent out cannot begin with money arriving. */
 export const LOAN_LENT_FIRST_ENTRY_ERROR = 'A loan you lent out starts with money going out.';
+
+/** v2.1.0. A part of a transaction paid on a loan the household owes has to say what it was spent on. */
+export const LOAN_PART_CATEGORY_ERROR = 'Pick a category too. Paying back a loan is spending.';
+
+/** v2.1.0. A transaction is on loans and bills in full or by its parts, never both. */
+export function countsInFullError(name: string): string {
+  return `It already counts in full on ${name}. Unlink it there first.`;
+}
+export function countsInPartError(name: string): string {
+  return `Part of it already counts on ${name}. Unlink it there first.`;
+}
 
 /** Addendum A, ruling A7: the double-submit guard for the create-a-loan path only. */
 export const LOAN_ALREADY_LINKED_ERROR = 'That transaction is already assigned to a loan.';

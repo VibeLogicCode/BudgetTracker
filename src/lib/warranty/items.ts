@@ -9,6 +9,7 @@ import {
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { nowIso } from '@/lib/clock';
 import { todayIso, isIsoDate } from '@/lib/dates';
+import { releaseLoanParts } from '@/lib/splits';
 import { computeExpiryDate } from '@/lib/warranty/expiry';
 import { enqueueOcrJob, ocrQueueWouldOverflow } from '@/lib/warranty/ocr/queue';
 import {
@@ -879,9 +880,14 @@ export function deleteWarrantyItem(id: number): boolean {
     .all()
     .map((row) => row.storedFilename);
 
-  // warranty_receipts rows cascade with the item (ON DELETE CASCADE in 0002).
-  const result = db.delete(warrantyItems).where(eq(warrantyItems.id, id)).run();
-  if (result.changes === 0) return false;
+  const deleted = db.transaction((tx) => {
+    // v2.1.0. Parts on this loan go back to their transactions first: the foreign key would only
+    // empty the column, and leave a split that divides nothing.
+    releaseLoanParts({ itemId: id, at: nowIso() });
+    // warranty_receipts rows cascade with the item (ON DELETE CASCADE in 0002).
+    return tx.delete(warrantyItems).where(eq(warrantyItems.id, id)).run().changes > 0;
+  });
+  if (!deleted) return false;
   for (const name of stored) deleteReceiptFile(name);
   return true;
 }
