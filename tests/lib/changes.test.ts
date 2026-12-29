@@ -336,6 +336,22 @@ describe('undoing payments and splits', () => {
     expect({ ...world(t), rows: rows() }).toEqual(whole);
   });
 
+  it('takes a split back whatever was decided about its store since', () => {
+    const { alex, add, row, category } = start();
+    const [id, other] = [add('CORNER MARKET', -1000), add('CORNER MARKET', -2000)];
+    const [groceries, shopping] = [category('Groceries'), category('Shopping')];
+    const parts = [
+      { categoryId: groceries, amountCents: -400 },
+      { categoryId: shopping, amountCents: -600 },
+    ];
+    const split = change(alex, id, 'split', () => setTransactionSplits({ txnId: id, parts, userId: alex.id }));
+    const filed = fileReview({ viewer: alex, items: [{ rowIds: [other], categoryId: groceries, nextTime: 'file' }], at: minutes(1) });
+    expect(filed.ok).toBe(true);
+    expect(recentChanges({ viewer: alex, now: SOON }).map((one) => one.undoable)).toEqual([true, true]);
+    expect(undoChange({ viewer: alex, changeId: split, now: SOON })).toEqual({ ok: true, rows: 1 });
+    expect(row(other).categoryId).toBe(groceries);
+  });
+
   it('takes several changes back together, or none of them', () => {
     const { alex, sam, add, rows, category } = start();
     const [a, b] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS')];

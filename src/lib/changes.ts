@@ -6,7 +6,7 @@ import { HOUSEHOLD_VIEWER, NOT_YOURS_ERROR, ownerScope, type Viewer } from '@/li
 import { revertTraining, trainingDelta, trainingSnapshot, type TrainingSnapshot } from '@/lib/categorize/bayes';
 import { buildContext, type CategorizeContext } from '@/lib/categorize/engine';
 import { tokenize } from '@/lib/categorize/normalize';
-import { exactRuleRows, restoreExactRules, type ExactRuleRow, type RuleKind } from '@/lib/categorize/rules';
+import { exactRuleRows, isRecurringMarkKind, restoreExactRules, type ExactRuleRow, type RuleKind } from '@/lib/categorize/rules';
 import { countsMoved, restoreStoreCounts, storeCounts, type StoreCount } from '@/lib/categorize/store-counts';
 import { rulesOfStore, storeKey } from '@/lib/categorize/stores';
 import { nowIso } from '@/lib/clock';
@@ -83,6 +83,12 @@ type RowColumns = z.infer<typeof rowColumnsSchema>;
 
 /** Compared and put back only when the change itself moved them: a later rename is not in the way. */
 const TEXT_COLUMNS = ['notes', 'displayDescription', 'displaySource'] as const;
+
+/** What a store's next-time answer decides about a purchase. */
+const FILING_COLUMNS = ['categoryId', 'categorizationSource'] as const;
+
+/** Set before a store's key in `storesDecided` for the answer to "Is it a bill?". No store key starts with a space. */
+const BILL_ANSWER = ' bill:';
 
 /**
  * Every merchant_rules column. Typed against the table's own row type, so a column added to the
@@ -168,7 +174,7 @@ const undoSchema = z.object({
   splits: z
     .array(z.object({ txnId: z.number().int(), before: z.array(splitPartSchema), after: z.array(splitPartSchema) }))
     .default([]),
-  /** The stores of the rows and rules this change touched. */
+  /** The stores of the purchases this change filed and of the rules it touched. */
   stores: z.array(z.string()),
   /** The stores whose rules this change wrote. */
   storesDecided: z.array(z.string()),
@@ -383,7 +389,12 @@ export function recordChange(
   const changedRules = [...rules.created, ...rules.removed, ...rules.modified.flatMap((pair) => [pair.before, pair.after])];
   if (rows.length === 0 && changedRules.length === 0 && Object.values(moved).every((list) => list.length === 0)) return null;
 
-  const storesDecided = [...new Set(changedRules.map((rule) => storeKey(rule.pattern, context)))];
+  // Whether a store is a bill and what it does next time are two answers; neither stands on the other.
+  const storesDecided = [
+    ...new Set(changedRules.map((rule) => (isRecurringMarkKind(rule.ruleKind) ? `${BILL_ANSWER}${storeKey(rule.pattern, context)}` : storeKey(rule.pattern, context)))),
+  ];
+  // A split, a transfer or a payment is about one purchase, so a later answer about its store is not in its way.
+  const filed = rows.filter((row) => !sameColumns(row.before, row.after, FILING_COLUMNS));
   const record: UndoRecord = {
     v: 1,
     rows,
@@ -391,7 +402,7 @@ export function recordChange(
     counts: countsMoved(before.counts, storeCounts(before.patterns)),
     training: trainingDelta(before.training, trainingSnapshot(before.words)),
     ...moved,
-    stores: [...new Set([...rows.map((row) => storeKey(row.merchant, context)), ...storesDecided])].filter((key) => key !== ''),
+    stores: [...new Set([...filed.map((row) => storeKey(row.merchant, context)), ...storesDecided])].filter((key) => key !== ''),
     storesDecided,
   };
   return insertChange(input, touchedIds(record), record);
