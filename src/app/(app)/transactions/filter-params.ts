@@ -39,6 +39,7 @@ export function readFilter(query: Query, range: ResolvedRange | null, ownerId: n
     from: range?.from ?? null,
     to: range?.to ?? null,
     search: query.q ?? null,
+    searchStoresOnly: query.by === 'store',
     transferView: kind === 'transfer' ? 'only' : 'all',
     spendingOnly: kind === 'spending',
     moneyInOnly: kind === 'in',

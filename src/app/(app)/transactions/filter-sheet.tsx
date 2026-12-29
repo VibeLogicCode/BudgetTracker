@@ -70,7 +70,7 @@ function FilterSheet({ query, range, today, on, total, accounts, categories, peo
       onClose={onClose}
       footer={
         <div className="flex items-center justify-between gap-2">
-          <button type="button" disabled={on === 0} onClick={() => go({ ...withoutAny(), q: query.q ?? null })} className={buttonClass('text')}>
+          <button type="button" disabled={on === 0} onClick={() => go({ ...withoutAny(), q: query.q ?? null, by: query.by ?? null })} className={buttonClass('text')}>
             Clear
           </button>
           <button type="button" onClick={onClose} className={buttonClass('primary')}>

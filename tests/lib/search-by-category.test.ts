@@ -42,6 +42,13 @@ describe('searching by category', () => {
     expect(found('zzz')).toEqual([]);
   });
 
+  it('a link about a store lists that store, not a category that has its name', () => {
+    const store = buy('GAS', -4_000, 'Groceries');
+    const filed = buy('FUEL STOP 12', -6_000, 'Gas');
+    expect(found('GAS')).toEqual([store, filed]);
+    expect(found('GAS', undefined, { searchStoresOnly: true })).toEqual([store]);
+  });
+
   it("a group's name finds everything in the group", () => {
     const own = buy('FARM STAND', -900, 'Food');
     const inside = [buy('MAPLE GROCER', -3_100, 'Groceries'), buy('CORNER BISTRO', -4_200, 'Restaurants'), buy('BEAN HOUSE', -450, 'Coffee')];

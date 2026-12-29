@@ -261,6 +261,12 @@ describe('filters and search', () => {
     // Cleared by something else on the page.
     await act(() => again('tab=all'));
     expect(box.value).toBe('');
+    // A link about a store only searched stores. What a person types is searched everywhere.
+    await act(() => again('q=GAS&by=store'));
+    expect(box.value).toBe('GAS');
+    fireEvent.change(box, { target: { value: 'gas b' } });
+    fireEvent.submit(screen.getByRole('search'));
+    expect(router.replace).toHaveBeenLastCalledWith('/transactions?q=gas+b', { scroll: false });
   });
 });
 

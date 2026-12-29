@@ -594,17 +594,23 @@ export const DIVIDED_ALREADY_ERROR = 'This one is split. Use Change the split…
  * v2.1.0. Counts `amountCents` (unsigned) of a transaction on a loan and leaves the rest alone: the
  * part on the loan, and a rest that follows the transaction. All of it is a link of the whole again.
  * A part that is spending as well takes the category the transaction has, so changing that later is
- * about the rest only.
+ * about the rest only. One still waiting for an answer is not taken: nobody has said yes to it.
  */
 export function setLoanPart(input: { txnId: number; itemId: number; amountCents: number; viewer: Viewer; at?: Date }): void {
   const { txnId, itemId, amountCents, viewer, at } = input;
   getDb().transaction((tx) => {
     const txn = tx
-      .select({ amountCents: transactions.amountCents, categoryId: transactions.categoryId })
+      .select({
+        amountCents: transactions.amountCents,
+        categoryId: transactions.categoryId,
+        source: transactions.categorizationSource,
+        newStore: transactions.newStore,
+      })
       .from(transactions)
       .where(eq(transactions.id, txnId))
       .get();
     if (txn === undefined) throw new Error('That transaction no longer exists.');
+    const answered = txn.source === 'bayes' || txn.newStore ? null : txn.categoryId;
     const whole = Math.abs(txn.amountCents);
     const problem = loanPartProblem(amountCents, whole);
     if (problem !== null) throw new Error(problem);
@@ -623,7 +629,7 @@ export function setLoanPart(input: { txnId: number; itemId: number; amountCents:
     setTransactionSplits({
       txnId,
       parts: [
-        { loanItemId: itemId, categoryId: kept ?? txn.categoryId, amountCents: sign * amountCents },
+        { loanItemId: itemId, categoryId: kept ?? answered, amountCents: sign * amountCents },
         { categoryId: null, amountCents: sign * (whole - amountCents) },
       ],
       userId: viewer.id,

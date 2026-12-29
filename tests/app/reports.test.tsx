@@ -150,7 +150,7 @@ describe('ReportsPage', () => {
     where = card('Where the money went');
     expect(within(where).getByRole('link', { name: 'By store' }).getAttribute('aria-current')).toBe('page');
     expect(within(where).getByRole('columnheader', { name: 'Store' })).toBeTruthy();
-    expect(hrefs(where)).toContain('/transactions?range=last_6_months&q=MAPLE+GROCER');
+    expect(hrefs(where)).toContain('/transactions?range=last_6_months&q=MAPLE+GROCER&by=store');
     expect(within(where).getByRole('row', { name: /MAPLE GROCER/ }).textContent).toContain('1 charge');
     cleanup();
 

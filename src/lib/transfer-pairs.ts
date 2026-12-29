@@ -229,7 +229,8 @@ export function suggestTransferPairs(viewer: Viewer, opts: { limit?: number } = 
     .select(PAIR_COLUMNS)
     .from(transactions)
     .leftJoin(users, eq(users.id, transactions.attributedUserId))
-    .where(REVIEW_WHERE)
+    // Review also has purchases that are partly on a loan. A transfer is the whole of a row.
+    .where(and(REVIEW_WHERE, NO_SPLIT, NO_LOAN))
     .all();
   const queueIds = new Set(queueRows.map((row) => row.id));
   const byId = new Map<number, RawRow>(queueRows.map((row) => [row.id, toRaw(row, queueIds)]));

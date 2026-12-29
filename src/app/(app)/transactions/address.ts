@@ -10,7 +10,7 @@ export type Tab = 'review' | 'all';
 
 /** One filter as a person sees it, with every parameter that belongs to it: clearing one clears them all. */
 export const FILTERS = {
-  search: ['q'],
+  search: ['q', 'by'],
   account: ['account'],
   category: ['category', 'exact'],
   person: ['person'],

@@ -142,6 +142,7 @@ export function transactionsHref(scope: TransactionsLinkScope, target: Transacti
     if (target.exact) params.set('exact', '1');
   } else if (target.kind === 'merchant') {
     params.set('q', target.merchant);
+    params.set('by', 'store');
   } else if (target.kind === 'store') {
     params.set('store', target.store);
   } else if (target.kind === 'uncategorized-spending') {

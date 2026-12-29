@@ -70,6 +70,11 @@ export interface TransactionFilter {
   from?: string | null;
   to?: string | null;
   search?: string | null;
+  /**
+   * v2.1.0. `?by=store`: `search` came from a link about a store, not from a person typing. It is held
+   * to names, notes and amounts, because a store called RENT is not everything filed under Rent.
+   */
+  searchStoresOnly?: boolean;
   uncategorizedOnly?: boolean;
   /**
    * v1.56.1. `?spending=1`: money out that counts as spend, SPENDING_OUT_WHERE (src/lib/spend-where.ts)
@@ -651,7 +656,7 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
     // -- the name through the shared description fragment, the note on their own rows -- so a row
     // they reach only through a part is found by its bank text and amount alone.
     const own = ownerScope(viewer);
-    const named = categoryIdsNamed(trimmedSearch);
+    const named = filter.searchStoresOnly === true ? [] : categoryIdsNamed(trimmedSearch);
     const clause = or(
       sql`upper(${transactions.rawDescription}) like ${needle} escape ${LIKE_ESCAPE}`,
       sql`upper(${transactions.normalizedMerchant}) like ${needle} escape ${LIKE_ESCAPE}`,

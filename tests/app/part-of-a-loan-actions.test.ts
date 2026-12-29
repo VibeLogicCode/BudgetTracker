@@ -159,6 +159,20 @@ describe('the short way', () => {
     expect(state()).toMatchObject({ parts: before.parts, payments: before.payments });
   });
 
+  it('does not take a category nobody has said yes to', async () => {
+    const car = loan('Car loan', 'owed', 500_000);
+    const waiting = [{ source: 'bayes' as const }, { source: 'rule' as const, newStore: true }];
+    for (const over of waiting) {
+      const id = h.add('MAPLE AUTO FIN', -50_000, { categoryId: h.category('Restaurants'), ...over });
+      const before = state();
+      expect(await refusal(onLoan(id, car, 40_000))).toBe(LOAN_PART_CATEGORY_ERROR);
+      expect(state()).toMatchObject({ parts: before.parts, payments: before.payments });
+    }
+    // Pay that comes back from a loan needs none, whatever the rest is waiting for.
+    const pay = h.add('ACME TOOLS INC', 222_000, { categoryId: h.category('Gifts'), source: 'bayes' });
+    await saved(onLoan(pay, loan('Work expenses', 'lent'), 12_000));
+  });
+
   it('keeps what a repayment was spent on when the rest is filed elsewhere', async () => {
     const car = loan('Car loan', 'owed', 500_000);
     const id = h.add('MAPLE AUTO FIN', -50_000, { categoryId: h.category('Gas'), source: 'manual' });

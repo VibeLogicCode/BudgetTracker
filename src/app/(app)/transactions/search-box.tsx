@@ -25,7 +25,7 @@ export function SearchBox({ query }: { query: Query }) {
   const wanted = text.trim();
   function find() {
     setAsked(wanted);
-    router.replace(addressOf(query, { q: wanted === '' ? null : wanted, id: null }), { scroll: false });
+    router.replace(addressOf(query, { q: wanted === '' ? null : wanted, by: null, id: null }), { scroll: false });
   }
   useEffect(() => {
     if (wanted === asked) return;

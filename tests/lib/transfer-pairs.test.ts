@@ -1,11 +1,13 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { sql } from 'drizzle-orm';
+import { addItem } from '../helpers/items';
 import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { listAudit } from '@/lib/audit';
 import { NOT_YOURS_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { captureBefore, recordChange, undoChange, UNDO_EXPIRED_ERROR, UNDO_NOTHING_ERROR } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { getSetting, setSetting } from '@/lib/settings';
+import { setLoanPart } from '@/lib/splits';
 import {
   confirmTransferPair,
   dismissTransferPair,
@@ -67,6 +69,18 @@ function setup() {
 }
 
 describe('suggestTransferPairs', () => {
+  it('leaves a deposit that is partly on a loan out, and its partner free for another', () => {
+    const { t, add, alex, chequing, savings, viewer } = setup();
+    const work = addItem('loan', { name: 'Work expenses', ownerUserId: alex, loanDirection: 'lent' });
+    const pay = add(chequing, 222_000, { date: '2026-03-09', description: 'ACME TOOLS INC' });
+    const out = add(savings, -222_000, { date: '2026-03-09' });
+    setLoanPart({ txnId: pay, itemId: work, amountCents: 12_000, viewer, at: AT });
+    expect(suggestTransferPairs(viewer)).toEqual({ pairs: [], total: 0 });
+    const third = insertTestAccount(t.db, { name: 'Holiday Savings', type: 'savings' });
+    const real = add(third, 222_000, { date: '2026-03-10' });
+    expect(suggestTransferPairs(viewer).pairs.map((pair) => [pair.out.id, pair.in.id])).toEqual([[out, real]]);
+  });
+
   it('pairs equal and opposite amounts three days apart', () => {
     const { add, chequing, savings, viewer } = setup();
     const out = add(chequing, -50000, { date: '2026-03-09' });

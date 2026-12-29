@@ -107,7 +107,7 @@ export function AllTab({
   return (
     <div className={`detail-split ${open === null ? 'xl:grid-cols-[minmax(0,1fr)_21.875rem]' : ''}`}>
       <div ref={list} tabIndex={-1} role="group" aria-label="All transactions" className="flex min-w-0 flex-col gap-3 outline-none">
-        {data.chips.length > 0 ? <Chips chips={data.chips} clear={addressOf(query, { ...withoutAny(), q: query.q ?? null })} /> : null}
+        {data.chips.length > 0 ? <Chips chips={data.chips} clear={addressOf(query, { ...withoutAny(), q: query.q ?? null, by: query.by ?? null })} /> : null}
         {chosen.length > 0 ? (
           <BulkBar
             rowIds={chosen}

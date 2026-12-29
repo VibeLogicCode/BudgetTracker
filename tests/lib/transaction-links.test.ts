@@ -52,7 +52,7 @@ describe('transactionsHref — the range the card was built with', () => {
 
   it('a null range means every date, and says so by carrying no date parameter at all', () => {
     const href = transactionsHref({ range: null, person: null }, { kind: 'merchant', merchant: 'TIM HORTONS' });
-    expect(href).toBe('/transactions?q=TIM+HORTONS');
+    expect(href).toBe('/transactions?q=TIM+HORTONS&by=store');
     const filter = filterFromHref(href);
     expect({ from: filter.from, to: filter.to }).toEqual({ from: null, to: null });
   });
@@ -144,10 +144,15 @@ describe('transactionsHref — the figure the link is under', () => {
     );
   });
 
-  it('a merchant row searches for the merchant', () => {
-    expect(filterFromHref(transactionsHref({ range: LAST_6, person: null }, { kind: 'merchant', merchant: "MO'S DINER & CO" })).search).toBe(
-      "MO'S DINER & CO",
-    );
+  it('a merchant row searches for the merchant, and not for a category of that name', () => {
+    expect(filterFromHref(transactionsHref({ range: LAST_6, person: null }, { kind: 'merchant', merchant: "MO'S DINER & CO" }))).toMatchObject({
+      search: "MO'S DINER & CO",
+      searchStoresOnly: true,
+    });
+    expect(filterFromHref(transactionsHref({ range: LAST_6, person: null }, { kind: 'filter', search: 'rent' }))).toMatchObject({
+      search: 'rent',
+      searchStoresOnly: false,
+    });
   });
 
   it('a store is asked for by its key, however the bank spells it', () => {
