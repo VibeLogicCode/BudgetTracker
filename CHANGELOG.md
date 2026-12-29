@@ -35,6 +35,8 @@ start and changes no figure.
 - Search under Transactions also finds purchases by category or group: Food finds Groceries too.
 - "Check the balance" on Home shows the balance and has Still right for when nothing changed. It asks
   again in three months. Nothing about the loan moves, and Update is still there for a new balance.
+- Home says how far under or over budget the month is, beside what is spent and left. It is the figure
+  at the top of Budget.
 
 ### Changed
 

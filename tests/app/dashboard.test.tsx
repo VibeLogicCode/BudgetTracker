@@ -122,6 +122,30 @@ describe('Home', () => {
     expect(5000 - 123 - 93 - 500).toBe(4284);
   });
 
+  it('says how far under or over the budget the month is, with the figure of the Budget page', async () => {
+    household();
+    s.row({ merchant: 'PAYROLL', date: '2026-12-15', cents: 500000, category: 'Salary' });
+    budget('Coffee', 40);
+    s.row({ date: '2026-12-03', cents: -12345, category: 'Groceries' });
+    s.row({ date: '2026-12-04', cents: -9500, category: 'Coffee' });
+    // No budget of its own, so it counts as spent and not against the budget.
+    s.row({ date: '2026-12-05', cents: -30000, category: 'Gas' });
+    await page();
+    const line = () => inBlock('answer').getByRole('link', { name: /budget/ });
+    expect(line().textContent).toBe('Under budget $722');
+    expect(line().getAttribute('href')).toBe(PLACES.budget.href);
+
+    s.row({ date: '2026-12-06', cents: -80000, category: 'Groceries' });
+    cleanup();
+    await page();
+    expect(line().textContent).toBe('Over budget $78');
+    expect(line().querySelector('b')?.className).toContain('text-negative');
+    // A person without a budget of their own has nothing to be under or over.
+    cleanup();
+    await page({ person: String(s.sam) });
+    expect(inBlock('answer').queryByRole('link', { name: /budget/ })).toBeNull();
+  });
+
   it('says so in red, without a minus sign, when the month is over what is coming in', async () => {
     household();
     s.row({ date: '2026-12-03', cents: -481000, category: 'Groceries' });

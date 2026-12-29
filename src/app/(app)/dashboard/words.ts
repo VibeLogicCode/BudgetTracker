@@ -1,5 +1,6 @@
 import { wholeDollars } from '@/lib/money';
 import type { LeftToSpend } from '@/lib/left-to-spend';
+import { overBy } from '../budgets/words';
 
 /** "$1,240" or "−$1,240": Home reads in whole dollars. */
 export const dollars = wholeDollars;
@@ -33,6 +34,12 @@ export function roundedParts(left: Pick<LeftToSpend, 'incomeCents' | 'spentCents
   }
   const [spent, due, savings] = parts.map((part) => part.dollars * 100) as [number, number, number];
   return { incomeCents: incomeDollars * 100, spentCents: spent, dueCents: due, savingsCents: savings, leftCents: leftDollars * 100 };
+}
+
+/** How far the budgeted spending is from the whole budget: the figure at the top of the Budget page. */
+export function againstBudget({ spentCents, limitCents }: { spentCents: number; limitCents: number }): { over: boolean; figure: string } {
+  const over = overBy(spentCents, limitCents);
+  return { over: over > 0, figure: dollars(over > 0 ? over : Math.max(0, limitCents - spentCents)) };
 }
 
 const daysToGo = (days: number) => (days === 0 ? 'Today is the last day.' : `${days} ${days === 1 ? 'day' : 'days'} to go.`);

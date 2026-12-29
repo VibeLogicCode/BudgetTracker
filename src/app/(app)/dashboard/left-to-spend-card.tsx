@@ -2,10 +2,19 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { LeftToSpend } from '@/lib/left-to-spend';
 import { PLACES } from '@/lib/places';
-import { answerWords, dollars, type AnswerParts } from './words';
+import { againstBudget, answerWords, dollars, type AnswerParts } from './words';
 
-/** Home's one answer: what is left to spend, and the parts it is made of. */
-export function LeftToSpendCard({ left, spentHref, showSavings }: { left: LeftToSpend; spentHref: string; showSavings: boolean }) {
+/** Every budget line together, as the Budget page adds them up. */
+export interface BudgetSum {
+  spentCents: number;
+  limitCents: number;
+}
+
+/**
+ * Home's one answer: what is left to spend, and the parts it is made of. `budget` is null where there
+ * is none; it is not one of the parts, so it has no colour in the bar.
+ */
+export function LeftToSpendCard({ left, budget, spentHref, showSavings }: { left: LeftToSpend; budget: BudgetSum | null; spentHref: string; showSavings: boolean }) {
   const { words, parts } = answerWords(left);
   return (
     <section aria-label="Left to spend" data-home="answer" className="min-w-0 pt-1">
@@ -13,7 +22,7 @@ export function LeftToSpendCard({ left, spentHref, showSavings }: { left: LeftTo
         <b className="tabnum mr-[0.12em] text-5xl sm:text-7xl leading-none font-bold tracking-tighter">{words.figure}</b>{' '}
         {words.after}
       </p>
-      {parts === null ? null : <Parts parts={parts} finished={left.phase === 'finished'} spentHref={spentHref} showSavings={showSavings} />}
+      {parts === null ? null : <Parts parts={parts} budget={budget} finished={left.phase === 'finished'} spentHref={spentHref} showSavings={showSavings} />}
       {words.lines.map((line) => (
         <p key={line} className="mt-3 text-sm text-muted">
           {line}
@@ -33,7 +42,15 @@ const FILL: Record<Swatch, string> = {
   over: 'bg-negative-bar',
 };
 
-function Parts({ parts, finished, spentHref, showSavings }: { parts: AnswerParts; finished: boolean; spentHref: string; showSavings: boolean }) {
+interface PartsProps {
+  parts: AnswerParts;
+  budget: BudgetSum | null;
+  finished: boolean;
+  spentHref: string;
+  showSavings: boolean;
+}
+
+function Parts({ parts, budget, finished, spentHref, showSavings }: PartsProps) {
   const over = parts.leftCents < 0;
   const segments: { key: Swatch; cents: number }[] = [
     { key: 'spent', cents: parts.spentCents },
@@ -65,8 +82,22 @@ function Parts({ parts, finished, spentHref, showSavings }: { parts: AnswerParts
         {finished ? null : <Part swatch="due" label="Bills still due" cents={parts.dueCents} href={PLACES.bills.href} />}
         {showSavings ? <Part swatch="savings" label="Savings" cents={parts.savingsCents} href={PLACES.goals.href} /> : null}
         <Part swatch={over ? 'over' : 'left'} label={over ? 'Over' : 'Left'} cents={Math.abs(parts.leftCents)} />
+        {budget === null ? null : <BudgetPart {...againstBudget(budget)} />}
       </div>
     </>
+  );
+}
+
+const ROW = 'flex min-h-11 items-center gap-2 border-b border-line sm:min-h-8 sm:border-0';
+const LINK = 'underline-offset-3 hover:text-ink hover:underline';
+
+/** Beside the parts and not one of them: a rule stands where their colours are. */
+function BudgetPart({ over, figure }: { over: boolean; figure: string }) {
+  return (
+    <Link href={PLACES.budget.href} className={`${ROW} ${LINK} sm:border-l sm:pl-8`}>
+      <span>{over ? 'Over budget' : 'Under budget'}</span>{' '}
+      <b className={`tabnum font-semibold max-sm:ml-auto ${over ? 'text-negative' : 'text-ink'}`}>{figure}</b>
+    </Link>
   );
 }
 
@@ -77,11 +108,10 @@ function Part({ swatch, label, cents, href }: { swatch: Swatch; label: ReactNode
       <span>{label}</span> <b className="tabnum font-semibold text-ink max-sm:ml-auto">{dollars(cents)}</b>
     </>
   );
-  const row = 'flex min-h-11 items-center gap-2 border-b border-line sm:min-h-8 sm:border-0';
   return href === undefined ? (
-    <span className={row}>{inner}</span>
+    <span className={ROW}>{inner}</span>
   ) : (
-    <Link href={href} className={`${row} underline-offset-3 hover:text-ink hover:underline`}>
+    <Link href={href} className={`${ROW} ${LINK}`}>
       {inner}
     </Link>
   );

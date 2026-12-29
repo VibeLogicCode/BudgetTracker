@@ -5,7 +5,7 @@ import { requireUser, type SessionUser } from '@/lib/auth/session';
 import { listAttributablePeople } from '@/lib/auth/users';
 import { isSelfScoped } from '@/lib/auth/viewer';
 import { billsFor } from '@/lib/bills-list';
-import { budgetLines, budgetProgress, isEverythingElse, type BudgetRow } from '@/lib/budgets';
+import { budgetLines, budgetProgress, budgetTotals, isEverythingElse, type BudgetRow } from '@/lib/budgets';
 import { reviewQueueCount } from '@/lib/categorize/engine';
 import { switchedStores } from '@/lib/categorize/next-time';
 import { addMonths, isMonthKey, monthEnd, monthLabel, monthOf, monthStart, todayIso } from '@/lib/dates';
@@ -63,6 +63,7 @@ function HouseholdHome({ viewer, now, today, params }: { viewer: SessionUser; no
   // A person has a budget of their own only where the household keeps those.
   const budgets = person === null ? budgetProgress(month) : personalBudgetsOn() ? budgetProgress(month, 'personal', person) : [];
   const lines = worstFirst(budgetLines(budgets));
+  const totals = budgetTotals(budgets);
 
   const monthHref = (target: string) => {
     const query = new URLSearchParams({ ...(target === thisMonth ? {} : { month: target }), ...(person === null ? {} : { person: String(person) }) }).toString();
@@ -86,6 +87,7 @@ function HouseholdHome({ viewer, now, today, params }: { viewer: SessionUser; no
         </div>
         <LeftToSpendCard
           left={left}
+          budget={lines.length === 0 ? null : { spentCents: totals.budgetedSpentCents, limitCents: totals.budgetedLimitCents }}
           showSavings={person === null}
           spentHref={transactionsHref({ range, person }, { kind: 'filter', spendingOnly: true })}
         />
