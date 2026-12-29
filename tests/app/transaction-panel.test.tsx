@@ -5,6 +5,7 @@ import { household, type Household } from '../helpers/ledger';
 import type { SessionUser } from '@/lib/auth/session';
 import type { Viewer } from '@/lib/auth/viewer';
 import { setNextTime } from '@/lib/categorize/next-time';
+import { setTransactionSplits } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
 import { createWarrantyItem } from '@/lib/warranty/items';
 import { createItemType } from '@/lib/warranty/types';
@@ -115,6 +116,7 @@ describe('TransactionPanel', () => {
       () => expect([row(id).categoryId, field('Category').value]).toEqual([groceries, String(groceries)]),
     );
     expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(onChanged.mock.calls[0]?.[0]).toMatchObject({ changeIds: [expect.any(Number)], at: '2026-03-10T14:00:00.000Z', row: { id, categoryId: gifts } });
     await savesAndUndoes(
       () => pick('Person', sam.id),
       () => expect(row(id).person).toBe(sam.id),
@@ -215,6 +217,56 @@ describe('TransactionPanel', () => {
     );
   });
 
+  it('asks whether its store is a bill, between Next time and Person, with Undo', async () => {
+    const id = h.add('STREAMBOX', -1_899);
+    const before = h.row(id);
+    await open(id);
+    const names = screen.getAllByText(/^(Next time, for|Is) STREAMBOX|^(Person|Kind)$/).map((one) => one.textContent);
+    expect(names).toEqual(['Next time, for STREAMBOX', 'Is STREAMBOX a bill?', 'Person', 'Kind']);
+    const hint = 'Not decided yet. The same charge every month counts by itself.';
+    const answers = (yes: boolean, not: boolean) => [
+      ['Yes, it comes back', yes],
+      ['Not a bill', not],
+    ];
+    const undecided = () => {
+      expect(pressed('Is STREAMBOX a bill?')).toEqual(answers(false, false));
+      expect(screen.getByText(hint)).toBeTruthy();
+    };
+    undecided();
+    press('Yes, it comes back');
+    await screen.findByText('Saved. STREAMBOX is now under Bills.');
+    expect(pressed('Is STREAMBOX a bill?')).toEqual(answers(true, false));
+    expect(screen.queryByText(hint)).toBeNull();
+    press('Undo');
+    await screen.findByText('Undone');
+    undecided();
+    press('Not a bill');
+    await screen.findByText('Saved. STREAMBOX is not counted as a bill.');
+    expect(pressed('Is STREAMBOX a bill?')).toEqual(answers(false, true));
+    expect(h.row(id)).toEqual(before);
+  });
+
+  it('does not ask it of a transfer or of money that came in', async () => {
+    const { rerender } = await open(h.add('STREAMBOX', -1_899, { isTransfer: true }));
+    expect(screen.queryByText(/a bill\?$/)).toBeNull();
+    rerender(<TransactionPanel rowId={h.add('PAYROLL', 90_000)} onClose={() => {}} />);
+    await screen.findByRole('group', { name: 'Next time, for PAYROLL' });
+    expect(screen.queryByText(/a bill\?$/)).toBeNull();
+  });
+
+  it('stops offering an Undo the list has used itself', async () => {
+    const id = h.add('CORNER BISTRO');
+    const { onChanged, rerender } = await open(id);
+    pick('Category', h.category('Gifts'));
+    await screen.findByText('Saved');
+    const changeId = onChanged.mock.calls[0]?.[0].changeIds[0] as number;
+    rerender(<TransactionPanel rowId={id} onClose={() => {}} undone={new Set([changeId + 1])} />);
+    expect(button('Undo')).toBeTruthy();
+    rerender(<TransactionPanel rowId={id} onClose={() => {}} undone={new Set([changeId])} />);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(screen.getByText('Changes save right away')).toBeTruthy();
+  });
+
   it('part of a bill, then unlinked; a loan; or a new loan', async () => {
     const hydro = addItem('bill', 'Hydro');
     const due = addInstallment({ itemId: hydro, dueDate: '2026-03-12', amountCents: 9_000 });
@@ -222,9 +274,11 @@ describe('TransactionPanel', () => {
     const id = h.add('CITY HYDRO', -9_000);
     await open(id);
     const part = 'Part of a bill or loan';
-    expect(within(field(part)).getAllByRole('option').map((one) => one.textContent)).toEqual(['None', 'Hydro, due Mar 12', 'Car loan', 'New…']);
+    expect(within(field(part)).getAllByRole('option').map((one) => one.textContent)).toEqual(['None', 'Hydro, due Mar 12', 'Car loan', 'New bill, loan or warranty…']);
     pick(part, `bill:${hydro}:${due}`);
     await screen.findByRole('button', { name: 'Unlink from Hydro' });
+    // What pays a bill pays no loan as well.
+    expect(screen.queryByLabelText('Also part of')).toBeNull();
     press('Unlink from Hydro');
     await waitFor(() => expect(field(part).value).toBe(''));
     await screen.findByText('Saved');
@@ -246,8 +300,38 @@ describe('TransactionPanel', () => {
     expect(within(field(part)).getAllByRole('option').map((one) => one.textContent)).toContain('Lent to Riley');
   });
 
+  it('one loan, and also part of another', async () => {
+    const [car, home] = [addItem('loan', 'Car loan', 500_000), addItem('loan', 'Home loan', 900_000)];
+    await open(h.add('MAPLE AUTO FIN', -9_000));
+    pick('Part of a bill or loan', `loan:${car}`);
+    await screen.findByRole('button', { name: 'Unlink from Car loan' });
+    expect(within(field('Also part of')).getAllByRole('option').map((one) => one.textContent)).toEqual(['None', 'Home loan']);
+    pick('Also part of', `loan:${home}`);
+    await screen.findByRole('button', { name: 'Unlink from Home loan' });
+    expect(button('Unlink from Car loan')).toBeTruthy();
+    // No loan is left to add.
+    expect(screen.queryByLabelText('Also part of')).toBeNull();
+  });
+
+  it('says a loan counts the whole of a split purchase', async () => {
+    const { add, category, alex } = h;
+    const car = addItem('loan', 'Car loan', 900_000);
+    const [whole, split] = [add('MAPLE AUTO FIN', -50_000), add('MAPLE AUTO FIN', -50_000)];
+    const parts = [20_000, 30_000].map((cents) => ({ categoryId: category('Gifts'), amountCents: -cents }));
+    setTransactionSplits({ txnId: split, parts, userId: alex.id });
+    const hint = 'A loan counts the whole $500.00, not one part.';
+    const { rerender } = await open(whole);
+    expect(screen.queryByText(hint)).toBeNull();
+    rerender(<TransactionPanel rowId={split} onClose={() => {}} />);
+    await screen.findByText(hint);
+    pick('Part of a bill or loan', `loan:${car}`);
+    await screen.findByRole('button', { name: 'Unlink from Car loan' });
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
   it('money that came in can only start a loan', async () => {
     await open(h.add('BANK OF MAPLE', 500_000));
+    expect(within(field('Part of a bill or loan')).getAllByRole('option').map((one) => one.textContent)).toEqual(['None', 'New loan…']);
     pick('Part of a bill or loan', 'new');
     expect(field('Name of the loan')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Bill' })).toBeNull();
@@ -265,13 +349,19 @@ describe('TransactionPanel', () => {
     expect(h.rules()).toMatchObject([{ rule_kind: 'rename', rename_to: 'The Bistro' }]);
   });
 
-  it('More holds Split…, Show all from the store and Delete…, and nothing else', async () => {
-    const id = h.add('CORNER BISTRO', -900, { categoryId: h.category('Gifts'), source: 'manual' });
-    await open(id);
+  it('More holds Show all from the store and Delete…, and nothing else', async () => {
+    await open(h.add('CORNER BISTRO', -900, { categoryId: h.category('Gifts'), source: 'manual' }));
     press('More for CORNER BISTRO');
-    expect(screen.getAllByRole('menuitem').map((one) => one.textContent)).toEqual(['Split…', 'Show all from CORNER BISTRO', 'Delete…']);
+    expect(screen.getAllByRole('menuitem').map((one) => one.textContent)).toEqual(['Show all from CORNER BISTRO', 'Delete…']);
     expect(screen.getByRole('menuitem', { name: /^Show all/ }).getAttribute('href')).toBe('/transactions?store=CORNER+BISTRO');
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Split…' }));
+  });
+
+  it('Split… sits on the Category line, and the parts take its place', async () => {
+    const id = h.add('CORNER BISTRO', -900, { categoryId: h.category('Gifts'), source: 'manual' });
+    const { rerender } = await open(id);
+    expect(button('Split…').parentElement?.textContent).toBe('CategorySplit…');
+    button('Split…').focus();
+    press('Split…');
     pick('Category for part 1', h.category('Groceries'));
     pick('Category for part 2', h.category('Gifts'));
     fireEvent.change(field('Amount for part 1'), { target: { value: '5' } });
@@ -280,8 +370,17 @@ describe('TransactionPanel', () => {
     await screen.findByText('Saved');
     expect(screen.getByRole('heading', { name: 'Split into parts' })).toBeTruthy();
     expect(screen.queryByLabelText('Category')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Split…' })).toBeNull();
+    // The button it was opened with is gone; the keyboard goes on at the one in its place.
+    expect(document.activeElement).toBe(button('Change the split…'));
     press('Undo');
     await waitFor(() => expect(field('Category').value).toBe(String(h.category('Gifts'))));
+
+    for (const none of [h.add('CORNER BISTRO', 0), h.add('CORNER BISTRO', -900, { isTransfer: true })]) {
+      rerender(<TransactionPanel rowId={none} onClose={() => {}} />);
+      await screen.findByLabelText('Note');
+      expect(screen.queryByRole('button', { name: 'Split…' })).toBeNull();
+    }
   });
 
   it('Delete says what goes with it, and is the one thing that asks first', async () => {

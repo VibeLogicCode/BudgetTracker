@@ -25,6 +25,7 @@
    - Not offered to a self-only member, or for a purchase with no store name, a transfer, money in, or one already part of a typed bill.
    - "Part of a bill or loan" stays below Kind: that is about this one purchase.
 5. **`PartOfField`.** The option "New…" reads "New bill, loan or warranty…" ("New loan…" for money in). A linked purchase shows its links and, under them, the picker labelled "Also part of", as far as the engine allows a second link.
+   - A loan counts the whole purchase. When the purchase has parts and is linked to a loan, or its picker is showing loans, one muted line under the field says so: "A loan counts the whole $500.00, not one part." Not shown for a purchase without parts.
 
 ## Tests
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import Link from 'next/link';
 import { CategorySelect } from '@/components/transactions/CategorySelect';
 import { buttonClass } from '@/components/ui/Button';
@@ -11,18 +11,29 @@ import { PLACES } from '@/lib/places';
 import { effectivePartPerson } from '@/lib/split-person';
 import { LOAN_DIRECTION_LABELS, type LoanDirection } from '@/lib/warranty/constants';
 import { previewRowRuleAction } from './actions';
-import type { PanelData, PanelStore, PartOf, StoreNextTime } from './row-types';
+import type { BillAnswer, PanelData, PanelStore, PartOf, StoreNextTime } from './row-types';
 import { money, SHARED, TRANSFER_HINT } from './words';
 
 /** The panel's fields. Each draws one thing and hands back what was chosen; the panel saves it. */
 
-function Labelled({ label, children }: { label: string; children: (id: string) => ReactNode }) {
+/** `action` sits at the right end of the label's line. */
+function Labelled({ label, action, children }: { label: string; action?: ReactNode; children: (id: string) => ReactNode }) {
   const id = useId();
+  const words = (
+    <label htmlFor={id} className={labelClass}>
+      {label}
+    </label>
+  );
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={id} className={labelClass}>
-        {label}
-      </label>
+      {action ? (
+        <div className="flex items-center justify-between gap-x-3">
+          {words}
+          {action}
+        </div>
+      ) : (
+        words
+      )}
       {children(id)}
     </div>
   );
@@ -137,7 +148,7 @@ export function SwitchedNotice({ store, onKeep }: { store: PanelStore; onKeep: (
   );
 }
 
-export function Parts({ row, onChange }: { row: PanelData; onChange: () => void }) {
+export function Parts({ row, button, onChange }: { row: PanelData; button: Ref<HTMLButtonElement>; onChange: () => void }) {
   return (
     <div className="flex flex-col gap-1">
       <h3 className={labelClass}>{row.selfOnly ? 'Your part' : 'Split into parts'}</h3>
@@ -158,7 +169,7 @@ export function Parts({ row, onChange }: { row: PanelData; onChange: () => void 
         })}
       </ul>
       {row.selfOnly ? null : (
-        <button type="button" onClick={onChange} className={buttonClass('secondary', 'sm', 'self-start')}>
+        <button ref={button} type="button" onClick={onChange} className={buttonClass('secondary', 'sm', 'self-start')}>
           Change the split…
         </button>
       )}
@@ -166,10 +177,31 @@ export function Parts({ row, onChange }: { row: PanelData; onChange: () => void 
   );
 }
 
-export function CategoryField({ row, onPick }: { row: PanelData; onPick: (categoryId: number | null) => void }) {
+export function CategoryField({
+  row,
+  button,
+  onPick,
+  onSplit,
+}: {
+  row: PanelData;
+  button: Ref<HTMLButtonElement>;
+  onPick: (categoryId: number | null) => void;
+  onSplit: () => void;
+}) {
   const { waiting, categoryId } = row;
+  // Nothing to share out, or not theirs to share out.
+  const canSplit = !row.selfOnly && row.amountCents !== 0;
   return (
-    <Labelled label="Category">
+    <Labelled
+      label="Category"
+      action={
+        canSplit ? (
+          <button ref={button} type="button" onClick={onSplit} className={buttonClass('text', 'sm', '-mr-2')}>
+            Split…
+          </button>
+        ) : null
+      }
+    >
       {(id) => (
         <>
           <CategorySelect
@@ -228,6 +260,23 @@ export function NextTimeField({
         <span className={hintClass}>{row.waiting ? 'Not decided yet. Picking a category decides it.' : 'Not decided yet.'}</span>
       ) : null}
       <MoreOptions row={row} store={store} onRemember={onRemember} />
+    </div>
+  );
+}
+
+/** About the store, not this purchase: does it come back, so that it belongs under Bills? */
+export function BillField({ store, bill, onPick }: { store: PanelStore; bill: BillAnswer | 'unset'; onPick: (mark: BillAnswer) => void }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Answers
+        label={`Is ${store.name} a bill?`}
+        options={[
+          { label: 'Yes, it comes back', value: 'recurring' as const, on: bill === 'recurring' },
+          { label: 'Not a bill', value: 'not_recurring' as const, on: bill === 'not_recurring' },
+        ]}
+        onPick={onPick}
+      />
+      {bill === 'unset' ? <span className={hintClass}>Not decided yet. The same charge every month counts by itself.</span> : null}
     </div>
   );
 }
@@ -359,11 +408,30 @@ export function KindField({ row, onPick }: { row: PanelData; onPick: (kind: 'spe
 
 export function PartOfField({ row, onPick, onNewLoan }: { row: PanelData; onPick: (to: PartOf) => void; onNewLoan: (name: string, direction: LoanDirection) => void }) {
   const [starting, setStarting] = useState<'choose' | 'loan' | null>(null);
-  const label = 'Part of a bill or loan';
   // Money that came in pays no bill and buys nothing, but it can be a loan.
   const fresh = row.amountCents > 0 ? 'loan' : 'choose';
+  const linked = row.links.length > 0;
+  // It is part of something now, so nothing is being started; an Undo finds the list closed.
+  if (linked && starting !== null) setStarting(null);
 
-  if (row.links.length > 0) {
+  // What pays a bill pays nothing else. What pays a loan can pay another one.
+  const loans = row.links.some((link) => link.kind === 'bill') ? [] : row.loans.filter((loan) => !row.links.some((link) => link.itemId === loan.id));
+  const saysLoan = loans.length > 0 || starting === 'loan' || row.links.some((link) => link.kind === 'loan');
+  const whole =
+    row.parts.length > 0 && saysLoan ? <span className={hintClass}>A loan counts the whole {money(Math.abs(row.amountCents))}, not one part.</span> : null;
+  const loanOptions = loans.map((loan) => (
+    <option key={loan.id} value={`loan:${loan.id}`}>
+      {loan.name}
+    </option>
+  ));
+
+  function pick(value: string) {
+    setStarting(value === 'new' ? fresh : null);
+    const [kind, itemId, installmentId] = value.split(':');
+    if (kind === 'loan') onPick({ kind, itemId: Number(itemId) });
+    if (kind === 'bill') onPick({ kind, itemId: Number(itemId), installmentId: Number(installmentId) });
+  }
+  if (linked) {
     return (
       <div className="flex flex-col gap-1">
         <h3 className={labelClass}>Part of</h3>
@@ -385,42 +453,41 @@ export function PartOfField({ row, onPick, onNewLoan }: { row: PanelData; onPick
             </li>
           ))}
         </ul>
+        {loans.length === 0 ? null : (
+          <Labelled label="Also part of">
+            {(id) => (
+              <select id={id} value="" onChange={(event) => pick(event.target.value)} className={selectClass}>
+                <option value="">None</option>
+                {loanOptions}
+              </select>
+            )}
+          </Labelled>
+        )}
+        {whole}
       </div>
     );
   }
-
-  function pick(value: string) {
-    setStarting(value === 'new' ? fresh : null);
-    const [kind, itemId, installmentId] = value.split(':');
-    if (kind === 'loan') onPick({ kind, itemId: Number(itemId) });
-    if (kind === 'bill') onPick({ kind, itemId: Number(itemId), installmentId: Number(installmentId) });
-  }
   return (
     <>
-      <Labelled label={label}>
+      <Labelled label="Part of a bill or loan">
         {(id) => (
-          <select id={id} value={starting === null ? '' : 'new'} onChange={(event) => pick(event.target.value)} className={selectClass}>
-            <option value="">None</option>
-            {row.dues.length === 0 ? null : (
-              <optgroup label="Bills">
-                {row.dues.map((due) => (
-                  <option key={due.installmentId} value={`bill:${due.itemId}:${due.installmentId}`}>
-                    {due.label}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {row.loans.length === 0 ? null : (
-              <optgroup label="Loans">
-                {row.loans.map((loan) => (
-                  <option key={loan.id} value={`loan:${loan.id}`}>
-                    {loan.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <option value="new">{fresh === 'loan' ? 'New loan…' : 'New…'}</option>
-          </select>
+          <>
+            <select id={id} value={starting === null ? '' : 'new'} onChange={(event) => pick(event.target.value)} className={selectClass}>
+              <option value="">None</option>
+              {row.dues.length === 0 ? null : (
+                <optgroup label="Bills">
+                  {row.dues.map((due) => (
+                    <option key={due.installmentId} value={`bill:${due.itemId}:${due.installmentId}`}>
+                      {due.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {loans.length === 0 ? null : <optgroup label="Loans">{loanOptions}</optgroup>}
+              <option value="new">{fresh === 'loan' ? 'New loan…' : 'New bill, loan or warranty…'}</option>
+            </select>
+            {whole}
+          </>
         )}
       </Labelled>
       {starting === 'choose' ? (

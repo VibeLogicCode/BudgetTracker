@@ -87,6 +87,9 @@ export type RowSaved =
     }
   | { ok: false; error: string };
 
+/** A save that worked. */
+export type SavedRow = Extract<RowSaved, { ok: true }>;
+
 export type RowsSaved = { ok: true; message: string; changeIds: number[] } | { ok: false; error: string };
 
 export interface RowEditInput {

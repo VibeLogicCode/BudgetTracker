@@ -1,16 +1,26 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActionMenu } from '@/components/ui/ActionMenu';
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu';
 import { buttonClass } from '@/components/ui/Button';
 import { DetailPanel } from '@/components/ui/DetailPanel';
 import { RowDialog } from '@/components/ui/RowDialog';
 import { SplitDialog } from '@/components/transactions/SplitDialog';
 import { transactionsHref } from '@/lib/transaction-links';
 import { createRulesFromRowAction, deleteTransactionAction, saveSplitsAction, type ActionState } from './actions';
-import { CategoryField, KindField, NameLine, NextTimeField, NoteField, PartOfField, Parts, PersonField, SwitchedNotice } from './panel-fields';
-import { keepFilingAction, loadPanelAction, newLoanAction, renameRowAction, saveNextTimeAction, savePartAction, saveRowAction, undoAction } from './row-actions';
-import type { PanelData, RowEditInput, RowSaved } from './row-types';
+import { BillField, CategoryField, KindField, NameLine, NextTimeField, NoteField, PartOfField, Parts, PersonField, SwitchedNotice } from './panel-fields';
+import {
+  keepFilingAction,
+  loadPanelAction,
+  newLoanAction,
+  renameRowAction,
+  saveBillMarkAction,
+  saveNextTimeAction,
+  savePartAction,
+  saveRowAction,
+  undoAction,
+} from './row-actions';
+import type { PanelData, RowEditInput, RowSaved, SavedRow } from './row-types';
 import { money, NO_ANSWER } from './words';
 
 export interface TransactionPanelProps {
@@ -18,12 +28,14 @@ export interface TransactionPanelProps {
   /** The name the list already shows, for the moment before the rest arrives. */
   title?: string;
   onClose: () => void;
-  /** After every save and undo, for a page whose own list has to follow. */
-  onChanged?: () => void;
+  /** After every save and undo, with what came of it, for a page whose own list has to follow. */
+  onChanged?: (saved?: SavedRow) => void;
   /** After it is deleted; the panel has closed by then. */
   onDeleted?: (name: string) => void;
   /** Read it again when this changes, for a list that changes the same row itself. */
   version?: unknown;
+  /** Changes the list has taken back itself, so the panel's foot stops offering their Undo. */
+  undone?: ReadonlySet<number>;
 }
 
 /**
@@ -38,7 +50,7 @@ export function TransactionPanel(props: TransactionPanelProps) {
 
 type Said = { kind: 'saving' } | { kind: 'saved'; message: string; changeIds: number[] } | { kind: 'error'; message: string } | null;
 
-function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: TransactionPanelProps) {
+function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }: TransactionPanelProps) {
   const [row, setRow] = useState<PanelData | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
@@ -58,6 +70,15 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
   }, [rowId]);
   useEffect(() => void load(), [load, version]);
 
+  // Splitting takes away the very button it was opened with; the keyboard goes on at the one in its place.
+  const splitButton = useRef<HTMLButtonElement | null>(null);
+  const split = row === null ? null : row.parts.length > 0;
+  const wasSplit = useRef(split);
+  useEffect(() => {
+    if (wasSplit.current !== null && wasSplit.current !== split && document.activeElement === document.body) splitButton.current?.focus();
+    wasSplit.current = split;
+  }, [split]);
+
   /** Shows the choice at once, saves it, and puts the old one back if it was refused. */
   async function save(send: () => Promise<RowSaved>, choice: Partial<PanelData> = {}) {
     const mine = ++turn.current;
@@ -65,7 +86,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
     setRow((now) => (now === null ? null : { ...now, ...choice }));
     setSaid({ kind: 'saving' });
     const done = await send().catch(() => ({ ok: false as const, error: NO_ANSWER }));
-    if (done.ok) onChanged?.();
+    if (done.ok) onChanged?.(done);
     if (mine !== turn.current) return;
     if (!done.ok) {
       setRow(before);
@@ -90,9 +111,8 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
     row === null ? undefined : (
       <Footer
         row={row}
-        said={said}
+        said={said?.kind === 'saved' && said.changeIds.some((id) => undone?.has(id)) ? null : said}
         onUndo={(changeIds) => void save(() => undoAction({ changeIds, rowId }))}
-        onSplit={() => setDialog('split')}
         onDelete={() => setDialog('delete')}
       />
     );
@@ -150,9 +170,14 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
           <NameLine row={row} onSave={(typed, all) => void save(() => renameRowAction({ rowId, name: typed, all }))} />
         </div>
         {store === null ? null : <SwitchedNotice store={store} onKeep={() => void save(() => keepFilingAction(rowId))} />}
-        {split ? <Parts row={row} onChange={() => setDialog('split')} /> : null}
+        {split ? <Parts row={row} button={splitButton} onChange={() => setDialog('split')} /> : null}
         {split || row.transfer ? null : (
-          <CategoryField row={row} onPick={(categoryId) => void edit({ categoryId }, { categoryId, waiting: categoryId === null })} />
+          <CategoryField
+            row={row}
+            button={splitButton}
+            onPick={(categoryId) => void edit({ categoryId }, { categoryId, waiting: categoryId === null })}
+            onSplit={() => setDialog('split')}
+          />
         )}
         {split || row.transfer || store === null ? null : (
           <NextTimeField
@@ -161,6 +186,9 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
             onPick={(nextTime) => void save(() => saveNextTimeAction({ rowId, nextTime }), { store: { ...store, nextTime, switchedFrom: null } })}
             onRemember={(sent) => void save(() => form(createRulesFromRowAction({}, sent), (message) => `Saved. ${message}`))}
           />
+        )}
+        {store === null || row.bill === null ? null : (
+          <BillField store={store} bill={row.bill} onPick={(mark) => void save(() => saveBillMarkAction({ rowId, mark }), { bill: mark })} />
         )}
         {row.selfOnly ? null : (
           <>
@@ -180,7 +208,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
           note={row.note}
           onSave={(note) => void edit({ note }, { note: note.trim() })}
           // The panel is gone by the time this one is answered.
-          onLeave={(note) => void saveRowAction({ rowId, note }).then(() => onChanged?.(), () => undefined)}
+          onLeave={(note) => void saveRowAction({ rowId, note }).then((done) => onChanged?.(done.ok ? done : undefined), () => undefined)}
         />
         <p className="text-sm wrap-anywhere text-muted">
           From the bank: {row.bankText}
@@ -191,7 +219,13 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
   }
 }
 
-function Footer({ row, said, onUndo, onSplit, onDelete }: { row: PanelData; said: Said; onUndo: (changeIds: number[]) => void; onSplit: () => void; onDelete: () => void }) {
+function Footer({ row, said, onUndo, onDelete }: { row: PanelData; said: Said; onUndo: (changeIds: number[]) => void; onDelete: () => void }) {
+  const more: ActionMenuItem[] = [
+    ...(row.store === null
+      ? []
+      : [{ label: `Show all from ${row.store.name}`, href: transactionsHref({ range: null, person: null }, { kind: 'store', store: row.store.key }) }]),
+    ...(row.canDelete ? [{ label: 'Delete…', danger: true, onSelect: onDelete }] : []),
+  ];
   return (
     <div className="flex items-center gap-3">
       <div className="min-w-0 flex-1">
@@ -210,24 +244,7 @@ function Footer({ row, said, onUndo, onSplit, onDelete }: { row: PanelData; said
           Undo
         </button>
       ) : null}
-      {row.selfOnly ? null : (
-        <ActionMenu
-          label="More"
-          subject={row.name}
-          items={[
-            ...(row.transfer || row.amountCents === 0 ? [] : [{ label: 'Split…', onSelect: onSplit }]),
-            ...(row.store === null
-              ? []
-              : [
-                  {
-                    label: `Show all from ${row.store.name}`,
-                    href: transactionsHref({ range: null, person: null }, { kind: 'store', store: row.store.key }),
-                  },
-                ]),
-            ...(row.canDelete ? [{ label: 'Delete…', danger: true, onSelect: onDelete }] : []),
-          ]}
-        />
-      )}
+      {row.selfOnly || more.length === 0 ? null : <ActionMenu label="More" subject={row.name} items={more} />}
     </div>
   );
 }
