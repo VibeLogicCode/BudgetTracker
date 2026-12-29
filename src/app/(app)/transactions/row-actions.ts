@@ -6,6 +6,7 @@ import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser, type SessionUser } from '@/lib/auth/session';
 import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { applyRenameRules, setTransactionDisplayName, upsertRenameRule } from '@/lib/categorize/engine';
+import { setBillMark } from '@/lib/categorize/bill-marks';
 import { keepFiling, setNextTime, storeMemory } from '@/lib/categorize/next-time';
 import { ruleOwnedError } from '@/lib/categorize/rules';
 import { captureBefore, newestChange, recordChange, undoChanges } from '@/lib/changes';
@@ -16,15 +17,16 @@ import {
   loanLinksForTransactions,
   unlinkItemTransaction,
 } from '@/lib/loans';
+import { nowIso } from '@/lib/clock';
 import { pickForRows } from '@/lib/pick-rows';
-import { editRows, NO_EDIT_ERROR } from '@/lib/row-edits';
+import { editRows, NO_EDIT_ERROR, waitingAmong } from '@/lib/row-edits';
 import { displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
 import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
 import { errorText, z } from '@/lib/zod';
 import { panelData } from './panel-data';
 import { revalidateTransactionPages } from './revalidate';
-import type { PanelData, PartOf, RowEditInput, RowSaved, RowsEditInput, RowsSaved } from './row-types';
+import type { BillAnswer, PanelData, PartOf, RowEditInput, RowSaved, RowsEditInput, RowsSaved } from './row-types';
 
 /**
  * What the transaction panel and the bulk bar save. Nothing here knows which page the panel is open
@@ -55,7 +57,7 @@ const no = (error: string) => ({ ok: false as const, error });
 
 function saved(user: SessionUser, rowId: number, at: Date, changeIds: (number | null)[], message = 'Saved'): RowSaved {
   revalidateTransactionPages();
-  return { ok: true, message, changeIds: changeIds.filter((one) => one !== null), row: panelData(rowId, user, at) };
+  return { ok: true, message, changeIds: changeIds.filter((one) => one !== null), at: nowIso(at), row: panelData(rowId, user, at) };
 }
 
 /** A refusal inside a transaction, thrown so what was already written goes with it. */
@@ -66,7 +68,7 @@ function together<T>(work: () => T, fallback: string): T | { error: string } {
   try {
     return getDb().transaction(work);
   } catch (error) {
-    return { error: error instanceof Error && error.message !== '' ? error.message : fallback };
+    return { error: errorText(error, fallback) || fallback };
   }
 }
 
@@ -140,6 +142,25 @@ export async function keepFilingAction(rowId: number): Promise<RowSaved> {
   return saved(user, rowId, at, [newestChange(user.id)?.id ?? null]);
 }
 
+const billInput = z.object({ rowId: id, mark: z.enum(['recurring', 'not_recurring']) });
+
+/** "Is this store a bill?", for every spelling the bank uses for it. The purchase itself does not change. */
+export async function saveBillMarkAction(input: { rowId: number; mark: BillAnswer }): Promise<RowSaved> {
+  const user = await adult();
+  if ('error' in user) return no(user.error);
+  const parsed = billInput.safeParse(input);
+  if (!parsed.success) return no(INVALID_ERROR);
+  const { rowId, mark } = parsed.data;
+  const at = new Date();
+  const row = panelData(rowId, user, at);
+  if (row === null) return no(GONE_ERROR);
+  if (row.store === null || row.bill === null) return no('This purchase does not say whether its store is a bill.');
+  const { name, merchant } = row.store;
+  const said = mark === 'recurring' ? `${name} is now under Bills.` : `${name} is not counted as a bill.`;
+  const done = setBillMark({ viewer: user, text: merchant, mark, label: said, at });
+  return done.ok ? saved(user, rowId, at, [done.changeId], `Saved. ${said}`) : done;
+}
+
 const partInput = z.object({
   rowId: id,
   to: z.discriminatedUnion('kind', [
@@ -200,20 +221,23 @@ const loanInput = z.object({
   direction: z.enum(LOAN_DIRECTIONS),
 });
 
-/** Starts a loan with this transaction as its first entry. Unlink takes the transaction out again; the loan stays. */
+/** Starts a loan with this transaction as its first entry. Undo or Unlink takes the transaction out again; the loan stays. */
 export async function newLoanAction(input: z.infer<typeof loanInput>): Promise<RowSaved> {
   const user = await adult();
   if ('error' in user) return no(user.error);
   const parsed = loanInput.safeParse(input);
   if (!parsed.success) return no(parsed.error.issues[0]?.message ?? INVALID_ERROR);
   const { rowId, name, direction } = parsed.data;
+  const row = getTransaction(rowId, user);
+  if (row === null) return no(GONE_ERROR);
   const at = new Date();
-  try {
+  const done = together(() => {
+    const before = captureBefore({ rowIds: [rowId] });
     const made = createLoanFromTransaction({ txnId: rowId, name, direction, at }, user);
-    return saved(user, rowId, at, [], `Saved. ${made.name} is now under Loans.`);
-  } catch (error) {
-    return no(errorText(error, 'Could not create that loan.'));
-  }
+    const label = `${named(row)}: part of ${made.name}`;
+    return { name: made.name, changeId: recordChange({ userId: user.id, kind: 'part_of', label, before, at }) };
+  }, 'Could not create that loan.');
+  return 'error' in done ? no(done.error) : saved(user, rowId, at, [done.changeId], `Saved. ${done.name} is now under Loans.`);
 }
 
 const renameInput = z.object({ rowId: id, name: z.string().trim().max(200, 'Keep the name under 200 characters.'), all: z.boolean() });
@@ -259,10 +283,13 @@ export async function undoAction(input: { changeIds: number[]; rowId: number | n
   if (!parsed.success) return no(INVALID_ERROR);
   const { changeIds, rowId } = parsed.data;
   const at = new Date();
+  const waits = () => rowId !== null && waitingAmong([rowId]).has(rowId);
+  const waited = waits();
   const done = undoChanges({ viewer: user, changeIds, now: at });
   if (!done.ok) return done;
   revalidateTransactionPages();
-  return { ok: true, message: 'Undone', changeIds: [], row: rowId === null ? null : panelData(rowId, user, at) };
+  const message = !waited && waits() ? 'Undone. It is back in Review.' : 'Undone';
+  return { ok: true, message, changeIds: [], at: nowIso(at), row: rowId === null ? null : panelData(rowId, user, at) };
 }
 
 const rowsEdit = z.object({

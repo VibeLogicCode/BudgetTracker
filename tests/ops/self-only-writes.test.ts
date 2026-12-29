@@ -183,6 +183,7 @@ const PLAIN: Record<string, (s: Seeded) => unknown> = {
   loadPanelAction: (s) => s.own,
   saveNextTimeAction: (s) => ({ rowId: s.own, nextTime: { mode: 'file', categoryId: s.gifts } }),
   keepFilingAction: (s) => s.own,
+  saveBillMarkAction: (s) => ({ rowId: s.own, mark: 'recurring' }),
   savePartAction: (s) => ({ rowId: s.linked, to: { kind: 'unlink', itemId: s.loan } }),
   newLoanAction: (s) => ({ rowId: s.own, name: 'Lent out', direction: 'lent' }),
   renameRowAction: (s) => ({ rowId: s.own, name: 'Canteen', all: false }),
@@ -219,6 +220,7 @@ function as(viewer: Viewer, name: string): void {
 /** Actions whose form or values above are proven to work, by running them as somebody who may. */
 const PROVEN = [
   'saveNextTimeAction',
+  'saveBillMarkAction',
   'savePartAction',
   'newLoanAction',
   'renameRowAction',

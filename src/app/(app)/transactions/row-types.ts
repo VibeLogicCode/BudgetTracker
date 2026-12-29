@@ -34,6 +34,9 @@ export interface PanelDue {
   label: string;
 }
 
+/** What was said about "Is this store a bill?". */
+export type BillAnswer = 'recurring' | 'not_recurring';
+
 /** Everything the panel shows about one transaction, read for one viewer. */
 export interface PanelData {
   id: number;
@@ -55,9 +58,13 @@ export interface PanelData {
   note: string;
   parts: SplitRow[];
   store: PanelStore | null;
+  /** Whether its store is a bill, or null when the question makes no sense here. */
+  bill: BillAnswer | 'unset' | null;
   /** The amounts "about this much" means for this purchase. */
   about: { minCents: number; maxCents: number };
   links: PanelLink[];
+  /** The loan it pays, when that and no category is what it was filed as. */
+  paysLoan: string | null;
   loans: Named[];
   dues: PanelDue[];
   categories: CategoryLike[];
@@ -74,6 +81,8 @@ export type RowSaved =
       message: string;
       /** What Undo takes back; empty when nothing changed or it cannot be undone. */
       changeIds: number[];
+      /** When it was done, by the server's clock. */
+      at: string;
       row: PanelData | null;
     }
   | { ok: false; error: string };

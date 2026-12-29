@@ -1,13 +1,14 @@
 import { asc, eq } from 'drizzle-orm';
 import { getDb } from '@/db/client';
-import { billInstallments, warrantyItems } from '@/db/schema';
+import { billInstallments, transactions, warrantyItems } from '@/db/schema';
 import { listAttributablePeople } from '@/lib/auth/users';
 import { canActOnOwner, isSelfScoped, ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { listCategories } from '@/lib/categories';
+import { billsFor } from '@/lib/bills-list';
 import { defaultBoundsAround } from '@/lib/categorize/amount-bounds';
 import { buildContext, type CategorizeContext } from '@/lib/categorize/engine';
 import { categoryProblem, storeMemory } from '@/lib/categorize/next-time';
-import { householdRuleFor } from '@/lib/categorize/stores';
+import { billMarkFor, householdRuleFor } from '@/lib/categorize/stores';
 import { dayLabel, daysBetweenIso, todayIso } from '@/lib/dates';
 import { readEnv } from '@/lib/env';
 import { listLoanRows, visibleLoanLinksForTransactions } from '@/lib/loans';
@@ -38,6 +39,7 @@ export function panelData(rowId: number, viewer: Viewer, now: Date): PanelData |
   );
   const imported = importedTransactionIds([rowId]).length > 0;
   const store = selfOnly || row.normalizedMerchant === '' ? null : storeOf(row.normalizedMerchant, ctx);
+  const links = selfOnly ? [] : linksOf(rowId, today, viewer);
 
   return {
     id: row.id,
@@ -56,8 +58,10 @@ export function panelData(rowId: number, viewer: Viewer, now: Date): PanelData |
     note: row.notes ?? '',
     parts,
     store,
+    bill: store === null ? null : billAnswer(row, links, today, viewer, ctx),
     about: defaultBoundsAround(row.amountCents),
-    links: selfOnly ? [] : linksOf(rowId, today, viewer),
+    links,
+    paysLoan: parts.length > 0 || row.isTransfer || hasOwnCategory(row) ? null : (links.find((link) => link.kind === 'loan')?.name ?? null),
     loans: selfOnly
       ? []
       : listLoanRows(today, viewer)
@@ -91,6 +95,20 @@ function storeOf(merchant: string, ctx: CategorizeContext): PanelStore | null {
     nextTime: memory.nextTime,
     switchedFrom: category === undefined ? null : { id: category.id, name: category.name },
   };
+}
+
+/** Filed under a category, not only guessed at or waiting for somebody to look at a new store. */
+function hasOwnCategory(row: TransactionRow): boolean {
+  if (row.categoryId === null || row.source === 'bayes') return false;
+  return getDb().select({ newStore: transactions.newStore }).from(transactions).where(eq(transactions.id, row.id)).get()?.newStore === false;
+}
+
+/** Asked of money spent at a store, unless this purchase already pays a bill or loan that was typed in. */
+function billAnswer(row: TransactionRow, links: readonly PanelLink[], today: string, viewer: Viewer, ctx: CategorizeContext): PanelData['bill'] {
+  if (row.isTransfer || row.amountCents >= 0 || links.length > 0) return null;
+  const merchant = row.normalizedMerchant;
+  if (billsFor({ today, ownerUserId: null, viewer }).paysTypedBill({ id: row.id, merchant })) return null;
+  return billMarkFor(merchant, ctx) ?? 'unset';
 }
 
 function filedBy(row: TransactionRow, waiting: boolean, partCount: number, store: PanelStore | null, ctx: CategorizeContext): string | null {

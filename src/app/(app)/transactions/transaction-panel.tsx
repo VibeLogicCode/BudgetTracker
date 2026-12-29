@@ -82,7 +82,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version }: Transac
     const done = await sent;
     if (done.error !== undefined) return { ok: false, error: done.error };
     const again = await loadPanelAction(rowId);
-    return { ok: true, message: say(done.message ?? ''), changeIds: done.changeIds ?? [], row: 'row' in again ? again.row : null };
+    return { ok: true, message: say(done.message ?? ''), changeIds: done.changeIds ?? [], at: done.at ?? '', row: 'row' in again ? again.row : null };
   }
 
   const name = row?.name ?? title ?? 'Transaction';

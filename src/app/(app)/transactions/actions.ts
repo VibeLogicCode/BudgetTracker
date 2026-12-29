@@ -147,20 +147,21 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
     return { error: UNKNOWN_SPLIT_PERSON_ERROR };
   }
 
+  const at = new Date();
   let changeId: number | null;
   try {
     changeId = getDb().transaction(() => {
       const before = captureBefore({ rowIds: [row.id] });
       setTransactionSplits({ txnId: row.id, parts, userId: user.id });
       const label = `${displayNameOf(row)}: ${parts.length === 0 ? 'no longer split' : `split into ${parts.length} parts`}`;
-      return recordChange({ userId: user.id, kind: 'split', label, before, at: new Date() });
+      return recordChange({ userId: user.id, kind: 'split', label, before, at });
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Could not save the split.' };
   }
 
   revalidateTransactionPages();
-  return { message: parts.length === 0 ? 'Split deleted.' : 'Split saved.', changeIds: changeId === null ? [] : [changeId] };
+  return { message: parts.length === 0 ? 'Split deleted.' : 'Split saved.', changeIds: changeId === null ? [] : [changeId], at: nowIso(at) };
 }
 
 /** Deletes one transaction for good. Who may delete an imported one, and what it was tied to, the library decides. */
@@ -337,7 +338,7 @@ export async function createRulesFromRowAction(_prev: ActionState, formData: For
   if (parsed.value.categoryId !== undefined && purchaseAsks(parsed.value.normalizedMerchant, null, buildContext())) {
     parts.push(ALWAYS_ASK_NO_RULE);
   }
-  return { message: parts.join(' '), changeIds: changeId === null ? [] : [changeId] };
+  return { message: parts.join(' '), changeIds: changeId === null ? [] : [changeId], at: nowIso(at) };
 }
 
 /** `Corner Bistro, $40.00 to $60.00: files as Groceries, person set to Sam`. */

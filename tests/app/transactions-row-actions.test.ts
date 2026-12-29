@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { household, type Household } from '../helpers/ledger';
 import type { SessionUser } from '@/lib/auth/session';
 import { NOT_YOURS_ERROR, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
+import { billsOverview } from '@/lib/bills-list';
+import { setBillMark } from '@/lib/categorize/bill-marks';
+import { upsertRenameRule } from '@/lib/categorize/engine';
 import { setNextTime } from '@/lib/categorize/next-time';
 import { setTransactionSplits } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
@@ -24,12 +27,14 @@ import {
   loadPanelAction,
   newLoanAction,
   renameRowAction,
+  saveBillMarkAction,
   saveNextTimeAction,
   savePartAction,
   saveRowAction,
   saveRowsAction,
   undoAction,
 } from '@/app/(app)/transactions/row-actions';
+import { saveSplitsAction } from '@/app/(app)/transactions/actions';
 import type { PanelData, RowSaved } from '@/app/(app)/transactions/row-types';
 
 const AT = new Date('2026-03-10T14:00:00.000Z');
@@ -64,7 +69,7 @@ async function works(save: () => Promise<RowSaved>, rowId: number) {
   if (!done.ok) throw new Error(done.error);
   const after = h.state();
   expect(after).not.toEqual(before);
-  expect(await undoAction({ changeIds: done.changeIds, rowId })).toMatchObject({ ok: true, message: 'Undone' });
+  expect(await undoAction({ changeIds: done.changeIds, rowId })).toMatchObject({ ok: true, message: expect.stringMatching(/^Undone/) });
   // A category's first lesson leaves an empty training row behind, so only the rows and rules are held to it.
   expect(h.state()).toMatchObject({ rows: before.rows, rules: before.rules });
   const again = await save();
@@ -273,11 +278,21 @@ describe('what a transaction is part of', () => {
   it('a new loan starts from it; it needs a name', async () => {
     const id = h.add('E-TRANSFER RILEY', -20_000);
     expect(await newLoanAction({ rowId: id, name: ' ', direction: 'lent' })).toEqual({ ok: false, error: 'Give the loan a name.' });
-    expect(await newLoanAction({ rowId: id, name: 'Lent to Riley', direction: 'lent' })).toMatchObject({
+    const made = await newLoanAction({ rowId: id, name: 'Lent to Riley', direction: 'lent' });
+    expect(made).toMatchObject({
       ok: true,
-      changeIds: [],
-      row: { links: [{ kind: 'loan', name: 'Lent to Riley' }] },
+      message: 'Saved. Lent to Riley is now under Loans.',
+      changeIds: [expect.any(Number)],
+      row: { waiting: false, paysLoan: 'Lent to Riley', links: [{ kind: 'loan', name: 'Lent to Riley' }] },
     });
+    // Undo takes the purchase out of it. The loan stays, with nothing on it.
+    expect(await undoAction({ changeIds: made.ok ? made.changeIds : [], rowId: id })).toMatchObject({
+      message: 'Undone. It is back in Review.',
+      row: { waiting: true, paysLoan: null, links: [], loans: [{ name: 'Lent to Riley' }] },
+    });
+    const [loan] = (await open(id)).loans;
+    expect(balance(loan?.id as number)).toBe(0);
+    await savePartAction({ rowId: id, to: { kind: 'loan', itemId: loan?.id as number } });
     // A second press makes no second loan.
     const before = h.state();
     expect(await newLoanAction({ rowId: id, name: 'Lent to Riley', direction: 'lent' })).toMatchObject({ ok: false });
@@ -295,6 +310,93 @@ describe('what a transaction is part of', () => {
     await newLoanAction({ rowId: id, name: 'Lunches', direction: 'lent' });
     expect(h.rules()).toEqual(rules);
     expect(h.row(h.importRows(['CORNER BISTRO'])[0] as number)).toMatchObject({ isTransfer: 0 });
+  });
+});
+
+describe('what answers a purchase that waits', () => {
+  it('a split, a loan and a transfer do, each with its change and the time; a payment of a bill does not', async () => {
+    const loan = addItem('loan', 'Car loan', { currentBalanceCents: 500_000 });
+    const hydro = addItem('bill', 'Hydro');
+    const due = addInstallment({ itemId: hydro, dueDate: '2026-03-12', amountCents: 9_000 });
+    const [lent, moved, paid, both] = [1, 2, 3, 4].map(() => h.add('CORNER BISTRO', -9_000)) as [number, number, number, number];
+    const at = '2026-03-10T14:00:00.000Z';
+    const change = [expect.any(Number)];
+    expect(await savePartAction({ rowId: lent, to: { kind: 'loan', itemId: loan } })).toMatchObject({ at, changeIds: change, row: { waiting: false, paysLoan: 'Car loan' } });
+    const toTransfer = await saveRowAction({ rowId: moved, kind: 'transfer' });
+    expect(toTransfer).toMatchObject({ at, changeIds: change, row: { waiting: false, transfer: true } });
+    expect(await savePartAction({ rowId: paid, to: { kind: 'bill', itemId: hydro, installmentId: due } })).toMatchObject({
+      row: { waiting: true, paysLoan: null, links: [{ name: 'Hydro' }] },
+    });
+
+    const form = new FormData();
+    form.set('txnId', String(both));
+    form.set('parts', JSON.stringify([h.category('Groceries'), h.category('Gifts')].map((categoryId) => ({ categoryId, amountCents: -4_500 }))));
+    const split = await saveSplitsAction({}, form);
+    expect(split).toMatchObject({ at, changeIds: change });
+    expect(await open(both)).toMatchObject({ waiting: false, parts: [{}, {}] });
+    // Another purchase there is filed after it. Undo is still only about this one.
+    await saveRowAction({ rowId: h.add('CORNER BISTRO'), categoryId: h.category('Restaurants') });
+    expect(await undoAction({ changeIds: split.changeIds ?? [], rowId: both })).toMatchObject({ message: 'Undone. It is back in Review.', row: { waiting: true, parts: [] } });
+    expect(await undoAction({ changeIds: toTransfer.ok ? toTransfer.changeIds : [], rowId: moved })).toMatchObject({ message: 'Undone. It is back in Review.' });
+  });
+
+  it('a loan on a purchase that has a category says nothing about how it was filed', async () => {
+    const loan = addItem('loan', 'Car loan', { currentBalanceCents: 500_000 });
+    const id = h.add('MAPLE AUTO FIN', -9_000, { categoryId: h.category('Gifts'), source: 'manual' });
+    const done = await savePartAction({ rowId: id, to: { kind: 'loan', itemId: loan } });
+    expect(done).toMatchObject({ row: { paysLoan: null, links: [{ name: 'Car loan' }] } });
+    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: id })).toMatchObject({ message: 'Undone' });
+  });
+});
+
+describe('"Is it a bill?"', () => {
+  const [FIRST, SECOND] = ['STREAMBOX *AB1CD2EF3', 'STREAMBOX *GH4JK5LM6'];
+  const listed = () => billsOverview({ today: '2026-03-10', viewer: h.alex }).everyMonth.map((bill) => bill.name);
+
+  it('answers for the store under every spelling, moves nothing on the purchase, and Undo leaves no answer', async () => {
+    const [a, b] = [h.add(FIRST, -1899), h.add(SECOND, -1899, { date: '2026-02-09' })];
+    expect(await open(a)).toMatchObject({ bill: 'unset', waiting: true });
+    const rows = h.rows();
+    const done = await saveBillMarkAction({ rowId: a, mark: 'recurring' });
+    expect(done).toMatchObject({ ok: true, message: 'Saved. STREAMBOX is now under Bills.', row: { bill: 'recurring', waiting: true } });
+    expect(h.rows()).toEqual(rows);
+    expect((await open(b)).bill).toBe('recurring');
+    expect(listed()).toEqual(['STREAMBOX']);
+    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: a })).toMatchObject({ message: 'Undone', row: { bill: 'unset' } });
+    expect(h.rules()).toEqual([]);
+  });
+
+  it('puts the answer before it back', async () => {
+    const id = h.add(FIRST, -1899);
+    setBillMark({ viewer: h.alex, text: FIRST, mark: 'recurring', label: 'kept', at: AT });
+    const no = await saveBillMarkAction({ rowId: id, mark: 'not_recurring' });
+    expect(no).toMatchObject({ message: 'Saved. STREAMBOX is not counted as a bill.', row: { bill: 'not_recurring' } });
+    expect(listed()).toEqual([]);
+    expect(await undoAction({ changeIds: no.ok ? no.changeIds : [], rowId: id })).toMatchObject({ row: { bill: 'recurring' } });
+    expect(listed()).toEqual(['STREAMBOX']);
+  });
+
+  it('uses the name the panel shows', async () => {
+    const id = h.add(FIRST, -1899);
+    upsertRenameRule({ pattern: FIRST, matchType: 'exact', renameTo: 'Film Club', userId: h.alex.id, actorRole: 'admin', at: AT });
+    expect(await saveBillMarkAction({ rowId: id, mark: 'recurring' })).toMatchObject({ message: 'Saved. Film Club is now under Bills.' });
+  });
+
+  it('is not asked, and not taken, where it makes no sense', async () => {
+    const hydro = addItem('bill', 'Hydro');
+    const due = addInstallment({ itemId: hydro, dueDate: '2026-03-12', amountCents: 9_000 });
+    const paid = h.add('CITY SERVICES', -9_000);
+    await savePartAction({ rowId: paid, to: { kind: 'bill', itemId: hydro, installmentId: due } });
+    // The store's name says it is the bill that is typed in, though nobody tied the two.
+    for (const date of ['2026-01-12', '2026-02-12', '2026-03-09']) h.add('CITY HYDRO', -8_990, { date });
+    const byName = h.add('CITY HYDRO', -8_990, { date: '2025-12-12' });
+    addInstallment({ itemId: hydro, dueDate: '2026-04-12', amountCents: 9_000 });
+    for (const id of [h.add('TO SAVINGS', -900, { isTransfer: true }), h.add('PAYROLL', 90_000), h.add('', -900), paid, byName]) {
+      expect(await open(id)).toMatchObject({ bill: null });
+      expect(await saveBillMarkAction({ rowId: id, mark: 'recurring' })).toMatchObject({ ok: false });
+    }
+    expect(await saveBillMarkAction({ rowId: 99_999, mark: 'recurring' })).toMatchObject({ ok: false });
+    expect(h.rules()).toEqual([]);
   });
 });
 
@@ -339,10 +441,11 @@ describe('who may', () => {
   it('a self-only member sets a category and a note on their own, and nothing else on anything', async () => {
     const { add, riley, sam, row, rules, category } = h;
     const [mine, theirs] = [add('SNACK SHACK', -1000, { person: riley.id }), add('SNACK SHACK', -1000, { person: sam.id })];
+    expect((await open(mine)).bill).toBe('unset');
     const loan = addItem('loan', 'Bike loan', { currentBalanceCents: 5_000, ownerUserId: riley.id });
     as(riley, 'Riley');
     const done = await saveRowAction({ rowId: mine, categoryId: category('Gifts') });
-    expect(done).toMatchObject({ ok: true, row: { categoryId: category('Gifts'), store: null } });
+    expect(done).toMatchObject({ ok: true, row: { categoryId: category('Gifts'), store: null, bill: null, paysLoan: null } });
     expect(await saveRowAction({ rowId: mine, note: 'lunch' })).toMatchObject({ ok: true });
     expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: mine })).toMatchObject({ ok: false });
     expect(rules()).toEqual([]);
@@ -353,6 +456,7 @@ describe('who may', () => {
       await saveRowAction({ rowId: mine, kind: 'transfer' }),
       await saveNextTimeAction({ rowId: mine, nextTime: { mode: 'ask' } }),
       await keepFilingAction(mine),
+      await saveBillMarkAction({ rowId: mine, mark: 'recurring' }),
       await savePartAction({ rowId: mine, to: { kind: 'loan', itemId: loan } }),
       await newLoanAction({ rowId: mine, name: 'Mine', direction: 'lent' }),
       await renameRowAction({ rowId: mine, name: 'Mine', all: false }),

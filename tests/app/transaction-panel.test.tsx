@@ -231,7 +231,7 @@ describe('TransactionPanel', () => {
     pick(part, `loan:${car}`);
     await screen.findByText('Saved. $90.00 came off the balance.');
     press('Undo');
-    await screen.findByText('Undone');
+    await screen.findByText('Undone. It is back in Review.');
     pick(part, 'new');
     for (const kind of ['Bill', 'Warranty']) {
       expect(screen.getByRole('link', { name: kind }).getAttribute('href')).toBe(`/bills/new?kind=${kind.toLowerCase()}&transactionId=${id}`);
@@ -240,8 +240,10 @@ describe('TransactionPanel', () => {
     fireEvent.change(field('Name of the loan'), { target: { value: 'Lent to Riley' } });
     press('Start this loan');
     await screen.findByText('Saved. Lent to Riley is now under Loans.');
-    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(button('Unlink from Lent to Riley')).toBeTruthy();
+    press('Undo');
+    await screen.findByText('Undone. It is back in Review.');
+    expect(within(field(part)).getAllByRole('option').map((one) => one.textContent)).toContain('Lent to Riley');
   });
 
   it('money that came in can only start a loan', async () => {
