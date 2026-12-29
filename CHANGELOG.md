@@ -21,6 +21,30 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+## [2.0.1] - 2026-12-29
+
+Split, loans and bills are easy to find in Review again. No migration.
+
+### Added
+
+- Every purchase in Review has an Edit button. It opens the purchase, with split, bill, loan and
+  everything else in one place.
+- "Is it a bill?" on a purchase. Yes puts the store under Bills from its first charge, No keeps it
+  out. The answer covers every way the bank spells that store.
+
+### Changed
+
+- Split sits beside Category instead of under More.
+- A purchase that is already part of a loan offers your other loans under "Also part of". When it
+  also has parts, a line says that the loan counts the whole amount.
+
+### Fixed
+
+- A purchase you split, linked to a loan, marked as a transfer or filed from its panel stays on the
+  Review page as filed, with Undo. It used to disappear.
+- Starting a loan from a purchase can be undone. The loan stays, and the purchase comes back.
+- A split, a transfer or a loan payment can still be undone after a later answer about its store.
+
 ## [2.0.0] - 2026-12-28
 
 Migration 0035. A redesign of every screen. All your data, rules, budgets, loans and settings carry
