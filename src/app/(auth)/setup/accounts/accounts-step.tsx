@@ -86,7 +86,7 @@ export function AccountsStep({ admin }: { admin: { id: number; name: string } })
                   onClick={() => setRows((current) => current.filter((_, i) => i !== index))}
                   className={buttonClass('text')}
                 >
-                  Remove<span className="sr-only"> account {index + 1}</span>
+                  Remove{' '}<span className="sr-only">account {index + 1}</span>
                 </button>
               ) : null}
             </div>

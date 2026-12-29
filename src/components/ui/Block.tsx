@@ -69,8 +69,8 @@ export function Block({
               <span className="min-w-0">
                 <span id={`${id}-title`} className={`${titleClass} underline-offset-3 group-hover/fold:underline`}>
                   {title}
-                </span>
-                {sub ? <span className={subClass}> {sub}</span> : null}
+                </span>{' '}
+                {sub ? <span className={subClass}>{sub}</span> : null}
               </span>
             </button>
           </Heading>
