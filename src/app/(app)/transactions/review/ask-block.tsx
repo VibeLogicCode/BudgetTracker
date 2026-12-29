@@ -16,7 +16,7 @@ const SHOWN = 25;
 
 /** Date, person, Edit and amount on one line with the answer under them; from 54rem of room, all of it on one. */
 const ROW =
-  'grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 @min-[54rem]:min-h-13 @min-[54rem]:grid-cols-[3.875rem_7.5rem_minmax(0,1fr)_auto_minmax(6rem,auto)] @min-[54rem]:gap-x-3.5';
+  'grid grid-cols-[minmax(0,auto)_minmax(4.75rem,1fr)_auto_minmax(4.25rem,auto)] items-center gap-x-2 gap-y-1 @min-[54rem]:min-h-13 @min-[54rem]:grid-cols-[3.875rem_7.5rem_minmax(0,1fr)_auto_minmax(6rem,auto)] @min-[54rem]:gap-x-3.5';
 
 /** One store that asks, one raised block: its purchases are rows in it and stay in place once filed. */
 export function AskBlock({
@@ -141,7 +141,7 @@ function Purchase({
         }
         className="w-auto max-w-full justify-self-start @min-[54rem]:w-full"
       />
-      <span className="col-start-4 row-start-1 text-right font-semibold tabnum @min-[54rem]:col-start-5">{money(row.amountCents)}</span>
+      <span className="col-start-4 row-start-1 text-right font-semibold whitespace-nowrap tabnum @min-[54rem]:col-start-5">{money(row.amountCents)}</span>
       <div className="col-span-full flex min-w-0 flex-wrap items-center gap-2 @min-[54rem]:col-span-1 @min-[54rem]:col-start-3 @min-[54rem]:row-start-1">
         {filed === null ? (
           <>

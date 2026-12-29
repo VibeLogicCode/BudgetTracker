@@ -29,7 +29,7 @@ function reason(line: ReviewLine, today: string): string {
 
 /** From about 54rem of room, one line with a column for each answer; narrower, the answers go under the store. */
 const COLUMNS =
-  'grid grid-cols-[1.25rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-3.5 @min-[54rem]:grid-cols-[1.25rem_minmax(0,1fr)_6rem_11.5rem_7.5rem_12.25rem] @min-[54rem]:px-4';
+  'grid grid-cols-[1.25rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-3.5 @min-[54rem]:grid-cols-[1.25rem_minmax(0,1fr)_minmax(6rem,auto)_11.5rem_7.5rem_12.25rem] @min-[54rem]:px-4';
 
 /** Stores with one answer each: look the list over, then one button takes them all. */
 export function CheckList({
@@ -244,7 +244,7 @@ const CheckRow = memo(function CheckRow({
           <span className="block text-xs text-muted">{reason(line, today)}</span>
         </span>
       </button>
-      <span className={`col-start-3 row-start-1 text-right font-semibold tabnum ${faded}`}>{money(line.totalCents)}</span>
+      <span className={`col-start-3 row-start-1 text-right font-semibold whitespace-nowrap tabnum ${faded}`}>{money(line.totalCents)}</span>
       <span className={`col-start-2 -ml-2.5 min-w-0 @min-[54rem]:col-start-4 @min-[54rem]:ml-0 ${faded}`}>
         <select
           aria-label={`Category for ${name}`}
@@ -292,8 +292,10 @@ const CheckRow = memo(function CheckRow({
                 className="group/purchase flex min-h-11 w-full flex-wrap content-center items-baseline gap-x-3 text-left text-sm text-muted sm:min-h-7"
               >
                 <span className="tabnum">{dayLabel(row.date, today)}</span>{' '}
-                <span className="ml-auto font-medium text-ink tabnum">{money(row.amountCents)}</span>{' '}
-                <span className="font-medium text-accent-text underline-offset-3 group-hover/purchase:underline">Edit</span>
+                <span className="ml-auto flex gap-x-3 font-medium whitespace-nowrap">
+                  <span className="text-ink tabnum">{money(row.amountCents)}</span>{' '}
+                  <span className="text-accent-text underline-offset-3 group-hover/purchase:underline">Edit</span>
+                </span>
               </button>
             </li>
           ))}
