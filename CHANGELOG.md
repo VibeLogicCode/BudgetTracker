@@ -42,6 +42,7 @@ Split, loans and bills are easy to find in Review again. No migration.
 
 - A purchase you split, linked to a loan, marked as a transfer or filed from its panel stays on the
   Review page as filed, with Undo. It used to disappear.
+- A person you pick in the Review list is kept when you answer that purchase in its panel.
 - Starting a loan from a purchase can be undone. The loan stays, and the purchase comes back.
 - A split, a transfer or a loan payment can still be undone after a later answer about its store.
 
