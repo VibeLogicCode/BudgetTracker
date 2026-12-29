@@ -91,10 +91,10 @@ function Parts({ parts, budget, finished, spentHref, showSavings }: PartsProps) 
 const ROW = 'flex min-h-11 items-center gap-2 border-b border-line sm:min-h-8 sm:border-0';
 const LINK = 'underline-offset-3 hover:text-ink hover:underline';
 
-/** Beside the parts and not one of them: a rule stands where their colours are. */
+/** Beside the parts and not one of them: no colour, and a rule before it where all fit on one line. */
 function BudgetPart({ over, figure }: { over: boolean; figure: string }) {
   return (
-    <Link href={PLACES.budget.href} className={`${ROW} ${LINK} sm:border-l sm:pl-8`}>
+    <Link href={PLACES.budget.href} className={`${ROW} ${LINK} xl:border-l xl:pl-8`}>
       <span>{over ? 'Over budget' : 'Under budget'}</span>{' '}
       <b className={`tabnum font-semibold max-sm:ml-auto ${over ? 'text-negative' : 'text-ink'}`}>{figure}</b>
     </Link>
