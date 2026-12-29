@@ -85,7 +85,9 @@ describe('QuickAddTransaction', () => {
     type('Category', '3');
     add();
     await screen.findByText('Farm stand added.');
-    expect([field('Store or name').value, field(/^Amount/).value, field('Category').value]).toEqual(['', '', '']);
+    await waitFor(() =>
+      expect([field('Store or name').value, field(/^Amount/).value, field('Category').value]).toEqual(['', '', '']),
+    );
   });
 
   it('has a Cancel only where there is something to go back to', () => {

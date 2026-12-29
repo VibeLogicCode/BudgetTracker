@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 
 const root = process.cwd();
 const read = (name: string) => fs.readFileSync(path.join(root, name), 'utf8');
+/** The same with plain line endings, for a check that counts characters: a Windows checkout has CRLF. */
+const readPlain = (name: string) => read(name).replace(/\r\n/g, '\n');
 
 function bash(args: string[]) {
   return spawnSync('bash', args, { cwd: root, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
@@ -921,7 +923,7 @@ describe('docs/INSTALL-SYNOLOGY.md', () => {
 
 describe('README pointer', () => {
   it('points at INSTALL.md near the top', () => {
-    const readme = read('README.md');
+    const readme = readPlain('README.md');
     expect(readme).toContain('INSTALL.md');
     expect(readme.indexOf('INSTALL.md')).toBeLessThan(1500);
   });

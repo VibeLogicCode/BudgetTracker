@@ -433,9 +433,9 @@ describe('v1.27.0 item 1: only an argued list of files may author a merchant rul
         'about from now on. It reaches setNextTime only, and a line with no store behind it is refused.',
     ],
     [
-      'src/app/(app)/bills/mark-actions.ts',
-      'Keep and Not a bill, on a line that names one store and asks whether its charges are a bill: a statement ' +
-        'about that MERCHANT. It reaches setRecurringMarks only, for a merchant the list is asking about right then.',
+      'src/lib/categorize/bill-marks.ts',
+      'Whether a store is a bill, asked by name on the Bills list and in a purchase\'s panel: a statement about ' +
+        'that MERCHANT, in every spelling the bank uses for it. It reaches setRecurringMarks only, and records an Undo.',
     ],
     [
       'src/lib/changes.ts',

@@ -37,7 +37,7 @@ describe('F6: every column header says it is one', () => {
     const offenders: string[] = [];
     for (const file of [...tsxFiles('src/app'), ...tsxFiles('src/components')]) {
       fs.readFileSync(file, 'utf8')
-        .split('\n')
+        .split(/\r?\n/)
         .forEach((line, index) => {
           if (BARE_TH.test(line)) offenders.push(`${file}:${index + 1}`);
         });
