@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { household, type Household } from '../helpers/ledger';
 import type { SessionUser } from '@/lib/auth/session';
@@ -360,7 +360,12 @@ describe('TransactionPanel', () => {
     await screen.findByText('Counts the whole $2,220.00.');
     expect(linked()).toEqual(['Work expensesUnlinkCounts the whole $2,220.00.Only part…']);
 
+    // Newer browsers answer this with a promise, which once took the whole page down.
+    const scrolled = vi.fn(() => Promise.resolve());
+    Element.prototype.scrollIntoView = scrolled as unknown as Element['scrollIntoView'];
+    onTestFinished(() => void Reflect.deleteProperty(Element.prototype, 'scrollIntoView'));
     press('Only part…');
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
     // What was owing, and the keyboard is in it.
     expect(field('How much of it').value).toBe('120.00');
     expect(document.activeElement).toBe(field('How much of it'));
