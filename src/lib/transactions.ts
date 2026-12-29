@@ -528,11 +528,24 @@ function descendantCategoryIds(categoryId: number): number[] {
 }
 
 /**
+ * v2.1.0. The categories a search names: every one whose name holds the words, and, as the Category
+ * filter does, everything in a group whose name does. Archived ones too, for their old purchases.
+ * Compared here and not with LIKE, so % and _ are themselves and accents fold in any case.
+ */
+function categoryIdsNamed(search: string): number[] {
+  const words = search.toUpperCase();
+  const all = getDb().select({ id: categories.id, name: categories.name, parentId: categories.parentId }).from(categories).all();
+  const named = new Set(all.filter((row) => row.name.toUpperCase().includes(words)).map((row) => row.id));
+  return all.filter((row) => named.has(row.id) || (row.parentId !== null && named.has(row.parentId))).map((row) => row.id);
+}
+
+/**
  * "Which rows are in this category?" -- the same question foldRollup (src/lib/budgets.ts) and
  * categoryBreakdown's `parentId ?? categoryId` (src/lib/reports.ts) already answer for a
- * budget total and a report total. This is that answer for the Transactions list: `exact`
- * false matches `categoryId` and its children (descendantCategoryIds above); `exact` true
- * matches `categoryId` alone (see TransactionFilter.categoryExact's own doc comment).
+ * budget total and a report total. This is that answer for the Transactions list, for `ids`: the
+ * Category filter asks with a category and its children (descendantCategoryIds above), or with the
+ * category alone (see TransactionFilter.categoryExact's own doc comment), and the search box with
+ * the categories it names (categoryIdsNamed). One clause, so the two cannot disagree.
  *
  * Split-aware, matching every other total in the app (EFFECTIVE_CATEGORY, src/lib/splits.ts):
  * a transaction with splits is tested on its PARTS' own categories, never on its own
@@ -556,8 +569,7 @@ function descendantCategoryIds(categoryId: number): number[] {
  * v2.1.0: a part that follows its transaction is in the transaction's category. A part on a loan with
  * no category of its own is in none.
  */
-function categoryMatchClause(categoryId: number, exact: boolean, person: SplitPersonScope | null): SQL {
-  const ids = exact ? [categoryId] : descendantCategoryIds(categoryId);
+function categoryMatchClause(ids: number[], person: SplitPersonScope | null): SQL {
   const partPerson = person === null ? sql`` : sql` and ${effectivePersonIs(person)}`;
   const partIn = sql`(${inArray(transactionSplits.categoryId, ids)} or (${PART_FOLLOWS} and ${inArray(transactions.categoryId, ids)}))`;
   return sql`(
@@ -592,7 +604,7 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
   // A row filed by its parts is not uncategorized (UNCATEGORIZED_WHERE).
   if (filter.categoryId === 'uncategorized') clauses.push(UNCATEGORIZED_WHERE);
   else if (typeof filter.categoryId === 'number')
-    clauses.push(categoryMatchClause(filter.categoryId, filter.categoryExact === true, persons[0] ?? null));
+    clauses.push(categoryMatchClause(filter.categoryExact === true ? [filter.categoryId] : descendantCategoryIds(filter.categoryId), persons[0] ?? null));
 
   // v1.13.0 ruling R2. The viewer's own scope is appended AFTER the caller's own person clause,
   // never instead of it: a self viewer who asks for somebody else must get zero rows, not a filter
@@ -639,6 +651,7 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
     // -- the name through the shared description fragment, the note on their own rows -- so a row
     // they reach only through a part is found by its bank text and amount alone.
     const own = ownerScope(viewer);
+    const named = categoryIdsNamed(trimmedSearch);
     const clause = or(
       sql`upper(${transactions.rawDescription}) like ${needle} escape ${LIKE_ESCAPE}`,
       sql`upper(${transactions.normalizedMerchant}) like ${needle} escape ${LIKE_ESCAPE}`,
@@ -653,6 +666,8 @@ function buildWhere(filter: TransactionFilter, viewer: Viewer): SQL | undefined 
         : sql`(${transactions.attributedUserId} = ${own} and upper(coalesce(${transactions.notes}, '')) like ${needle} escape ${LIKE_ESCAPE})`,
       // or() drops `undefined` arms silently (drizzle-orm), so a non-money query adds nothing here.
       amountCents === null ? undefined : sql`abs(${shownAmount}) = ${amountCents}`,
+      // v2.1.0: by category, for the same person the Category filter would ask about.
+      named.length === 0 ? undefined : categoryMatchClause(named, persons[0] ?? null),
     );
     if (clause) clauses.push(clause);
   }

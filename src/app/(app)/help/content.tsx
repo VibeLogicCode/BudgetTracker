@@ -3,7 +3,7 @@ import type { PlaceId } from '@/lib/places';
 /** What each place in the navigation is for. tests/ops/onboarding-coverage.test.ts wants a line for every one. */
 export const PLACE_NOTES: readonly { id: PlaceId; note: string }[] = [
   { id: 'home', note: 'What is left to spend this month, and a short list of what needs you.' },
-  { id: 'transactions', note: 'Every purchase, and what waits for you in Review. Open one to change it.' },
+  { id: 'transactions', note: 'Every purchase, and what waits for you in Review. Search by store, category or amount, and open one to change it.' },
   { id: 'budget', note: 'What you plan to spend, how it is going, and what you are saving for.' },
   { id: 'bills', note: 'What is due and when, what you still owe, and warranties with their receipts.' },
   { id: 'reports', note: 'Where the money went over the months you choose, and what you have and owe.' },

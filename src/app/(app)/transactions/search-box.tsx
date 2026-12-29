@@ -42,12 +42,12 @@ export function SearchBox({ query }: { query: Query }) {
         event.preventDefault();
         if (wanted !== asked) find();
       }}
-      className="w-full max-sm:order-last sm:w-64"
+      className="w-full max-sm:order-last sm:w-72"
     >
       <input
         type="search"
-        aria-label="Search transactions"
-        placeholder="Search store or amount"
+        aria-label="Search store, category or amount"
+        placeholder="Search store, category or amount"
         autoComplete="off"
         maxLength={200}
         value={text}

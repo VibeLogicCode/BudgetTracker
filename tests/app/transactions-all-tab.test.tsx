@@ -247,7 +247,7 @@ describe('filters and search', () => {
   it('searches as it is typed, at once on Enter, and keeps what is typed while the list catches up', async () => {
     vi.useFakeTimers({ now: AT });
     const { again } = await open('account=1');
-    const box = field('Search transactions');
+    const box = field('Search store, category or amount');
     fireEvent.change(box, { target: { value: 'bis' } });
     expect(router.replace).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(300));

@@ -27,6 +27,7 @@ All notable changes to Budget Tracker are recorded here.
   the deposit, pick the loan, press Only part… and type how much. That much comes off the loan and is
   not income, and the rest is filed like any other purchase. In Split…, each part can go to a loan or
   a category.
+- Search under Transactions also finds purchases by category or group: Food finds Groceries too.
 
 ### Changed
 

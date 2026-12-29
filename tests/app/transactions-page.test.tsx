@@ -84,7 +84,7 @@ describe('which tab an address opens', () => {
     expect(screen.queryByRole('table')).toBeNull();
     // Accept is the one filled button there, so Add is a plain one, and there is no list to search.
     expect(screen.queryByRole('button', { name: 'Filter' })).toBeNull();
-    expect(screen.queryByLabelText('Search transactions')).toBeNull();
+    expect(screen.queryByLabelText('Search store, category or amount')).toBeNull();
     expect(screen.getByRole('button', { name: 'Add' })).toBeTruthy();
   });
 
