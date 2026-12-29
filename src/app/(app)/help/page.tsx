@@ -123,6 +123,9 @@ function Household() {
             <b>Pick one by one.</b> Some stores sell all kinds of things. Their purchases are listed one by one, so each can have
             its own category.
           </li>
+          <li>
+            <b>Edit.</b> Opens one purchase, to split it between categories, count it toward a loan, or say its store is a bill.
+          </li>
         </ul>
       </Part>
 

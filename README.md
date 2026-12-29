@@ -179,7 +179,8 @@ after an admin changes somebody's password. Two-step sign-in stays optional, und
    card with no person counts for the account owner.
 4. **Transactions → Review**, answer what the app could not file on its own: choose a category, or
    accept a suggestion. For each store you decide what happens next time: file it the same way, or
-   ask.
+   ask. **Edit** opens one purchase, to split it between categories, count it toward a loan, or say
+   its store is a bill.
 5. **Budget**, set monthly amounts per category, shared or per person. An amount you set in March
    applies to March and every month after it until you change it again. Categories with enough
    history also show a suggested amount. **Goals** is its second tab: log money you set aside and
