@@ -36,6 +36,10 @@ export interface TransactionPanelProps {
   version?: unknown;
   /** Changes the list has taken back itself, so the panel's foot stops offering their Undo. */
   undone?: ReadonlySet<number>;
+  /** Who was picked for it in the list and is not saved yet. Shown here, and saved with the first answer given. */
+  person?: number | null;
+  /** Another person was saved here, so the list's pick is over; or that was undone, and this is the pick again. */
+  onPerson?: (person: number | null | undefined) => void;
 }
 
 /**
@@ -50,18 +54,21 @@ export function TransactionPanel(props: TransactionPanelProps) {
 
 type Said = { kind: 'saving' } | { kind: 'saved'; message: string; changeIds: number[] } | { kind: 'error'; message: string } | null;
 
-function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }: TransactionPanelProps) {
+function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, person, onPerson }: TransactionPanelProps) {
   const [row, setRow] = useState<PanelData | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [said, setSaid] = useState<Said>(null);
   const [dialog, setDialog] = useState<'split' | 'delete' | null>(null);
-  // Only the newest answer is shown when two saves overlap.
-  const turn = useRef(0);
+  // Only the newest answer is shown when two overlap. A save always gets its answer shown, also when
+  // the row is read again meanwhile; what was read before a save is out of date after it.
+  const reads = useRef(0);
+  const saves = useRef(0);
 
   const load = useCallback(async () => {
-    const mine = ++turn.current;
+    const mine = ++reads.current;
+    const since = saves.current;
     const loaded = await loadPanelAction(rowId).catch(() => ({ error: 'Could not load this one. The app may be busy.' }));
-    if (mine !== turn.current) return;
+    if (mine !== reads.current || since !== saves.current) return;
     if ('error' in loaded) setFailed(loaded.error);
     else {
       setFailed(null);
@@ -79,24 +86,56 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
     wasSplit.current = split;
   }, [split]);
 
-  /** Shows the choice at once, saves it, and puts the old one back if it was refused. */
-  async function save(send: () => Promise<RowSaved>, choice: Partial<PanelData> = {}) {
-    const mine = ++turn.current;
+  // The list's pick stands in for the person until one is saved here. Another pick there counts again.
+  const [replaced, setReplaced] = useState(false);
+  const [picked, setPicked] = useState(person);
+  if (picked !== person) {
+    setPicked(person);
+    setReplaced(false);
+  }
+  const drafted = row?.waiting === true && !row.selfOnly && !replaced ? person : undefined;
+  const nameOf = (personId: number | null) => row?.people.find((one) => one.id === personId)?.name ?? null;
+  const asPerson = (personId: number | null) => ({ personId, personName: nameOf(personId) });
+  const withPerson = drafted === undefined ? {} : { personId: drafted };
+  const shown = row === null || drafted === undefined ? row : { ...row, ...asPerson(drafted) };
+  /** The save that took the place of the list's pick, for its Undo. */
+  const tookOver = useRef<{ changeIds: readonly number[]; person: number | null } | null>(null);
+
+  /** Shows the choice at once, saves it, and puts the old one back if it was refused. Gives the changes it made, or null. */
+  async function save(send: () => Promise<RowSaved>, choice: Partial<PanelData> = {}): Promise<readonly number[] | null> {
+    const mine = ++saves.current;
     const before = row;
     setRow((now) => (now === null ? null : { ...now, ...choice }));
     setSaid({ kind: 'saving' });
     const done = await send().catch(() => ({ ok: false as const, error: NO_ANSWER }));
     if (done.ok) onChanged?.(done, before);
-    if (mine !== turn.current) return;
+    if (mine !== saves.current) return done.ok ? done.changeIds : null;
     if (!done.ok) {
       setRow(before);
       setSaid({ kind: 'error', message: done.error });
-      return;
+      return null;
     }
     if (done.row !== null) setRow(done.row);
     setSaid({ kind: 'saved', message: done.message, changeIds: done.changeIds });
+    return done.changeIds;
   }
   const edit = (change: Omit<RowEditInput, 'rowId'>, choice: Partial<PanelData>) => save(() => saveRowAction({ rowId, ...change }), choice);
+
+  async function pickPerson(personId: number | null) {
+    setReplaced(drafted !== undefined);
+    const changeIds = await edit({ personId }, asPerson(personId));
+    if (changeIds === null) setReplaced(false);
+    else if (drafted !== undefined) {
+      tookOver.current = { changeIds, person: drafted };
+      onPerson?.(undefined);
+    }
+  }
+
+  async function undo(changeIds: number[]) {
+    const from = tookOver.current;
+    const done = await save(() => undoAction({ changeIds, rowId }));
+    if (done !== null && from !== null && changeIds.some((id) => from.changeIds.includes(id))) onPerson?.(from.person);
+  }
 
   /** The form actions answer with a sentence, so the transaction is read again after them. */
   async function form(sent: Promise<ActionState>, say: (message: string) => string = () => 'Saved'): Promise<RowSaved> {
@@ -112,14 +151,14 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
       <Footer
         row={row}
         said={said?.kind === 'saved' && said.changeIds.some((id) => undone?.has(id)) ? null : said}
-        onUndo={(changeIds) => void save(() => undoAction({ changeIds, rowId }))}
+        onUndo={(changeIds) => void undo(changeIds)}
         onDelete={() => setDialog('delete')}
       />
     );
   return (
     <>
       <DetailPanel open title={name} onClose={onClose} footer={footer}>
-        {row === null ? (
+        {shown === null ? (
           failed === null ? (
             <p role="status" className="text-sm text-muted">
               Loading…
@@ -133,16 +172,19 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
             </div>
           )
         ) : (
-          fields(row)
+          fields(shown)
         )}
       </DetailPanel>
-      {row !== null && dialog === 'split' ? (
+      {shown !== null && dialog === 'split' ? (
         <SplitDialog
-          target={{ id: row.id, merchant: row.name, date: row.day, amountCents: row.amountCents, personName: row.personName }}
-          existing={row.parts}
-          categories={row.categories}
-          people={row.people}
-          action={(sent) => void save(() => form(saveSplitsAction({}, sent)))}
+          target={{ id: shown.id, merchant: shown.name, date: shown.day, amountCents: shown.amountCents, personName: shown.personName }}
+          existing={shown.parts}
+          categories={shown.categories}
+          people={shown.people}
+          action={(sent) => {
+            if (drafted !== undefined) sent.set('personId', drafted === null ? 'household' : String(drafted));
+            void save(() => form(saveSplitsAction({}, sent)));
+          }}
           onClose={() => setDialog(null)}
         />
       ) : null}
@@ -175,7 +217,11 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
           <CategoryField
             row={row}
             button={splitButton}
-            onPick={(categoryId) => void edit({ categoryId }, { categoryId, waiting: categoryId === null })}
+            onPick={(categoryId) =>
+              void (categoryId === null
+                ? edit({ categoryId }, { categoryId, waiting: true })
+                : edit({ categoryId, ...withPerson }, { categoryId, waiting: false, personId: row.personId, personName: row.personName }))
+            }
             onSplit={() => setDialog('split')}
           />
         )}
@@ -194,13 +240,13 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
           <>
             <PersonField
               row={row}
-              onPick={(personId) => void edit({ personId }, { personId, personName: row.people.find((one) => one.id === personId)?.name ?? null })}
+              onPick={(personId) => void pickPerson(personId)}
             />
-            {split ? null : <KindField row={row} onPick={(kind) => void edit({ kind }, { transfer: kind === 'transfer' })} />}
+            {split ? null : <KindField row={row} onPick={(kind) => void edit({ kind, ...withPerson }, { transfer: kind === 'transfer' })} />}
             <PartOfField
               row={row}
-              onPick={(to) => void save(() => savePartAction({ rowId, to }))}
-              onNewLoan={(loan, direction) => void save(() => newLoanAction({ rowId, name: loan, direction }))}
+              onPick={(to) => void save(() => savePartAction({ rowId, to, ...(to.kind === 'loan' ? withPerson : {}) }))}
+              onNewLoan={(loan, direction) => void save(() => newLoanAction({ rowId, name: loan, direction, ...withPerson }))}
             />
           </>
         )}
@@ -220,6 +266,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone }:
 }
 
 function Footer({ row, said, onUndo, onDelete }: { row: PanelData; said: Said; onUndo: (changeIds: number[]) => void; onDelete: () => void }) {
+  const words = useRef<HTMLDivElement | null>(null);
   const more: ActionMenuItem[] = [
     ...(row.store === null
       ? []
@@ -228,7 +275,7 @@ function Footer({ row, said, onUndo, onDelete }: { row: PanelData; said: Said; o
   ];
   return (
     <div className="flex items-center gap-3">
-      <div className="min-w-0 flex-1">
+      <div ref={words} tabIndex={-1} className="min-w-0 flex-1 outline-none">
         {/* Always here, so a screen reader hears its words change. */}
         <p role="status" className={said?.kind === 'saved' ? 'text-positive' : 'text-muted'}>
           {said === null ? 'Changes save right away' : said.kind === 'saving' ? 'Saving…' : said.kind === 'saved' ? said.message : ''}
@@ -240,7 +287,15 @@ function Footer({ row, said, onUndo, onDelete }: { row: PanelData; said: Said; o
         ) : null}
       </div>
       {said?.kind === 'saved' && said.changeIds.length > 0 ? (
-        <button type="button" onClick={() => onUndo(said.changeIds)} className={buttonClass('text', 'sm', 'shrink-0')}>
+        <button
+          type="button"
+          onClick={() => {
+            // It goes away with the press; the keyboard stays at the words that say what came of it.
+            words.current?.focus();
+            onUndo(said.changeIds);
+          }}
+          className={buttonClass('text', 'sm', 'shrink-0')}
+        >
           Undo
         </button>
       ) : null}

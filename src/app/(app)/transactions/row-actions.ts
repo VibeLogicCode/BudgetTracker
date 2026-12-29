@@ -19,8 +19,8 @@ import {
 } from '@/lib/loans';
 import { nowIso } from '@/lib/clock';
 import { pickForRows } from '@/lib/pick-rows';
-import { editRows, NO_EDIT_ERROR, waitingAmong } from '@/lib/row-edits';
-import { displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
+import { editProblem, editRows, NO_EDIT_ERROR } from '@/lib/row-edits';
+import { bulkSetAttribution, displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
 import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
 import { errorText, z } from '@/lib/zod';
@@ -72,6 +72,14 @@ function together<T>(work: () => T, fallback: string): T | { error: string } {
   }
 }
 
+/** The person that goes with an answer: picked in the list first, and saved with it. */
+function withPerson(user: SessionUser, rowId: number, personId: number | null | undefined, at: Date): void {
+  if (personId === undefined) return;
+  const problem = editProblem(user, { personId });
+  if (problem !== null) throw new Refused(problem);
+  bulkSetAttribution([rowId], personId, at);
+}
+
 function named(row: Pick<TransactionRow, 'rawDescription' | 'displayDescription'>): string {
   return displayNameOf(row) || 'No name';
 }
@@ -103,7 +111,7 @@ export async function saveRowAction(input: RowEditInput): Promise<RowSaved> {
 
   // One that waits is answered as Review answers it, so its store remembers.
   if (categoryId !== undefined) {
-    const done = pickForRows({ viewer: user, rowIds: [rowId], pick: { categoryId }, at });
+    const done = pickForRows({ viewer: user, rowIds: [rowId], pick: { categoryId, ...rest }, at });
     if (!done.ok) return done;
     return done.skipped > 0 ? no(SPLIT_OR_TRANSFER_ERROR) : saved(user, rowId, at, done.changeIds);
   }
@@ -168,15 +176,16 @@ const partInput = z.object({
     z.object({ kind: z.literal('bill'), itemId: id, installmentId: id }),
     z.object({ kind: z.literal('unlink'), itemId: id }),
   ]),
+  personId: id.nullable().optional(),
 });
 
 /** Says which loan or bill a transaction pays, or that it pays none. */
-export async function savePartAction(input: { rowId: number; to: PartOf }): Promise<RowSaved> {
+export async function savePartAction(input: { rowId: number; to: PartOf; personId?: number | null }): Promise<RowSaved> {
   const user = await adult();
   if ('error' in user) return no(user.error);
   const parsed = partInput.safeParse(input);
   if (!parsed.success) return no(INVALID_ERROR);
-  const { rowId, to } = parsed.data;
+  const { rowId, to, personId } = parsed.data;
   const row = getTransaction(rowId, user);
   if (row === null) return no(GONE_ERROR);
   const item = getWarrantyItem(to.itemId, user);
@@ -185,6 +194,7 @@ export async function savePartAction(input: { rowId: number; to: PartOf }): Prom
 
   const done = together(() => {
     const before = captureBefore({ rowIds: [rowId] });
+    withPerson(user, rowId, personId, at);
     let message = 'Saved';
     if (to.kind === 'unlink') {
       if (!unlinkItemTransaction(to.itemId, rowId, user)) throw new Refused('That link is already gone.');
@@ -219,6 +229,7 @@ const loanInput = z.object({
   rowId: id,
   name: z.string().trim().min(1, 'Give the loan a name.').max(80, 'Keep the loan name under 80 characters.'),
   direction: z.enum(LOAN_DIRECTIONS),
+  personId: id.nullable().optional(),
 });
 
 /** Starts a loan with this transaction as its first entry. Undo or Unlink takes the transaction out again; the loan stays. */
@@ -227,12 +238,14 @@ export async function newLoanAction(input: z.infer<typeof loanInput>): Promise<R
   if ('error' in user) return no(user.error);
   const parsed = loanInput.safeParse(input);
   if (!parsed.success) return no(parsed.error.issues[0]?.message ?? INVALID_ERROR);
-  const { rowId, name, direction } = parsed.data;
+  const { rowId, name, direction, personId } = parsed.data;
   const row = getTransaction(rowId, user);
   if (row === null) return no(GONE_ERROR);
   const at = new Date();
   const done = together(() => {
     const before = captureBefore({ rowIds: [rowId] });
+    // First, because a loan belongs to the person of the purchase it starts from.
+    withPerson(user, rowId, personId, at);
     const made = createLoanFromTransaction({ txnId: rowId, name, direction, at }, user);
     const label = `${named(row)}: part of ${made.name}`;
     return { name: made.name, changeId: recordChange({ userId: user.id, kind: 'part_of', label, before, at }) };
@@ -283,12 +296,11 @@ export async function undoAction(input: { changeIds: number[]; rowId: number | n
   if (!parsed.success) return no(INVALID_ERROR);
   const { changeIds, rowId } = parsed.data;
   const at = new Date();
-  const waits = () => rowId !== null && waitingAmong([rowId]).has(rowId);
-  const waited = waits();
   const done = undoChanges({ viewer: user, changeIds, now: at });
   if (!done.ok) return done;
   revalidateTransactionPages();
-  const message = !waited && waits() ? 'Undone. It is back in Review.' : 'Undone';
+  // A self-only member has no Review for it to be back in.
+  const message = rowId !== null && done.back.includes(rowId) && !isSelfScoped(user) ? 'Undone. It is back in Review.' : 'Undone.';
   return { ok: true, message, changeIds: [], at: nowIso(at), row: rowId === null ? null : panelData(rowId, user, at) };
 }
 

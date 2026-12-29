@@ -5,7 +5,8 @@ import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import type { SessionUser } from '@/lib/auth/session';
 import { SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { recordMerchantSuggestion } from '@/lib/ai/suggestions';
-import { UNKNOWN_CATEGORY_ERROR } from '@/lib/categorize/next-time';
+import { upsertRenameRule } from '@/lib/categorize/engine';
+import { setNextTime, UNKNOWN_CATEGORY_ERROR } from '@/lib/categorize/next-time';
 import { UNDO_EXPIRED_ERROR, UNDO_MINUTES, UNDO_NOTHING_ERROR, UNDO_STALE_ERROR } from '@/lib/changes';
 import { recordSetAside } from '@/lib/import/set-aside';
 import { reviewStores } from '@/lib/review';
@@ -35,6 +36,7 @@ import {
   undoDeleteOneAction,
   undoKeepBothAction,
   undoNotATransferAction,
+  storeAnswersAction,
   undoReviewAction,
 } from '@/app/(app)/transactions/review/review-actions';
 import { UNDO_FOR_MS, type Filed } from '@/app/(app)/transactions/review/types';
@@ -148,6 +150,24 @@ describe('filing from Review', () => {
   });
 });
 
+describe('what a store does next time', () => {
+  it('is said for each purchase as it is now, also after the store got a new name', async () => {
+    const { alex, add, category } = start();
+    const [bistro, lake, market] = [add('CORNER BISTRO'), add('LAKE OUTFITTERS'), add('CORNER MARKET')];
+    const gifts = category('Gifts');
+    setNextTime({ viewer: alex, normalizedMerchant: 'LAKE OUTFITTERS', nextTime: { mode: 'file', categoryId: gifts }, at: NOW });
+    setNextTime({ viewer: alex, normalizedMerchant: 'CORNER MARKET', nextTime: { mode: 'ask' }, at: NOW });
+    const rowIds = [bistro, lake, market];
+    const said = { nextTimes: { [bistro]: null, [lake]: gifts, [market]: 'ask' } };
+    vi.mocked(revalidatePath).mockClear();
+    expect(await storeAnswersAction({ rowIds })).toEqual(said);
+    upsertRenameRule({ pattern: 'LAKE OUTFITTERS', matchType: 'exact', renameTo: 'Lake Shop', userId: alex.id, actorRole: 'admin', at: NOW });
+    expect(await storeAnswersAction({ rowIds })).toEqual(said);
+    expect(await storeAnswersAction({ rowIds: [] })).toEqual({ error: 'Invalid request.' });
+    expect(pages()).toEqual([]);
+  });
+});
+
 describe('taking it back', () => {
   it('undoes everything one press filed, with the person and the store set since', async () => {
     const { sam, add, state, category } = start();
@@ -167,7 +187,10 @@ describe('taking it back', () => {
     const after = state();
     expect(await undoReviewAction({ changeIds, withLater: false })).toEqual({ error: UNDO_STALE_ERROR });
     expect(state()).toEqual(after);
-    expect(await undoReviewAction({ changeIds, withLater: true })).toEqual({ at: NOW.toISOString() });
+    const done = await undoReviewAction({ changeIds, withLater: true });
+    expect(done).toEqual({ at: NOW.toISOString(), undone: expect.arrayContaining(changeIds), back: 2 });
+    // The person and the store's answer are the two that went with them.
+    expect('undone' in done && done.undone).toHaveLength(4);
     expect(state()).toEqual(before);
     expect(await undoReviewAction({ changeIds, withLater: true })).toEqual({ error: UNDO_NOTHING_ERROR });
   });
@@ -245,6 +268,7 @@ describe('who may', () => {
     () => setReviewPersonAction({ rowIds: [id], personId: null }),
     () => setReviewNextTimeAction({ storeKey: 'CORNER BISTRO', nextTime: { mode: 'ask' as const } }),
     () => recentChangesAction(),
+    () => storeAnswersAction({ rowIds: [id] }),
     () => undoNotATransferAction({ outId: id, inId: id + 1 }),
     () => undoKeepBothAction({ setAsideId: 1 }),
     () => undoDeleteOneAction({ setAsideId: 1 }),

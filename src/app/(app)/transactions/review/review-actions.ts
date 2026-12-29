@@ -4,19 +4,19 @@ import { headers } from 'next/headers';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser, type SessionUser } from '@/lib/auth/session';
 import { isSelfScoped, SELF_ONLY_ERROR } from '@/lib/auth/viewer';
-import { setNextTime } from '@/lib/categorize/next-time';
+import { setNextTime, storeMemory } from '@/lib/categorize/next-time';
 import { recentChanges, undoChanges } from '@/lib/changes';
 import { nowIso } from '@/lib/clock';
 import { undoDismissSetAsideRow, undoReleaseSetAsideRow } from '@/lib/import/set-aside';
 import { fileReview, type FileItem } from '@/lib/review';
-import { editRows } from '@/lib/row-edits';
+import { editRows, rowsToEdit } from '@/lib/row-edits';
 import { undoDismissTransferPair } from '@/lib/transfer-pairs';
 import { z } from '@/lib/zod';
 import { revalidateTransactionPages } from '../revalidate';
-import { NO_STORE_KEY, type Done, type Filed, type RecentChange, type Refused } from './types';
+import { NO_STORE_KEY, type Done, type Filed, type RecentChange, type Refused, type StoreAnswers, type Undone } from './types';
 
 /**
- * What the Review tab asks the server to do. Every one but the last reads the pages again whatever
+ * What the Review tab asks the server to do. Every one that writes reads the pages again whatever
  * the answer: a refusal nearly always means the list on screen is behind.
  */
 const INVALID: Refused = { error: 'Invalid request.' };
@@ -45,6 +45,7 @@ const fileSchema = z.object({
 const undoSchema = z.object({ changeIds: ids(MAX_CHANGES), withLater: z.boolean() });
 const pairSchema = z.object({ outId: id, inId: id });
 const heldSchema = z.object({ setAsideId: id });
+const rowsSchema = z.object({ rowIds: ids(MAX_ROWS) });
 const peopleSchema = z.object({ rowIds: ids(MAX_ROWS), personId: id.nullable() });
 const nextTimeSchema = z.object({
   storeKey: z
@@ -85,7 +86,7 @@ export async function fileReviewAction(input: { items: FileItem[] }): Promise<Fi
 }
 
 /** All of these or none. `withLater` also takes back what the same person did to them since. */
-export async function undoReviewAction(input: { changeIds: number[]; withLater: boolean }): Promise<Done | Refused> {
+export async function undoReviewAction(input: { changeIds: number[]; withLater: boolean }): Promise<Undone | Refused> {
   const who = await reviewer();
   if ('error' in who) return who;
   const parsed = undoSchema.safeParse(input);
@@ -94,7 +95,7 @@ export async function undoReviewAction(input: { changeIds: number[]; withLater: 
   const at = new Date();
   const result = undoChanges({ viewer: who.user, ...parsed.data, now: at });
   revalidateTransactionPages();
-  return result.ok ? { at: nowIso(at) } : { error: result.error };
+  return result.ok ? { at: nowIso(at), undone: result.changeIds, back: result.back.length } : { error: result.error };
 }
 
 /** Takes back "No" on a possible transfer. */
@@ -163,6 +164,23 @@ export async function setReviewNextTimeAction(input: {
   const result = setNextTime({ viewer: who.user, normalizedMerchant: storeKey, nextTime, at: new Date() });
   revalidateTransactionPages();
   return result.ok ? {} : { error: result.error };
+}
+
+/** What the stores of these purchases do next time, as it is now. Asked by purchase, since a new name can change a store's key. */
+export async function storeAnswersAction(input: { rowIds: number[] }): Promise<StoreAnswers | Refused> {
+  const who = await reviewer();
+  if ('error' in who) return who;
+  const parsed = rowsSchema.safeParse(input);
+  if (!parsed.success) return INVALID;
+
+  const rows = rowsToEdit(parsed.data.rowIds);
+  const memory = storeMemory(rows.map((row) => row.merchant));
+  const nextTimes: StoreAnswers['nextTimes'] = {};
+  for (const row of rows) {
+    const next = memory.get(row.merchant)?.nextTime;
+    nextTimes[row.id] = next === undefined || next.mode === 'unset' ? null : next.mode === 'ask' ? 'ask' : next.categoryId;
+  }
+  return { nextTimes };
 }
 
 /** What the signed-in person changed in the last 30 days, newest first. */

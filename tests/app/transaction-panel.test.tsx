@@ -61,7 +61,7 @@ async function savesAndUndoes(change: () => void, after: () => void, before: () 
   await screen.findByText(/^Saved/);
   after();
   press('Undo');
-  await screen.findByText('Undone');
+  await screen.findByText('Undone.');
   before();
 }
 
@@ -238,7 +238,7 @@ describe('TransactionPanel', () => {
     expect(pressed('Is STREAMBOX a bill?')).toEqual(answers(true, false));
     expect(screen.queryByText(hint)).toBeNull();
     press('Undo');
-    await screen.findByText('Undone');
+    await screen.findByText('Undone.');
     undecided();
     press('Not a bill');
     await screen.findByText('Saved. STREAMBOX is not counted as a bill.');
@@ -265,6 +265,18 @@ describe('TransactionPanel', () => {
     rerender(<TransactionPanel rowId={id} onClose={() => {}} undone={new Set([changeId])} />);
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(screen.getByText('Changes save right away')).toBeTruthy();
+  });
+
+  it('says what came of a save, also when the list has it read again meanwhile', async () => {
+    const id = h.add('CORNER BISTRO');
+    const { rerender } = await open(id, { version: 0 });
+    pick('Category', h.category('Gifts'));
+    rerender(<TransactionPanel rowId={id} onClose={() => {}} version={1} />);
+    await waitFor(() => expect(h.row(id).categoryId).toBe(h.category('Gifts')));
+    await screen.findByText('Saved');
+    expect(screen.queryByText('Saving…')).toBeNull();
+    expect(button('Undo')).toBeTruthy();
+    expect(field('Category').value).toBe(String(h.category('Gifts')));
   });
 
   it('part of a bill, then unlinked; a loan; or a new loan', async () => {
@@ -419,7 +431,7 @@ describe('TransactionPanel', () => {
     await screen.findByText('Saved');
     expect(row(id).categoryId).toBe(category('Gifts'));
     press('Undo');
-    await screen.findByText('Undone');
+    await screen.findByText('Undone.');
     expect(row(id).categoryId).toBe(category('Groceries'));
   });
 });

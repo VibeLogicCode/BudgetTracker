@@ -26,6 +26,7 @@ import { dismissSetAsideRow, releaseSetAsideRow } from '@/lib/import/set-aside';
 import { formatCents, parseAmountToCents } from '@/lib/money';
 import { getSplits, setTransactionSplits, UNKNOWN_SPLIT_PERSON_ERROR } from '@/lib/splits';
 import {
+  bulkSetAttribution,
   createManualTransaction,
   deleteTransaction,
   displayNameOf,
@@ -108,7 +109,8 @@ const splitPartsSchema = z.array(splitPartSchema).max(MAX_SPLIT_PARTS);
 
 /**
  * Saves the parts of a split, or none to take the split away. The library decides what a split may
- * be, and its own sentence goes back, since a person needs it to fix the form.
+ * be, and its own sentence goes back, since a person needs it to fix the form. `personId`, a person
+ * or `household`, is who the whole purchase is for, when that was picked before it was split.
  */
 export async function saveSplitsAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
@@ -121,6 +123,9 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
   const row = getTransaction(txnIdParsed.data, user);
   if (row === null) return { error: 'That transaction no longer exists.' };
   const existing = getSplits(txnIdParsed.data);
+  const personParsed = z.union([z.literal('household'), z.coerce.number().int().positive()]).optional().safeParse(formData.get('personId') ?? undefined);
+  if (!personParsed.success) return { error: 'Invalid request.' };
+  const personId = personParsed.data === 'household' ? null : personParsed.data;
 
   let rawParts: unknown;
   try {
@@ -146,12 +151,14 @@ export async function saveSplitsAction(_prev: ActionState, formData: FormData): 
   if (parts.some((part) => typeof part.person === 'number' && !allowed.has(part.person))) {
     return { error: UNKNOWN_SPLIT_PERSON_ERROR };
   }
+  if (typeof personId === 'number' && !allowed.has(personId)) return { error: UNKNOWN_SPLIT_PERSON_ERROR };
 
   const at = new Date();
   let changeId: number | null;
   try {
     changeId = getDb().transaction(() => {
       const before = captureBefore({ rowIds: [row.id] });
+      if (personId !== undefined) bulkSetAttribution([row.id], personId, at);
       setTransactionSplits({ txnId: row.id, parts, userId: user.id });
       const label = `${displayNameOf(row)}: ${parts.length === 0 ? 'no longer split' : `split into ${parts.length} parts`}`;
       return recordChange({ userId: user.id, kind: 'split', label, before, at });

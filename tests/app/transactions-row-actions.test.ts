@@ -96,6 +96,9 @@ function addItem(kind: 'loan' | 'bill', name: string, over: { currentBalanceCent
   });
 }
 
+const balance = (itemId: number) =>
+  (h.t.sqlite.prepare('select current_balance_cents as c from warranty_items where id = ?').get(itemId) as { c: number }).c;
+
 describe('opening one transaction', () => {
   it('reads what it is, what its store does next time, and what it can be part of', async () => {
     const { add, category, alex, sam } = h;
@@ -234,9 +237,6 @@ describe('a new name for the whole store', () => {
 });
 
 describe('what a transaction is part of', () => {
-  const balance = (itemId: number) =>
-    (h.t.sqlite.prepare('select current_balance_cents as c from warranty_items where id = ?').get(itemId) as { c: number }).c;
-
   it('a loan: the balance moves, is said, and comes back with Undo', async () => {
     const loan = addItem('loan', 'Car loan', { currentBalanceCents: 500_000 });
     const id = h.add('MAPLE AUTO FIN', -41_200);
@@ -345,7 +345,40 @@ describe('what answers a purchase that waits', () => {
     const id = h.add('MAPLE AUTO FIN', -9_000, { categoryId: h.category('Gifts'), source: 'manual' });
     const done = await savePartAction({ rowId: id, to: { kind: 'loan', itemId: loan } });
     expect(done).toMatchObject({ row: { paysLoan: null, links: [{ name: 'Car loan' }] } });
-    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: id })).toMatchObject({ message: 'Undone' });
+    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: id })).toMatchObject({ message: 'Undone.' });
+  });
+
+  it('the person picked first goes with a category, a loan, a new loan and a split, and refuses somebody who is not here', async () => {
+    const loan = addItem('loan', 'Car loan', { currentBalanceCents: 500_000 });
+    const [gifts, groceries] = [h.category('Gifts'), h.category('Groceries')];
+    const split = async (rowId: number, personId: number) => {
+      const form = new FormData();
+      const parts = [
+        { categoryId: gifts, amountCents: -500 },
+        { categoryId: groceries, amountCents: -400 },
+      ];
+      for (const [name, value] of Object.entries({ txnId: rowId, parts: JSON.stringify(parts), personId })) form.set(name, String(value));
+      const { error, changeIds } = await saveSplitsAction({}, form);
+      return { ok: error === undefined, changeIds: changeIds ?? [] };
+    };
+    const answers = [
+      (rowId: number, personId: number) => saveRowAction({ rowId, categoryId: gifts, personId }),
+      (rowId: number, personId: number) => saveRowAction({ rowId, kind: 'transfer', personId }),
+      (rowId: number, personId: number) => savePartAction({ rowId, to: { kind: 'loan', itemId: loan }, personId }),
+      (rowId: number, personId: number) => newLoanAction({ rowId, name: 'Lunches', direction: 'lent', personId }),
+      split,
+    ];
+    for (const answer of answers) {
+      const rowId = h.add('CORNER BISTRO', -900);
+      const before = [h.row(rowId), balance(loan)];
+      expect(await answer(rowId, 99_999)).toMatchObject({ ok: false });
+      expect([h.row(rowId), balance(loan)]).toEqual(before);
+      const done = await answer(rowId, h.sam.id);
+      expect(done).toMatchObject({ ok: true, changeIds: [expect.any(Number)] });
+      expect(h.row(rowId).person).toBe(h.sam.id);
+      expect(await undoAction({ changeIds: 'changeIds' in done ? done.changeIds : [], rowId })).toMatchObject({ message: 'Undone. It is back in Review.' });
+      expect([h.row(rowId), balance(loan)]).toEqual(before);
+    }
   });
 });
 
@@ -362,7 +395,7 @@ describe('"Is it a bill?"', () => {
     expect(h.rows()).toEqual(rows);
     expect((await open(b)).bill).toBe('recurring');
     expect(listed()).toEqual(['STREAMBOX']);
-    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: a })).toMatchObject({ message: 'Undone', row: { bill: 'unset' } });
+    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: a })).toMatchObject({ message: 'Undone.', row: { bill: 'unset' } });
     expect(h.rules()).toEqual([]);
   });
 
@@ -446,6 +479,9 @@ describe('who may', () => {
     as(riley, 'Riley');
     const done = await saveRowAction({ rowId: mine, categoryId: category('Gifts') });
     expect(done).toMatchObject({ ok: true, row: { categoryId: category('Gifts'), store: null, bill: null, paysLoan: null } });
+    // It waits again, but not anywhere they can see.
+    expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: mine })).toMatchObject({ ok: true, message: 'Undone.', row: { waiting: true } });
+    expect(await saveRowAction({ rowId: mine, categoryId: category('Gifts') })).toMatchObject({ ok: true });
     expect(await saveRowAction({ rowId: mine, note: 'lunch' })).toMatchObject({ ok: true });
     expect(await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: mine })).toMatchObject({ ok: false });
     expect(rules()).toEqual([]);

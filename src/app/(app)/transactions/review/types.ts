@@ -51,6 +51,21 @@ export interface Filed {
   skipped: number;
 }
 
+export interface Undone {
+  error?: undefined;
+  at: string;
+  /** Every change it took back: the ones asked for, and the later ones that stood on them. */
+  undone: number[];
+  /** How many purchases wait here again because of it. */
+  back: number;
+}
+
+/** What the store of each of these purchases does next time; null when nothing is decided. */
+export interface StoreAnswers {
+  error?: undefined;
+  nextTimes: Record<number, 'ask' | number | null>;
+}
+
 /** `at` is when an answer about two entries, or a change, was taken back. */
 export type Done = { error?: undefined; at?: string };
 export type { FileItem, RecentChange };
