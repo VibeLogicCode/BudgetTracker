@@ -6,7 +6,7 @@ import { setBillMark } from '@/lib/categorize/bill-marks';
 import { buildContext, upsertRenameRule } from '@/lib/categorize/engine';
 import { setNextTime } from '@/lib/categorize/next-time';
 import { billMarkFor } from '@/lib/categorize/stores';
-import { recentChanges, undoChange } from '@/lib/changes';
+import { captureBefore, recentChanges, recordChange, undoChange, UNDO_STALE_ERROR } from '@/lib/changes';
 import { editRows } from '@/lib/row-edits';
 
 let h: Household;
@@ -96,6 +96,24 @@ describe('beside the other answers about a store', () => {
   });
 });
 
+describe('after a rename', () => {
+  it('the rename is not undone from under an answer about the renamed store, and both go together', () => {
+    h = household();
+    const id = h.add('STREAMBOX 77', -1899);
+    const before = h.state();
+    const captured = captureBefore({ rowIds: [id], merchants: ['STREAMBOX 77', 'Film Club'] });
+    rename('STREAMBOX 77', 'Film Club');
+    const changeId = recordChange({ userId: h.alex.id, kind: 'rename', label: 'STREAMBOX 77: named Film Club', before: captured, at: AT }) as number;
+    say('STREAMBOX 77', 'recurring');
+    expect(listed().bills).toEqual(['Film Club, once']);
+    expect(undoChange({ viewer: h.alex, changeId, now: SOON })).toEqual({ ok: false, error: UNDO_STALE_ERROR });
+    expect(recentChanges({ viewer: h.alex, now: SOON }).map((change) => change.undoable)).toEqual([true, false]);
+    expect(listed().bills).toEqual(['Film Club, once']);
+    expect(undoChange({ viewer: h.alex, changeId, now: SOON, withLater: true })).toMatchObject({ ok: true });
+    expect(h.state()).toEqual(before);
+  });
+});
+
 describe('under Bills', () => {
   it('a first charge is listed once', () => {
     h = household();
@@ -137,5 +155,52 @@ describe('under Bills', () => {
     expect(listed().bills).toEqual(['North, monthly', 'North, monthly']);
     say('NORTH PHONE', 'not_recurring', { alone: true });
     expect(listed().bills).toEqual(['North, monthly']);
+  });
+
+  describe('two bills at one store, one of them under the bare name', () => {
+    const start = (internet = [8000, 8000, 8000]) => {
+      h = household();
+      rename('NORTH INTERNET', 'North');
+      internet.forEach((cents, index) => {
+        h.add('NORTH', -4500, { date: `2026-0${index + 1}-02` });
+        h.add('NORTH INTERNET', -cents, { date: `2026-0${index + 1}-08` });
+      });
+    };
+
+    it('an answer about the bare name leaves the other bill as it was, answered or not', () => {
+      for (const known of ['recurring', null] as const) {
+        for (const mark of ['not_recurring', 'recurring'] as const) {
+          start();
+          if (known !== null) say('NORTH', known);
+          const before = h.rules();
+          const said = say('NORTH', mark, { alone: true, at: SOON });
+          expect([markOf('NORTH'), markOf('NORTH INTERNET')]).toEqual([mark, known]);
+          expect(listed().bills).toEqual(mark === 'recurring' ? ['North, monthly', 'NORTH, monthly'] : ['North, monthly']);
+          if (!said.ok) throw new Error('fixture');
+          if (said.changeId !== null) undoChange({ viewer: h.alex, changeId: said.changeId, now: SOON });
+          expect(h.rules()).toEqual(before);
+          h.t.cleanup();
+        }
+      }
+      start();
+    });
+
+    it('the other one is still a question when it was one, and one answer for the store takes both', () => {
+      start([7700, 9100, 8300]);
+      expect(listed()).toEqual({ ask: ['North'], bills: ['NORTH, monthly'] });
+      say('NORTH', 'recurring', { alone: true });
+      expect(listed()).toEqual({ ask: ['North'], bills: ['NORTH, monthly'] });
+      say('NORTH', 'not_recurring', { alone: true });
+      expect(listed()).toEqual({ ask: ['North'], bills: [] });
+      say('NORTH', 'not_recurring');
+      expect(listed()).toEqual({ ask: [], bills: [] });
+    });
+
+    it('anybody may answer about the other one, though somebody else answered about the first', () => {
+      start([7700, 9100, 8300]);
+      say('NORTH', 'not_recurring', { alone: true });
+      expect(say('NORTH INTERNET', 'not_recurring', { viewer: h.sam, alone: true })).toMatchObject({ ok: true });
+      expect(listed()).toEqual({ ask: [], bills: [] });
+    });
   });
 });

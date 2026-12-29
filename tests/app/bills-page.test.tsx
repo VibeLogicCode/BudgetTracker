@@ -259,6 +259,21 @@ describe('Keep and Not a bill', () => {
     expect([...ask, ...everyMonth].map((bill) => bill.merchant)).toEqual(['STREAMBOX']);
   });
 
+  it('an answer about the bill under the bare name of the store leaves its other bill alone, both ways', async () => {
+    const days = (day: string) => months(day, ['2026-09', '2026-10', '2026-11', '2026-12']);
+    spend('STREAMBOX', days('03'), [18_99, 18_99, 18_99, 18_99]);
+    spend('STREAMBOX *AB1CD2EF3', days('19'), [6_49, 6_49, 6_49, 6_49]);
+    const listed = () => {
+      const { ask, everyMonth } = billsOverview({ today: TODAY, viewer: user });
+      return [...ask, ...everyMonth].map((bill) => bill.merchant).sort();
+    };
+    expect(await mark({ merchant: 'STREAMBOX', mark: 'not_recurring' })).toMatchObject({ changeId: expect.any(Number) });
+    expect(listed()).toEqual(['STREAMBOX *AB1CD2EF3']);
+    // The bare name is not listed any more, and its answer still stands.
+    await mark({ merchant: 'STREAMBOX *AB1CD2EF3', mark: 'recurring' });
+    expect([markOf('STREAMBOX'), listed()]).toEqual(['not_recurring', ['STREAMBOX *AB1CD2EF3']]);
+  });
+
   it('marks only a store the list is showing', async () => {
     varied();
     expect(await mark({ merchant: 'SOMEWHERE ELSE', mark: 'recurring' })).toEqual({ error: 'That is not on the list any more.' });

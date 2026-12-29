@@ -49,7 +49,7 @@ export async function setBillMarkAction(_prev: MarkState, formData: FormData): P
   const key = storeKey(merchant, ctx);
   const alone =
     listed.some((bill) => bill.merchant !== null && bill.merchant !== merchant && storeKey(bill.merchant, ctx) === key) ||
-    (mark === 'recurring' && markedTextsOf(key, ctx).some((text) => text !== merchant && text !== key && ownBillMark(text, ctx) === 'not_recurring'));
+    (mark === 'recurring' && markedTextsOf(key, ctx).some((text) => text !== merchant && ownBillMark(text, ctx) === 'not_recurring'));
 
   const message = mark === 'recurring' ? `${row.name} is kept as a bill.` : `${row.name} is no longer counted as a bill.`;
   const result = setBillMark({ viewer: user, text: merchant, mark, label: message, alone, at: new Date() });

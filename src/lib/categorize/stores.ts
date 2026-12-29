@@ -113,6 +113,8 @@ interface StoreRules {
   /** The bill marks that are on, and of those the ones on one exact text. */
   marks: MerchantRuleRecord[];
   exactMarks: MerchantRuleRecord[];
+  /** The exact texts whose bill mark is switched off. */
+  offMarks: Set<string>;
 }
 
 const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
@@ -120,16 +122,17 @@ const ruleCache = new WeakMap<readonly MerchantRuleRecord[], StoreRules>();
 function storeRulesIn(ctx: CategorizeContext): StoreRules {
   let found = ruleCache.get(ctx.rules);
   if (found === undefined) {
-    found = { byPattern: new Map(), archived: new Map(), byKey: new Map(), broad: [], marks: [], exactMarks: [] };
+    found = { byPattern: new Map(), archived: new Map(), byKey: new Map(), broad: [], marks: [], exactMarks: [], offMarks: new Set() };
     const put = (map: Map<string, MerchantRuleRecord[]>, key: string, rule: MerchantRuleRecord) => {
       const list = map.get(key);
       if (list === undefined) map.set(key, [rule]);
       else list.push(rule);
     };
     for (const rule of ctx.rules) {
-      if (isRecurringMarkKind(rule.ruleKind) && rule.disabledAt === null) {
-        found.marks.push(rule);
-        if (rule.matchType === 'exact') found.exactMarks.push(rule);
+      if (isRecurringMarkKind(rule.ruleKind)) {
+        if (rule.disabledAt === null) found.marks.push(rule);
+        if (rule.matchType === 'exact' && rule.disabledAt === null) found.exactMarks.push(rule);
+        else if (rule.matchType === 'exact') found.offMarks.add(rule.pattern);
       }
       if (rule.ruleKind === 'category' && rule.matchType !== 'exact' && isHouseholdRule(rule) && canFire(rule)) found.broad.push(rule);
       if (!isStoreRule(rule)) continue;
@@ -245,16 +248,19 @@ export function ownBillMark(text: string, ctx: CategorizeContext): RecurringMark
 
 /**
  * Is this store a bill? The answer given for this exact text, then the one for its store (every
- * spelling at once), then a mark over more than one text. Null while nobody has said.
+ * spelling at once), then a mark over more than one text. Null while nobody has said. A text whose
+ * own mark is switched off does not take its store's answer: nobody has said anything about that one.
  */
 export function billMarkFor(text: string, ctx: CategorizeContext): RecurringMark | null {
   if (text === '') return null;
-  return ownBillMark(text, ctx) ?? ownBillMark(storeKey(text, ctx), ctx) ?? recurringMarkFor(text, storeRulesIn(ctx).marks);
+  const { marks, offMarks } = storeRulesIn(ctx);
+  return ownBillMark(text, ctx) ?? (offMarks.has(text) ? null : ownBillMark(storeKey(text, ctx), ctx)) ?? recurringMarkFor(text, marks);
 }
 
-/** The texts with a bill mark of their own that belong to this store. */
+/** The texts with a bill mark of their own, on or off, that belong to this store. */
 export function markedTextsOf(key: string, ctx: CategorizeContext): string[] {
-  return [...new Set(storeRulesIn(ctx).exactMarks.map((rule) => rule.pattern))].filter((text) => storeKey(text, ctx) === key);
+  const { exactMarks, offMarks } = storeRulesIn(ctx);
+  return [...new Set([...exactMarks.map((rule) => rule.pattern), ...offMarks])].filter((text) => storeKey(text, ctx) === key);
 }
 
 /** The name of a store known by its key: the rename that gives this key, else the key's own name. */
