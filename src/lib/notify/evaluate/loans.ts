@@ -13,6 +13,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lte } from 'drizzle-or
 import { getDb } from '@/db/client';
 import { loanAnchors, loanPayments, loanPostings, notificationOutbox, transactions, warrantyItems } from '@/db/schema';
 import { addDaysIso, addMonths, monthOf, todayIso } from '@/lib/dates';
+import { loanBalanceChecks } from '@/lib/loan-balance-checks';
 import { isEventEnabled } from '@/lib/notify/config';
 import { CHANNELS } from '@/lib/notify/events';
 import { familyChannelNeedsOwnPass } from '@/lib/notify/family-pass';
@@ -275,6 +276,8 @@ export function evaluateLoanReconcileDue(input: { userId: number | null; now: Da
   const cutoff = `${addMonths(monthOf(today), -STALE_MONTHS)}-01`;
   const announced = alreadyAnnounced('loan_reconcile_due', input.userId, input.now);
 
+  // "Still right" on Home answers the same question, so it quiets this one too.
+  const checks = loanBalanceChecks();
   const candidates: { key: string; name: string; lastStatement: string }[] = [];
   for (const loan of loansFor(input.userId)) {
     const newest = getDb()
@@ -284,7 +287,7 @@ export function evaluateLoanReconcileDue(input: { userId: number | null; now: Da
       .orderBy(desc(loanAnchors.asOfDate), desc(loanAnchors.id))
       .limit(1)
       .get();
-    if (newest === undefined || newest.asOfDate >= cutoff) continue;
+    if (newest === undefined || newest.asOfDate >= cutoff || (checks.get(loan.id) ?? '') >= cutoff) continue;
     const key = `loan:stale:${loan.id}:${today.slice(0, 7)}`;
     if (announced.has(key)) continue;
     candidates.push({ key, name: loan.name, lastStatement: newest.asOfDate });

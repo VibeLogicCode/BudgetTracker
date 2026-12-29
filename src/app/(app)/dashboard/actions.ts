@@ -9,6 +9,7 @@ import { isSelfScoped, NOT_YOURS_ERROR, SELF_ONLY_ERROR } from '@/lib/auth/viewe
 import { todayIso } from '@/lib/dates';
 import { dismissInsight, dismissalIsInScope, isDismissalKey } from '@/lib/insight-dismissals';
 import { readEnv } from '@/lib/env';
+import { setLoanBalanceCheck } from '@/lib/loan-balance-checks';
 import { isEventEnabled } from '@/lib/notify/config';
 import { CHANNELS } from '@/lib/notify/events';
 import { evaluateWeeklyDigest } from '@/lib/notify/evaluate/digest';
@@ -48,6 +49,32 @@ export async function dismissInsightAction(_prev: DismissInsightState, formData:
 /** Undo of the above. */
 export async function restoreInsightAction(_prev: DismissInsightState, formData: FormData): Promise<DismissInsightState> {
   return setCleared(formData, false);
+}
+
+const loanIdField = z.coerce.number().int().positive();
+
+async function setBalanceChecked(formData: FormData, checked: boolean): Promise<DismissInsightState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
+
+  const parsed = loanIdField.safeParse(formData.get('itemId'));
+  if (!parsed.success) return { error: 'Invalid request.' };
+  if (!setLoanBalanceCheck({ itemId: parsed.data, on: todayIso(new Date(), readEnv().tz), checked })) {
+    return { error: 'That loan no longer exists.' };
+  }
+  revalidatePath(PLACES.home.href);
+  return { message: checked ? 'Checked. Home asks again in 3 months.' : 'Back on the list.' };
+}
+
+/** "Still right" on a loan balance in Home's To do: the reminder is answered and no figure moves. */
+export async function balanceCheckedAction(_prev: DismissInsightState, formData: FormData): Promise<DismissInsightState> {
+  return setBalanceChecked(formData, true);
+}
+
+/** Undo of the above. */
+export async function undoBalanceCheckedAction(_prev: DismissInsightState, formData: FormData): Promise<DismissInsightState> {
+  return setBalanceChecked(formData, false);
 }
 
 /**

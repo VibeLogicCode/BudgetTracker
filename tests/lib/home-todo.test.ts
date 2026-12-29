@@ -7,6 +7,7 @@ import { upsertBudget } from '@/lib/budgets';
 import { nowIso } from '@/lib/clock';
 import { homeTodo, type TodoLine } from '@/lib/home-todo';
 import { dismissInsight } from '@/lib/insight-dismissals';
+import { setLoanBalanceCheck } from '@/lib/loan-balance-checks';
 import { PLACES } from '@/lib/places';
 import { SETTING_BACKUP_LAST_FAILURE_AT, SETTING_BACKUP_LAST_FAILURE_REASON, setSetting } from '@/lib/settings';
 import { insertTestAccount } from '../helpers/db';
@@ -140,14 +141,26 @@ describe('the to-do list on Home', () => {
     expect(kinds(todo())).toEqual(['duplicate', 'duplicate', 'duplicate']);
   });
 
-  it('asks for a loan balance nobody has typed in three months', () => {
+  it('asks whether a loan balance is still right after three months without a word about it', () => {
     settledHousehold();
     const old = s.item({ name: 'Car loan', kind: 'loan', balanceCents: 900000, balanceAt: '2026-09-09T12:00:00.000Z' });
     s.item({ name: 'Home mortgage', kind: 'loan', balanceCents: 36_000_000, balanceAt: '2026-09-12T12:00:00.000Z' });
     s.item({ name: 'Paid off', kind: 'loan', balanceCents: 0, balanceAt: '2025-09-09T12:00:00.000Z' });
     expect(todo()).toEqual([
-      { id: `loan:${old}`, kind: 'loan-balance', text: 'Check the balance of Car loan', sub: 'Last updated Sep 9', action: { label: 'Update', href: `${PLACES.bills.href}/${old}` } },
+      { id: `loan:${old}`, kind: 'loan-balance', text: 'Check the balance of Car loan', sub: '$9,000.00, last updated Sep 9', action: { label: 'Still right', act: 'balance-checked', key: String(old) }, link: { label: 'Update', href: `${PLACES.bills.href}/${old}` } },
     ]);
+    const before = s.db.all(sql`select * from warranty_items`);
+    expect(setLoanBalanceCheck({ itemId: old, on: '2026-12-10', checked: true })).toBe(true);
+    expect(todo()).toEqual([]);
+    // Three months later it asks again, and says when it was last looked at.
+    imported(s.chequing, '2027-03-10');
+    backupMadeOn('2027-03-11T07:00:00.000Z');
+    const loans = todo({ now: new Date('2027-03-11T17:00:00.000Z') }).filter((line) => line.kind === 'loan-balance' && line.id === `loan:${old}`);
+    expect(loans).toMatchObject([{ sub: '$9,000.00, last checked Dec 10, 2026' }]);
+    setLoanBalanceCheck({ itemId: old, on: '2026-12-10', checked: false });
+    expect(todo()).toMatchObject([{ id: `loan:${old}`, sub: '$9,000.00, last updated Sep 9' }]);
+    // Nothing about the loan itself moved.
+    expect(s.db.all(sql`select * from warranty_items`)).toEqual(before);
   });
 
   it('tells an admin, and only an admin, when backups fail or are a week old', () => {

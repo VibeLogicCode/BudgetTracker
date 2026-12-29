@@ -10,12 +10,13 @@ import { addDaysIso, addMonthsClamped, dayLabel, localDateOf, todayIso } from '@
 import { readEnv } from '@/lib/env';
 import { quietAccounts } from '@/lib/import/quiet-accounts';
 import { householdInsights } from '@/lib/insights';
+import { loanBalanceChecks } from '@/lib/loan-balance-checks';
 import { formatCents } from '@/lib/money';
 import { getUserSettings } from '@/lib/notify/config';
 import { onboardingSteps } from '@/lib/onboarding';
 import { PLACES } from '@/lib/places';
 
-/** One thing that needs a person, with the one button that deals with it. */
+/** One thing that needs a person, with the button that deals with it. */
 export interface TodoLine {
   id: string;
   kind: 'review' | 'switched' | 'import' | 'bill' | 'price' | 'duplicate' | 'unusual' | 'loan-balance' | 'backup' | 'setup';
@@ -24,8 +25,11 @@ export interface TodoLine {
   /**
    * `mark-paid`: key is the installment's id. `dismiss`: key is the finding's own
    * (src/lib/insight-dismissals.ts), and clearing it clears it for the household.
+   * `balance-checked`: key is the loan's id, and no figure moves (src/lib/loan-balance-checks.ts).
    */
-  action: { label: string; href: string } | { label: string; act: 'mark-paid' | 'dismiss'; key: string };
+  action: { label: string; href: string } | { label: string; act: 'mark-paid' | 'dismiss' | 'balance-checked'; key: string };
+  /** A second way to deal with it: the page where it can be changed. */
+  link?: { label: string; href: string };
 }
 
 const MOST_LINES = 5;
@@ -164,21 +168,32 @@ function findingLines(bills: BillsRead, viewer: Viewer, today: string): TodoLine
 
 function loanLines(today: string, tz: string): TodoLine[] {
   const since = addMonthsClamped(today, -LOAN_BALANCE_MONTHS);
+  const checks = loanBalanceChecks();
   return getDb()
-    .select({ id: warrantyItems.id, name: warrantyItems.name, typedAt: warrantyItems.balanceUpdatedAt })
+    .select({
+      id: warrantyItems.id,
+      name: warrantyItems.name,
+      typedAt: warrantyItems.balanceUpdatedAt,
+      balanceCents: warrantyItems.currentBalanceCents,
+    })
     .from(warrantyItems)
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
     .where(and(eq(warrantyItemTypes.kind, 'loan'), gt(warrantyItems.currentBalanceCents, 0), lt(warrantyItems.balanceUpdatedAt, today)))
     .orderBy(warrantyItems.balanceUpdatedAt, warrantyItems.id)
     .all()
-    .map((row) => ({ ...row, typedOn: localDateOf(row.typedAt as string, tz) }))
-    .filter((row) => row.typedOn < since)
+    .map((row) => {
+      const typedOn = localDateOf(row.typedAt as string, tz);
+      const checkedOn = checks.get(row.id) ?? '';
+      return { ...row, on: checkedOn > typedOn ? checkedOn : typedOn, verb: checkedOn > typedOn ? 'checked' : 'updated' };
+    })
+    .filter((row) => row.on < since)
     .map((row) => ({
       id: `loan:${row.id}`,
       kind: 'loan-balance' as const,
       text: `Check the balance of ${row.name}`,
-      sub: `Last updated ${dayLabel(row.typedOn, today)}`,
-      action: { label: 'Update', href: `${PLACES.bills.href}/${row.id}` },
+      sub: `${formatCents(row.balanceCents as number)}, last ${row.verb} ${dayLabel(row.on, today)}`,
+      action: { label: 'Still right', act: 'balance-checked' as const, key: String(row.id) },
+      link: { label: 'Update', href: `${PLACES.bills.href}/${row.id}` },
     }));
 }
 

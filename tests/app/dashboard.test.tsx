@@ -9,6 +9,7 @@ import DashboardPage from '@/app/(app)/dashboard/page';
 import type { SessionUser } from '@/lib/auth/session';
 import { upsertBudget } from '@/lib/budgets';
 import { addContribution, createGoal } from '@/lib/goals';
+import { loanBalanceChecks } from '@/lib/loan-balance-checks';
 import { recordBalanceSnapshot } from '@/lib/networth';
 import { setPersonalBudgets } from '@/lib/personal-budgets';
 import { PLACES } from '@/lib/places';
@@ -214,6 +215,26 @@ describe('To do on Home', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
     expect(await screen.findByRole('button', { name })).toBeTruthy();
+  });
+
+  it('takes "Still right" for a loan balance, moves no money, and Undo asks again', async () => {
+    household();
+    const loans = ['Car loan', 'Trip money'].map((name) => s.item({ name, kind: 'loan', balanceCents: 900_000, balanceAt: '2026-08-09T12:00:00.000Z' }));
+    const stored = () => s.db.all(sql`select * from warranty_items`);
+    const before = stored();
+    await page();
+    const name = 'Still right: Check the balance of Car loan';
+    expect(inBlock('todo').getByRole('link', { name: 'Update: Check the balance of Car loan' }).getAttribute('href')).toBe(`${PLACES.bills.href}/${loans[0]}`);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name })));
+    await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+    expect(screen.getByText('Checked. Home asks again in 3 months.')).toBeTruthy();
+    // The keyboard goes to the line that took its place, on its first button.
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Still right: Check the balance of Trip money' }));
+    expect([...loanBalanceChecks()]).toEqual([[loans[0], TODAY]]);
+    expect(stored()).toEqual(before);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+    expect(await screen.findByRole('button', { name })).toBeTruthy();
+    expect(loanBalanceChecks().size).toBe(0);
   });
 
   it('keeps one filled button, on Review', async () => {

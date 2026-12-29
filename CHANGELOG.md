@@ -28,6 +28,8 @@ All notable changes to Budget Tracker are recorded here.
   not income, and the rest is filed like any other purchase. In Split…, each part can go to a loan or
   a category.
 - Search under Transactions also finds purchases by category or group: Food finds Groceries too.
+- "Check the balance" on Home shows the balance and has Still right for when nothing changed. It asks
+  again in three months. Nothing about the loan moves, and Update is still there for a new balance.
 
 ### Changed
 

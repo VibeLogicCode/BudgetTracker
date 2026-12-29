@@ -7,6 +7,7 @@ import { saveEmailTarget, saveSmtp, setPref } from '@/lib/notify/config';
 import { resetOutboxPumpForTests } from '@/lib/notify/outbox';
 import { resetNotifySenderForTests, setNotifySenderForTests } from '@/lib/notify/send';
 import { addContribution, createGoal } from '@/lib/goals';
+import { setLoanBalanceCheck } from '@/lib/loan-balance-checks';
 import { HOUSEHOLD_VIEWER } from '@/lib/auth/viewer';
 
 let c: LoanTestContext;
@@ -182,6 +183,17 @@ describe('N4: loan_reconcile_due', () => {
     seedLoan({ anchor: '2026-09-01' });
     setPref(c.userId, 'loan_reconcile_due', 'email', true);
     expect(evaluateLoanReconcileDue({ userId: c.userId, now: NOW, tz: 'UTC' })).toBe(0);
+  });
+
+  it('stays quiet once somebody said the balance is still right, for as long as a statement would', () => {
+    c = setupLoanTest();
+    emailTarget();
+    const itemId = seedLoan({ anchor: '2026-06-01' });
+    setPref(c.userId, 'loan_reconcile_due', 'email', true);
+    setLoanBalanceCheck({ itemId, on: '2026-09-01', checked: true });
+    expect(evaluateLoanReconcileDue({ userId: c.userId, now: NOW, tz: 'UTC' })).toBe(0);
+    setLoanBalanceCheck({ itemId, on: '2026-06-15', checked: true });
+    expect(evaluateLoanReconcileDue({ userId: c.userId, now: NOW, tz: 'UTC' })).toBe(1);
   });
 
   /** Default-off: it asks a household to go and find something, so it has to be opted into. */

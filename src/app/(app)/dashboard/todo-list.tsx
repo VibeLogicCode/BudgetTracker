@@ -7,19 +7,20 @@ import { BottomNote } from '@/components/ui/BottomNote';
 import { buttonClass } from '@/components/ui/Button';
 import type { TodoLine } from '@/lib/home-todo';
 import { markBillPaidAction, undoBillPaidAction } from '../bills/pay-actions';
-import { dismissInsightAction, restoreInsightAction } from './actions';
+import { balanceCheckedAction, dismissInsightAction, restoreInsightAction, undoBalanceCheckedAction } from './actions';
 
 interface Answer {
   error?: string;
   message?: string;
 }
 type Act = (previous: Answer, formData: FormData) => Promise<Answer>;
-type ActLine = TodoLine & { action: { act: 'mark-paid' | 'dismiss'; key: string } };
+type ActLine = TodoLine & { action: Extract<TodoLine['action'], { act: string }> };
 
 /** What each button does, how to take it back, and the field that names the thing. */
 const ACTS: Record<ActLine['action']['act'], { run: Act; undo: Act; field: string }> = {
   'mark-paid': { run: markBillPaidAction, undo: undoBillPaidAction, field: 'installmentId' },
   dismiss: { run: dismissInsightAction, undo: restoreInsightAction, field: 'key' },
+  'balance-checked': { run: balanceCheckedAction, undo: undoBalanceCheckedAction, field: 'itemId' },
 };
 
 const SHOWN_MS = 8000;
@@ -52,8 +53,8 @@ export function TodoList({ lines, today }: { lines: TodoLine[]; today: string })
     const at = focusAt.current;
     if (at === null) return;
     focusAt.current = null;
-    const rows = list.current?.querySelectorAll<HTMLElement>('a, button') ?? [];
-    (rows[Math.min(at, rows.length - 1)] ?? list.current)?.focus();
+    const rows = list.current?.querySelectorAll('li') ?? [];
+    (rows[Math.min(at, rows.length - 1)]?.querySelector<HTMLElement>('a, button') ?? list.current)?.focus();
   }, [gone]);
 
   // Once the server's own list has let a line go, it may bring it back later: the bill was unmarked.
@@ -115,7 +116,14 @@ export function TodoList({ lines, today }: { lines: TodoLine[]; today: string })
                   <b className="block font-semibold break-words text-ink">{line.text}</b>
                   {line.sub === null ? null : <span className="block text-sm break-words text-muted">{line.sub}</span>}
                 </span>
-                <LineButton line={line} first={index === 0} busy={busy === line.id} onAct={(acting) => act(acting, index)} />
+                <span className="flex shrink-0 flex-wrap justify-end gap-2 max-sm:flex-col">
+                  <LineButton line={line} first={index === 0} busy={busy === line.id} onAct={(acting) => act(acting, index)} />
+                  {line.link === undefined ? null : (
+                    <Link href={line.link.href} aria-label={`${line.link.label}: ${line.text}`} className={buttonClass('secondary', 'sm', 'shrink-0')}>
+                      {line.link.label}
+                    </Link>
+                  )}
+                </span>
               </li>
             ))}
           </ul>

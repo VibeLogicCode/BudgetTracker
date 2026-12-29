@@ -2,11 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { revalidatePath } from 'next/cache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dismissInsightAction, restoreInsightAction, sendDigestNowAction } from '@/app/(app)/dashboard/actions';
+import {
+  balanceCheckedAction,
+  dismissInsightAction,
+  restoreInsightAction,
+  sendDigestNowAction,
+  undoBalanceCheckedAction,
+} from '@/app/(app)/dashboard/actions';
 import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import type { SessionUser } from '@/lib/auth/session';
 import { SELF_ONLY_ERROR } from '@/lib/auth/viewer';
 import { listDismissedKeys } from '@/lib/insight-dismissals';
+import { loanBalanceChecks } from '@/lib/loan-balance-checks';
 import { saveEmailTarget, saveSmtp } from '@/lib/notify/config';
 import { resetOutboxPumpForTests } from '@/lib/notify/outbox';
 import { resetNotifyRateLimitsForTests } from '@/lib/notify/ratelimit';
@@ -67,6 +74,30 @@ describe('clearing a finding from To do', () => {
     origin = 'http://evil.example';
     expect(await clear(key)).toEqual({ error: CROSS_ORIGIN_ERROR });
     expect([...listDismissedKeys()]).toEqual([]);
+  });
+});
+
+describe('saying a loan balance is still right', () => {
+  const check = (id: string) => balanceCheckedAction({}, form('itemId', id));
+
+  it('answers for that loan, and refuses anything that is not one', async () => {
+    const loan = s.item({ name: 'Car loan', kind: 'loan', balanceCents: 900_000, balanceAt: '2026-08-09T12:00:00.000Z' });
+    const bill = s.item({ name: 'Water bill', kind: 'bill' });
+    for (const id of ['', '0', '-1', '1.5', 'car']) expect(await check(id)).toEqual({ error: 'Invalid request.' });
+    for (const id of [bill, 999_999]) expect(await check(String(id))).toEqual({ error: 'That loan no longer exists.' });
+    expect(loanBalanceChecks().size).toBe(0);
+    expect((await check(String(loan))).error).toBeUndefined();
+    expect([...loanBalanceChecks()]).toEqual([[loan, '2026-12-28']]);
+  });
+
+  it('refuses a self-only member and another site', async () => {
+    const loan = String(s.item({ name: 'Car loan', kind: 'loan', balanceCents: 900_000, balanceAt: '2026-08-09T12:00:00.000Z' }));
+    asSam();
+    expect(await check(loan)).toEqual({ error: SELF_ONLY_ERROR });
+    expect(await undoBalanceCheckedAction({}, form('itemId', loan))).toEqual({ error: SELF_ONLY_ERROR });
+    origin = 'http://evil.example';
+    expect(await check(loan)).toEqual({ error: CROSS_ORIGIN_ERROR });
+    expect(loanBalanceChecks().size).toBe(0);
   });
 });
 
