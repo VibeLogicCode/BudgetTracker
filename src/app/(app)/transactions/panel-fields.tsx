@@ -6,6 +6,7 @@ import { CategorySelect } from '@/components/transactions/CategorySelect';
 import { buttonClass } from '@/components/ui/Button';
 import { DisclosureSummary } from '@/components/ui/Disclosure';
 import { hintClass, inputClass, labelClass, selectClass, textareaClass } from '@/components/ui/form';
+import { itemHref } from '@/lib/item-links';
 import { centsToInput, parseAmountToCents } from '@/lib/money';
 import { PLACES } from '@/lib/places';
 import { effectivePartPerson } from '@/lib/split-person';
@@ -461,7 +462,7 @@ function HowMuch({ start, row, onSave, onClose }: { start: number | null; row: P
         event.preventDefault();
         onClose();
       }}
-      className="flex flex-col gap-2.5 pb-1.5"
+      className="flex scroll-mb-4 flex-col gap-2.5 pb-1.5"
     >
       <Labelled label="How much of it">
         {(id) => (
@@ -516,7 +517,7 @@ function AllOrPart({ loan, row, onSave, onClose }: { loan: PanelLoan; row: Panel
   const whole = Math.abs(row.amountCents);
   const owed = loan.owingCents !== null && loan.owingCents < whole ? loan.owingCents : null;
   return (
-    <div ref={place} className="flex flex-col gap-2.5 pl-3">
+    <div ref={place} className="flex scroll-mb-4 flex-col gap-2.5 pl-3">
       <div className="flex flex-col gap-1.5">
         <Answers
           label={`Is all ${money(whole)} for ${loan.name}?`}
@@ -562,7 +563,9 @@ function LinkLine({ link, row, moving, onPick }: { link: PanelLink; row: PanelDa
     <li className="flex flex-col">
       <div className="flex items-center gap-1 text-sm">
         <span className="min-w-0 flex-1 wrap-anywhere">
-          {link.name}
+          <Link href={itemHref(link.itemId)} className="text-accent-text hover:underline">
+            {link.name}
+          </Link>
           {link.detail === null ? null : <span className="text-muted">, {link.detail}</span>}
           {partly ? (
             <span className="tabnum text-muted">
@@ -743,7 +746,7 @@ function NewLoan({ row, onCancel, onSave }: { row: PanelData; onCancel: () => vo
         event.preventDefault();
         onSave(String(new FormData(event.currentTarget).get('name') ?? ''), direction);
       }}
-      className="flex flex-col gap-2.5 pl-3"
+      className="flex scroll-mb-4 flex-col gap-2.5 pl-3"
     >
       <Labelled label="Name of the loan">
         {(id) => <input id={id} name="name" required maxLength={80} autoFocus className={inputClass} />}

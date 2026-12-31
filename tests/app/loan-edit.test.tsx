@@ -235,6 +235,19 @@ describe('another rate', () => {
     expect(field('New rate starts').value).toBe(TODAY);
   });
 
+  it.each([
+    ['cleared', ''],
+    ['typed as 0', '0'],
+  ])('asks from when it stops: %s', async (_, typed) => {
+    const id = lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' });
+    edit(id);
+    type('Interest, % a year', typed);
+    expect(field('Interest-free from')).toMatchObject({ value: TODAY, max: TODAY });
+    expect(screen.getByText('Earlier days stay as they were.')).toBeTruthy();
+    await save(id);
+    expect(listRateHistory(id).at(-1)).toEqual({ effectiveFrom: TODAY, rateBps: 0, basis: 'none' });
+  });
+
   it('can stop on a day too', async () => {
     const id = lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' });
     edit(id);

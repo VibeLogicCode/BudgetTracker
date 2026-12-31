@@ -116,6 +116,17 @@ describe('payoffProjection: projected month arithmetic', () => {
   });
 });
 
+describe('payoffProjection: interest-free', () => {
+  it('is the same whether nobody said how a loan is charged or somebody said it is free', () => {
+    const { itemId } = ctx.seedLoan({ balanceCents: 180_000 });
+    for (const month of ['02', '03', '04', '05', '06', '07']) insertPayment(itemId, 60_000, `2026-${month}-10T00:00:00.000Z`);
+    const unsaid = payoffProjection(itemId, TODAY);
+    expect(unsaid).not.toBeNull();
+    ctx.t.sqlite.prepare("update warranty_items set interest_rate_basis = 'none' where id = ?").run(itemId);
+    expect(payoffProjection(itemId, TODAY)).toEqual(unsaid);
+  });
+});
+
 describe('payoffProjection: clock-free', () => {
   it('returns identical results across repeated calls with the same input', () => {
     const { itemId } = ctx.seedLoan({ balanceCents: 180_000 });

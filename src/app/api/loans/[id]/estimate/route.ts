@@ -63,5 +63,5 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
           ...(Number.isInteger(without) && without > 0 ? { without } : {}),
           today,
         });
-  return Response.json({ asOf, ...loanOnDay(itemId, asOf), preview }, { status: 200 });
+  return Response.json({ asOf, ...loanOnDay(itemId, asOf, query.get('change') === '1'), preview }, { status: 200 });
 }

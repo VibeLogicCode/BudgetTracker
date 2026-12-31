@@ -656,6 +656,8 @@ export function setLoanAnchor(input: {
   actorUserId: number | null;
   /** What a bank shows: the interest so far this month is not in it, and goes on building up. */
   leavesOutInterest?: boolean;
+  /** Puts the figure of a balance right, instead of giving a new one for the day. */
+  isCorrection?: boolean;
   note?: string | null;
   rateBps?: number | null;
   basis?: InterestBasis | null;
@@ -699,11 +701,14 @@ export function setLoanAnchor(input: {
       .returning({ id: loanAnchors.id })
       .get();
     // A figure given now has everything of that day in it, a payment said to come after the last one too.
-    const thatDay = tx.select({ id: transactions.id }).from(transactions).where(eq(transactions.date, input.asOfDate));
-    tx.update(loanPayments)
-      .set({ afterBalance: false })
-      .where(and(eq(loanPayments.itemId, input.itemId), eq(loanPayments.afterBalance, true), inArray(loanPayments.txnId, thatDay)))
-      .run();
+    // One that only puts a figure right says nothing new about them.
+    if (input.isCorrection !== true) {
+      const thatDay = tx.select({ id: transactions.id }).from(transactions).where(eq(transactions.date, input.asOfDate));
+      tx.update(loanPayments)
+        .set({ afterBalance: false })
+        .where(and(eq(loanPayments.itemId, input.itemId), eq(loanPayments.afterBalance, true), inArray(loanPayments.txnId, thatDay)))
+        .run();
+    }
 
     const gap = checkedGap(tx, input.itemId, anchorId);
     if (gap !== null) tx.update(loanAnchors).set(gap).where(eq(loanAnchors.id, anchorId)).run();
@@ -843,9 +848,11 @@ export function addRateChange(input: {
 
 /**
  * Why a new rate cannot start on this day, or null when it can. The newest row by date is the one
- * that counts, so a rate filed before the one there is now would run up to it and quietly stop.
+ * that counts, so a rate filed before the one there is now would run up to it and quietly stop, and
+ * one from a day ahead would be shown as the rate there is today.
  */
-export function rateStartRefusal(itemId: number, effectiveFrom: string): string | null {
+export function rateStartRefusal(itemId: number, effectiveFrom: string, today: string): string | null {
+  if (effectiveFrom > today) return 'That day has not come yet. Change the rate when it does.';
   const now = listRateHistory(itemId).at(-1);
   if (now === undefined || effectiveFrom >= now.effectiveFrom) return null;
   return `The rate there is now started on ${dayLabel(now.effectiveFrom, '')}. Pick that day or a later one.`;
@@ -873,19 +880,24 @@ export function countInterestFrom(input: { itemId: number; day: string; actorUse
 }
 
 /**
- * v2.3.0. A corrected start day takes the balance and the rate that began on the old one with it: left
- * behind, they would say nothing was owed in between. Throws where a payment or another balance is in
- * the way. The caller walks the loan again.
+ * v2.3.0. What a corrected start day does to the first balance. An earlier one does nothing: the balance
+ * is still what was owed on its own day. A later one takes a balance from before it along, with the rate
+ * that began on the old day, and throws where a payment or another balance is in the way. The caller
+ * walks the loan again.
  */
 export function moveLoanStart(input: { itemId: number; from: string; to: string }): void {
   const { itemId, from, to } = input;
   const db = getDb();
   const facts = loanFacts(db, itemId);
-  if (facts === null || from === to) return;
+  if (facts === null || to <= from) return;
   const [first, second] = facts.checks;
+  const moves = first !== undefined && first.date < to;
   const paid = facts.movements[0]?.date;
-  if (paid !== undefined && to > paid) throw new Error(`There is a payment from ${dayLabel(paid, '')}, so the loan cannot start after that.`);
-  if (first === undefined || first.date !== from) return;
+  // On the balance's own day a payment is inside it, so a balance that moves there would swallow one.
+  if (paid !== undefined && (to > paid || (to === paid && moves))) {
+    throw new Error(`There is a payment from ${dayLabel(paid, '')}, so the loan ${moves && from < paid ? 'has to start before that' : 'cannot start after that'}.`);
+  }
+  if (!moves) return;
   if (second !== undefined && to >= second.date) throw new Error(`There is a balance from ${dayLabel(second.date, '')}, so the loan has to start before that.`);
   db.update(loanAnchors).set({ asOfDate: to }).where(eq(loanAnchors.id, first.id!)).run();
   const next = listRateHistory(itemId).find((rate) => rate.effectiveFrom > from)?.effectiveFrom;
@@ -944,8 +956,10 @@ export interface DayFigure {
   newerOn: string | null;
 }
 
-export function loanOnDay(itemId: number, day: string): DayFigure {
-  const facts = followedFacts(getDb(), itemId);
+/** `isCorrection` leaves out the payments that came after the balance of that day: they still come after it. */
+export function loanOnDay(itemId: number, day: string, isCorrection = false): DayFigure {
+  const known = followedFacts(getDb(), itemId);
+  const facts = known === null || !isCorrection ? known : { ...known, movements: known.movements.filter((move) => move.date !== day || !move.after) };
   const newest = facts?.checks.at(-1)?.date ?? '';
   const input = facts === null ? null : factsOn({ ...facts, checks: facts.checks.filter((check) => check.date !== day) }, day);
   const history = input === null ? null : safely(itemId, () => buildHistory(input));
@@ -1860,11 +1874,11 @@ function openingOf(direction: LoanDirection, amountCents: number): number {
  * The opening figure of a loan started from a purchase is not a balance anybody gave: the app worked it
  * out for that one purchase. With the purchase off the loan (`amountCents` null) and nothing else on it,
  * nothing is owed; with it back on, the figure is back. A second payment, any other balance or a month
- * of interest, and it stands.
+ * of interest, and the price stands.
  */
 function moveOpening(tx: LoanTx, itemId: number, txnId: number, amountCents: number | null): void {
   const loan = tx
-    .select({ startedBy: warrantyItems.transactionId, direction: warrantyItems.loanDirection, day: transactions.date })
+    .select({ startedBy: warrantyItems.transactionId, direction: warrantyItems.loanDirection, day: transactions.date, amountCents: transactions.amountCents })
     .from(warrantyItems)
     .innerJoin(transactions, eq(transactions.id, warrantyItems.transactionId))
     .where(eq(warrantyItems.id, itemId))
@@ -1873,10 +1887,14 @@ function moveOpening(tx: LoanTx, itemId: number, txnId: number, amountCents: num
   const [anchor, ...others] = tx.select().from(loanAnchors).where(eq(loanAnchors.itemId, itemId)).limit(2).all();
   if (anchor === undefined || others.length > 0 || anchor.source !== 'first-entry' || anchor.retractedAt !== null) return;
   const otherPayment = and(eq(loanPayments.itemId, itemId), ne(loanPayments.txnId, txnId));
-  if (tx.select({ id: loanPayments.id }).from(loanPayments).where(otherPayment).get() !== undefined) return;
-  if (tx.select({ id: loanPostings.id }).from(loanPostings).where(eq(loanPostings.itemId, itemId)).get() !== undefined) return;
+  const stands =
+    tx.select({ id: loanPayments.id }).from(loanPayments).where(otherPayment).get() !== undefined ||
+    tx.select({ id: loanPostings.id }).from(loanPostings).where(eq(loanPostings.itemId, itemId)).get() !== undefined;
+  const here = openingOf(loan.direction, amountCents ?? 0);
   // Until 2.3.0 such a debt opened a day early at twice the price, with the purchase as a payment on it.
-  const balanceCents = openingOf(loan.direction, amountCents ?? 0) * (anchor.asOfDate < loan.day ? 2 : 1);
+  const isDoubled = anchor.asOfDate < loan.day;
+  if (stands && !isDoubled) return;
+  const balanceCents = (stands ? openingOf(loan.direction, loan.amountCents) : here) + (isDoubled ? here : 0);
   if (anchor.balanceCents !== balanceCents) tx.update(loanAnchors).set({ balanceCents }).where(eq(loanAnchors.id, anchor.id)).run();
 }
 
@@ -2179,7 +2197,10 @@ export interface ItemLedgerRow {
   appliedCents: number;
   source: 'rule' | 'manual' | 'installment';
   accountId: number;
-  /** Typed in here, all of it for this item, and this viewer's to change or delete. Never one with other money in it. */
+  /**
+   * Typed in here, all of it for this item, and this viewer's to change or delete. Never one with other
+   * money in it, nor the purchase the item was made from, which its first balance hangs on.
+   */
   typed: boolean;
   notes: string | null;
   /** On a loan: it came after the balance given for the same day. */
@@ -2232,7 +2253,7 @@ const TYPED_COLUMNS = {
 export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
   const db = getDb();
   const item = db
-    .select({ kind: warrantyItemTypes.kind, direction: warrantyItems.loanDirection })
+    .select({ kind: warrantyItemTypes.kind, direction: warrantyItems.loanDirection, startedBy: warrantyItems.transactionId })
     .from(warrantyItems)
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
     .where(eq(warrantyItems.id, itemId))
@@ -2288,9 +2309,9 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
   const merchantOf = (row: { ownerId: number | null; rawDescription: string; displayDescription: string | null }) =>
     theirs(row) ? displayNameOf(row) : OTHER_PAYMENT_LABEL;
   const accountOf = (row: { ownerId: number | null; accountName: string }) => (theirs(row) ? row.accountName : OTHER_ACCOUNT_LABEL);
-  const typedBy = (row: { ownerId: number | null; accountId: number; origin: string; importId: number | null; notes: string | null }, isWhole: boolean) => ({
+  const typedBy = (row: { txnId: number | null; ownerId: number | null; accountId: number; origin: string; importId: number | null; notes: string | null }, isWhole: boolean) => ({
     accountId: row.accountId,
-    typed: isWhole && canActOnOwner(row.ownerId, viewer) && row.origin === 'manual' && row.importId === null,
+    typed: isWhole && row.txnId !== item?.startedBy && canActOnOwner(row.ownerId, viewer) && row.origin === 'manual' && row.importId === null,
     notes: theirs(row) ? row.notes : null,
   });
 
@@ -2452,7 +2473,7 @@ export function payoffProjection(itemId: number, today: string): PayoffProjectio
   if (monthlyAppliedCents === 0) return null;
   const doneBy = (elapsed: number) => ({ monthlyAppliedCents, projectedPayoffMonth: addMonths(thisMonth, elapsed) });
 
-  if (item.basis === null) {
+  if (item.basis === null || item.basis === 'none') {
     const elapsed = Math.ceil(item.balanceCents / monthlyAppliedCents);
     return elapsed > 1200 ? null : doneBy(elapsed);
   }

@@ -318,7 +318,7 @@ describe('counting interest from the start', () => {
 
   it('moves the first rate only, and never past the one after it', () => {
     const { user, id } = late();
-    updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200, rateEffectiveFrom: '2026-09-20' }), at.toISOString());
+    updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200, rateEffectiveFrom: '2026-09-20' }), '2026-09-20T13:00:00.000Z');
     countInterestFrom({ itemId: id, day: '2026-07-01', actorUserId: null, at });
     expect(listRateHistory(id).map((rate) => rate.effectiveFrom)).toEqual(['2026-07-01', '2026-09-20']);
     expect(countInterestFrom({ itemId: id, day: '2026-09-20', actorUserId: null, at })).toBeNull();

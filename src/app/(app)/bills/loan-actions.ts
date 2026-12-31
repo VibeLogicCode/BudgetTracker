@@ -60,10 +60,12 @@ async function loanFor(formData: FormData): Promise<{ error: string } | { user: 
 }
 
 /** A day something happened on this loan, or why it cannot be one. */
-function dayProblem(day: string, item: WarrantyItemRow, missing: string): string | null {
+function dayProblem(day: string, item: WarrantyItemRow, missing: string, isUndo = false): string | null {
   const today = todayIso();
   if (!isIsoDate(day)) return missing;
   if (day > today) return NOT_COME_YET;
+  // One that was there before the start day was put right comes back all the same.
+  if (isUndo) return null;
   return day < item.purchaseDate ? `The loan started on ${dayLabel(item.purchaseDate, today)}. Pick that day or a later one.` : null;
 }
 
@@ -89,7 +91,7 @@ function readPayment(formData: FormData, item: WarrantyItemRow, user: SessionUse
   const cents = Math.abs(parseAmountToCents(str(formData, 'amount').trim()) ?? 0);
   if (cents === 0) return { error: 'Enter how much it was.' };
   const date = str(formData, 'paidOn').trim();
-  const wrong = dayProblem(date, item, 'Enter the day it happened.');
+  const wrong = dayProblem(date, item, 'Enter the day it happened.', formData.get('undo') !== null);
   if (wrong !== null) return { error: wrong };
 
   const note = str(formData, 'note').trim().slice(0, 500);
@@ -115,6 +117,7 @@ function savePayment(user: SessionUser, item: WarrantyItemRow, payment: Payment,
     amountCents: payment.amountCents,
     categoryId: keep.categoryId,
     attributedUserId: keep.personId,
+    isShared: keep.personId === null,
     notes: payment.note,
     userId: user.id,
     actorRole: user.role,
@@ -137,7 +140,10 @@ export async function recordLoanPaymentAction(_prev: WarrantyActionState, formDa
   const category = idField.safeParse(formData.get('categoryId'));
 
   try {
-    const keep = { categoryId: category.success ? category.data : null, personId: item.ownerUserId };
+    // An Undo says whose it was, which can be nobody's in particular.
+    const person = idField.safeParse(formData.get('personId'));
+    const personId = formData.get('undo') === null ? item.ownerUserId : person.success ? person.data : null;
+    const keep = { categoryId: category.success ? category.data : null, personId };
     const txnId = getDb().transaction(() => savePayment(user, item, payment, keep));
     setLastAccountId(user.id, payment.accountId);
     revalidateAll(item.id);
@@ -207,8 +213,10 @@ export async function deleteLoanPaymentAction(_prev: DeletedState, formData: For
       ? {}
       : {
           was: {
+            undo: 'on',
             itemId: item.id,
             accountId: row.accountId,
+            personId: was.attributedUserId ?? '',
             what: isLoanRepayment(item.loanDirection, row.wholeCents) ? 'payment' : 'more',
             amount: (Math.abs(row.wholeCents) / 100).toFixed(2),
             paidOn: row.date,
@@ -274,6 +282,7 @@ export async function checkBalanceAction(_prev: WarrantyActionState, formData: F
       source: 'reconcile',
       actorUserId: user.id,
       leavesOutInterest: formData.get('leavesOutInterest') !== null,
+      isCorrection: formData.get('change') !== null,
       note: note.length === 0 ? null : note,
       prefilledFrom: claimed === 'pdf' || claimed === 'csv' ? claimed : null,
     });

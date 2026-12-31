@@ -106,7 +106,7 @@ describe('the basis belongs to loans only', () => {
   it('is cleared along with the other loan columns on update', () => {
     const { user, create } = make();
     const itemId = create({ interestRateBasis: 'apr_monthly', interestRateBps: 500 });
-    updateWarrantyItem(itemId, base(user, typeOfKind('loan'), { interestRateBasis: null, interestRateBps: null }));
+    updateWarrantyItem(itemId, base(user, typeOfKind('warranty'), { interestRateBasis: null, interestRateBps: null }));
     const row = current!.sqlite
       .prepare('select interest_rate_basis as basis from warranty_items where id = ?')
       .get(itemId) as { basis: string | null };

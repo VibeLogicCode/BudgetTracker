@@ -710,14 +710,13 @@ export function updateWarrantyItem(id: number, input: WarrantyInput, at: string 
   const billingCycle = input.billingCycle ?? null;
   const billingAmountCents = input.billingAmountCents ?? null;
   const principalCents = input.principalCents ?? null;
-  const interestRateBps = input.interestRateBps ?? null;
   const postingDay = input.postingDay ?? null;
-  const interestRateBasis = input.interestRateBasis ?? null;
   const loanDirection = input.loanDirection ?? 'owed';
+  const typed = { interestRateBps: input.interestRateBps ?? null, interestRateBasis: input.interestRateBasis ?? null };
   assertBillingMatchesKind(input.typeId, billingCycle, billingAmountCents);
-  assertLoanFieldsMatchKind(input.typeId, { principalCents, interestRateBps, currentBalanceCents: null, balanceUpdatedAt: null, interestRateBasis });
+  assertLoanFieldsMatchKind(input.typeId, { principalCents, currentBalanceCents: null, balanceUpdatedAt: null, ...typed });
   assertLoanDirectionMatchesKind(input.typeId, loanDirection);
-  assertInterestBasisIsUsable({ interestRateBasis, interestRateBps, principalCents });
+  assertInterestBasisIsUsable({ principalCents, ...typed });
 
   return getDb().transaction((tx) => {
     const existing = tx
@@ -736,11 +735,18 @@ export function updateWarrantyItem(id: number, input: WarrantyInput, at: string 
       throw new Error(LOAN_DIRECTION_LOCKED_ERROR);
     }
     const oldRate = rateTerms(existing.rateBps, existing.basis);
+    // A rate that is cleared, or typed as 0, ends on a day like any other change. What it cost before stays.
+    const ends =
+      rateTerms(typed.interestRateBps, typed.interestRateBasis) === null &&
+      (typed.interestRateBps ?? 0) === 0 &&
+      loanFieldsAllowedForKind(kindForTypeId(input.typeId)) &&
+      (oldRate !== null || listRateHistory(id).length > 0);
+    const { interestRateBps, interestRateBasis } = ends ? { interestRateBps: 0, interestRateBasis: 'none' as const } : typed;
     const nowRate = rateTerms(interestRateBps, interestRateBasis);
     const newRate = nowRate !== null && (nowRate.rateBps !== oldRate?.rateBps || nowRate.basis !== oldRate.basis) ? nowRate : null;
     const rateStart = input.rateEffectiveFrom ?? null;
     if (existing.balance !== null) moveLoanStart({ itemId: id, from: existing.startedOn, to: input.purchaseDate });
-    const refusal = newRate === null || rateStart === null ? null : rateStartRefusal(id, rateStart);
+    const refusal = newRate === null || rateStart === null ? null : rateStartRefusal(id, rateStart, todayIso(new Date(at)));
     if (refusal !== null) throw new Error(refusal);
     tx.update(warrantyItems)
       .set({

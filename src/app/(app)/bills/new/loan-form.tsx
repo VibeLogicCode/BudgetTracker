@@ -82,9 +82,24 @@ export function LoanForm({ people, currentUserId, today, prefill }: AddFormProps
         </div>
         {byPayment ? <p className={hintClass}>No payment yet? Use the amount and the day the loan started.</p> : null}
       </div>
-      <Field label={rateLabel(basis)} hint="Empty if there is none.">
-        <input ref={rateField} name="interestRate" inputMode="decimal" placeholder="6.5" value={rate} onChange={(event) => setRate(event.target.value)} className={inputClass} />
-      </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label={rateLabel(basis)} hint="Empty if there is none.">
+          <input ref={rateField} name="interestRate" inputMode="decimal" placeholder="6.5" value={rate} onChange={(event) => setRate(event.target.value)} className={inputClass} />
+        </Field>
+        {/* In sight, not under More: left on the day of the balance, an old debt looks like a new one in Reports. */}
+        <Field label={words.started} hint="A rough day is fine. Reports show the loan from then on.">
+          <input
+            type="date"
+            name="purchaseDate"
+            // It only waits for the same day as the balance, which stops the save by itself.
+            required={on !== ''}
+            max={on || today}
+            value={started}
+            onChange={(event) => setTypedStart(event.target.value)}
+            className={inputClass}
+          />
+        </Field>
+      </div>
       <InterestDayField
         started={started || today}
         paidOn={byPayment ? on : undefined}
@@ -99,20 +114,6 @@ export function LoanForm({ people, currentUserId, today, prefill }: AddFormProps
           </Field>
           <Field label="Payment each month">
             <input name="billingAmount" inputMode="decimal" placeholder="150.00" value={payment} onChange={(event) => setPayment(event.target.value)} className={inputClass} />
-          </Field>
-          <Field label={words.started} hint="You can add payments from this day on.">
-            <input
-              type="date"
-              name="purchaseDate"
-              // It only waits for the same day as the balance, which stops the save by itself.
-              required={on !== ''}
-              max={on || today}
-              value={started}
-              onChange={(event) => setTypedStart(event.target.value)}
-              // The browser cannot point at a field that is folded away, and would stop the save without a word.
-              onInvalid={(event) => event.currentTarget.closest('details')?.setAttribute('open', '')}
-              className={inputClass}
-            />
           </Field>
           <Field label={words.payee}>
             <input name="vendor" maxLength={200} defaultValue={prefill?.store ?? ''} className={inputClass} />

@@ -120,7 +120,8 @@ export function CheckBalanceDialog({
   }
 
   const { asOfDate } = figures;
-  const app = useLoanFigures(itemId, isIsoDate(asOfDate) && asOfDate <= today ? new URLSearchParams({ asOf: asOfDate }).toString() : null);
+  const query = new URLSearchParams({ asOf: asOfDate, ...(change === undefined ? {} : { change: '1' }) });
+  const app = useLoanFigures(itemId, isIsoDate(asOfDate) && asOfDate <= today ? query.toString() : null);
   const typed = parseAmountToCents(figures.balance.trim());
   const building = app !== null && app.owingCents !== null ? app.accruedCents : 0;
 
@@ -132,7 +133,7 @@ export function CheckBalanceDialog({
       dialogId="check-balance-dialog"
       title={change === undefined ? 'Check the balance' : `Change the balance of ${dayLabel(change.asOfDate, today)}`}
       action={save}
-      fields={{ itemId, ...(change === undefined ? {} : { asOfDate: change.asOfDate }) }}
+      fields={{ itemId, ...(change === undefined ? {} : { asOfDate: change.asOfDate, change: 'on' }) }}
       submitLabel="Save balance"
       busy={reading}
       onClose={onClose}

@@ -604,6 +604,13 @@ describe('TransactionPanel', () => {
     expect(shown.at(-1)).toContain('Start this loan');
   });
 
+  it('the name of the loan it is on opens that loan', async () => {
+    const work = addItem('loan', 'Work expenses', 500_000, 'lent');
+    await open(h.add('ACME TOOLS INC', 222_000));
+    await putAllOn(work);
+    expect(screen.getByRole('link', { name: 'Work expenses' }).getAttribute('href')).toBe(`/bills/${work}`);
+  });
+
   it('Cancel and Escape leave the amount as it was, and the keyboard goes back to the button', async () => {
     const work = addItem('loan', 'Work expenses', 500_000, 'lent');
     await open(h.add('ACME TOOLS INC', 222_000));

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { setupLoanTest, type LoanTestContext } from './fixtures';
 import { HOUSEHOLD_VIEWER } from '@/lib/auth/viewer';
 import { setLoanBalanceCheck } from '@/lib/loan-balance-checks';
-import { assignTransactionToLoan, itemLedger, listLoanAnchors, listRateHistory, loanDetail, loanHistory, releaseLoanNames, setLoanAnchor, typedPaymentsOn } from '@/lib/loans';
+import { assignTransactionToLoan, createLoanFromTransaction, itemLedger, listLoanAnchors, listRateHistory, loanDetail, loanHistory, releaseLoanNames, setLoanAnchor, typedPaymentsOn, unlinkItemTransaction } from '@/lib/loans';
 import { setLoanPart } from '@/lib/splits';
 import { createManualTransaction } from '@/lib/transactions';
 import { createWarrantyItem, deleteWarrantyItem, getWarrantyItem, updateWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
@@ -77,15 +77,33 @@ describe('editing a loan', () => {
     expect(c.balanceOf(id)).toBe(1_040_000);
   });
 
-  it('takes the first balance and the first rate along when the start day is put right', () => {
+  it('leaves what is owed alone when the loan turns out to be older', () => {
+    start();
+    // The day of the balance is what the form fills in for the start, so this is how the real one gets in.
+    const id = add({ postingDay: 1 });
+    const before = { stored: c.balanceOf(id), owing: owing(id), checks: listLoanAnchors(id), rates: listRateHistory(id) };
+    edit(id, { postingDay: 1, purchaseDate: '2020-05-01' });
+    expect(getWarrantyItem(id, viewer)!.purchaseDate).toBe('2020-05-01');
+    expect({ stored: c.balanceOf(id), owing: owing(id), checks: listLoanAnchors(id), rates: listRateHistory(id) }).toEqual(before);
+  });
+
+  it('leaves the purchase that started a loan in its opening balance when the start day moves back', () => {
+    start();
+    const sofa = c.spend('SOFA WORLD', -90_000, { date: '2026-09-09' });
+    const { itemId } = createLoanFromTransaction({ txnId: sofa, name: 'Sofa plan', direction: 'owed', at: new Date(at(TODAY)) }, { ...viewer, id: c.userId });
+    expect(owing(itemId)).toBe(90_000);
+    edit(itemId, { name: 'Sofa plan', transactionId: sofa, purchaseDate: '2026-09-01', interestRateBps: null, interestRateBasis: null, principalCents: null });
+    expect(owing(itemId)).toBe(90_000);
+  });
+
+  it('takes the first balance along when the loan started later', () => {
     start();
     const id = add();
-    edit(id, { purchaseDate: '2026-06-01' });
-    expect(listLoanAnchors(id).map((row) => row.asOfDate)).toEqual(['2026-06-01']);
-    expect(listRateHistory(id).map((row) => row.effectiveFrom)).toEqual(['2026-06-01']);
-    // June, July and August at 1%.
-    expect(c.balanceOf(id)).toBe(1_030_301);
-    expect(getWarrantyItem(id, viewer)!.balanceUpdatedAt!.slice(0, 10)).toBe('2026-06-01');
+    edit(id, { purchaseDate: '2026-08-01' });
+    expect(listLoanAnchors(id).map((row) => row.asOfDate)).toEqual(['2026-08-01']);
+    // Only August at 1%.
+    expect(c.balanceOf(id)).toBe(1_010_000);
+    expect(getWarrantyItem(id, viewer)!.balanceUpdatedAt!.slice(0, 10)).toBe('2026-08-01');
   });
 
   it('leaves a balance that is not from the start day where it is', () => {
@@ -100,6 +118,8 @@ describe('editing a loan', () => {
     const id = add();
     pay(id, -200_000, '2026-07-20');
     expect(() => edit(id, { name: 'Other', purchaseDate: '2026-08-01' })).toThrow(/payment from Jul 20/);
+    // On its very day the balance would swallow it.
+    expect(() => edit(id, { purchaseDate: '2026-07-20' })).toThrow('There is a payment from Jul 20, 2026, so the loan has to start before that.');
     expect(getWarrantyItem(id, viewer)).toMatchObject({ name: 'Tool loan', purchaseDate: '2026-07-01' });
     const other = add();
     setLoanAnchor({ itemId: other, asOfDate: '2026-08-01', balanceCents: 900_000, source: 'reconcile', actorUserId: null, at: new Date(at(TODAY)) });
@@ -114,6 +134,43 @@ describe('editing a loan', () => {
     pay(id, 200_000, '2026-09-10');
     expect(() => edit(id, { loanDirection: 'owed' })).toThrow('Who owes cannot change once there are payments on the loan.');
     expect(getWarrantyItem(id, viewer)!.loanDirection).toBe('lent');
+  });
+});
+
+describe('a rate that ends', () => {
+  it.each([
+    ['cleared', { interestRateBps: null, interestRateBasis: null }],
+    ['typed as 0', { interestRateBps: 0, interestRateBasis: null }],
+  ])('keeps the interest from before: %s', (_, over) => {
+    start();
+    const id = add();
+    const before = owing(id);
+    expect(before).toBeGreaterThan(1_020_100);
+    edit(id, over);
+    expect(listRateHistory(id)).toEqual([
+      { effectiveFrom: '2026-07-01', rateBps: 1200, basis: 'apr_monthly' },
+      { effectiveFrom: TODAY, rateBps: 0, basis: 'none' },
+    ]);
+    expect(owing(id)).toBe(before);
+    expect(getWarrantyItem(id, viewer)).toMatchObject({ interestRateBps: 0, interestRateBasis: 'none' });
+    // Another edit that says nothing about the rate says nothing new.
+    edit(id, { ...over, name: 'Renamed' });
+    expect(listRateHistory(id)).toHaveLength(2);
+    expect(owing(id)).toBe(before);
+  });
+
+  it('stops on the day that is given', () => {
+    start();
+    const id = add();
+    edit(id, { interestRateBps: null, interestRateBasis: null, rateEffectiveFrom: '2026-08-01' });
+    expect(owing(id)).toBe(1_010_000);
+  });
+
+  it('is never dated ahead: the page would show it as the rate there is now', () => {
+    start();
+    const id = add();
+    expect(() => edit(id, { interestRateBps: 300, rateEffectiveFrom: '2026-10-01' })).toThrow('That day has not come yet. Change the rate when it does.');
+    expect(listRateHistory(id)).toHaveLength(1);
   });
 });
 
@@ -157,6 +214,33 @@ describe('deleting a loan', () => {
     setLoanPart({ txnId: pay, itemId: id, amountCents: 30_000, viewer, at: new Date(at(TODAY)) });
     expect(itemLedger(id, viewer).rows).toEqual([expect.objectContaining({ txnId: pay, amountCents: 30_000, wholeCents: 210_000, typed: false })]);
     expect(typedPaymentsOn(id, viewer)).toEqual([]);
+  });
+});
+
+describe('the purchase a loan was started from', () => {
+  const sofaPlan = () => {
+    start();
+    const sofa = createManualTransaction({ accountId: c.accountId, date: '2026-09-09', description: 'SOFA WORLD', amountCents: -90_000, categoryId: null, attributedUserId: null, userId: c.userId, actorRole: 'admin' });
+    const { itemId } = createLoanFromTransaction({ txnId: sofa, name: 'Sofa plan', direction: 'owed', at: new Date(at(TODAY)) }, { ...viewer, id: c.userId });
+    return { sofa, itemId };
+  };
+
+  it('is not a payment typed in on the loan, so nothing here offers to change or delete it', () => {
+    const { sofa, itemId } = sofaPlan();
+    expect(itemLedger(itemId, viewer).rows).toEqual([expect.objectContaining({ txnId: sofa, typed: false })]);
+    expect(typedPaymentsOn(itemId, viewer)).toEqual([]);
+  });
+
+  /** Until 2.3.0 such a loan opened a day early at twice the price, with the purchase as a payment. */
+  it('leaves an old loan at its price when it goes, whatever else was paid, and comes back', () => {
+    const { sofa, itemId } = sofaPlan();
+    c.t.sqlite.prepare("update loan_anchors set as_of_date = '2026-09-08', balance_cents = 180000 where item_id = ?").run(itemId);
+    pay(itemId, -10_000, '2026-09-12');
+    expect(owing(itemId)).toBe(80_000);
+    unlinkItemTransaction(itemId, sofa, viewer);
+    expect(owing(itemId)).toBe(80_000);
+    assignTransactionToLoan({ txnId: sofa, itemId, viewer, at: new Date(at(TODAY)) });
+    expect(owing(itemId)).toBe(80_000);
   });
 });
 

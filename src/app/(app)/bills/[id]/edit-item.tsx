@@ -165,9 +165,18 @@ function LoanFields({
   const isChange = hadRate || item.interestRateBasis !== null || item.interestRateBps === 0;
   const isFree = basis === 'none';
   const hasRate = isRate(rate);
+  const charges = hasRate && !isFree;
   const changed = rate.trim() !== oldRate || basis !== oldBasis;
+  // Cleared, or typed as 0, a rate that was charged ends on a day too.
+  const hasNewTerms = changed && (charges || isFree || hadRate || oldBasis !== '');
   // Null until a person picks a day: it goes along with the start of the loan.
   const [countsFrom, setCountsFrom] = useState<string | null>(null);
+  function typeRate(typed: string): void {
+    setRate(typed);
+    // "No interest" is no way to charge a rate, and nobody's is guessed: the list asks again.
+    if (isFree && isRate(typed)) setBasis('');
+    if (basis === '' && oldBasis === 'none' && !isRate(typed)) setBasis('none');
+  }
   const basisField = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     if (focusRate) basisField.current?.focus();
@@ -180,7 +189,7 @@ function LoanFields({
         <input name="principal" inputMode="decimal" defaultValue={centsToInput(item.principalCents ?? undefined)} className={inputClass} />
       </Field>
       <Field label={rateLabel(basis)}>
-        <input name="interestRate" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} className={inputClass} />
+        <input name="interestRate" inputMode="decimal" value={rate} onChange={(event) => typeRate(event.target.value)} className={inputClass} />
       </Field>
       <Field label="How the rate is charged" hint={basis === '' ? 'The statement or the agreement says which.' : BASIS_HINTS[basis]} className="sm:col-span-2">
         {/* Never picked for anybody: a monthly rate read as a yearly one is out by twelve. */}
@@ -200,18 +209,19 @@ function LoanFields({
           ))}
         </select>
       </Field>
-      {isChange && changed && (isFree || rate.trim() !== '') ? (
-        <Field label={isFree ? 'Interest-free from' : 'New rate starts'} hint="Earlier days stay as they were.">
-          <input type="date" name="rateEffectiveFrom" defaultValue={today} className={inputClass} />
+      {isChange && hasNewTerms ? (
+        <Field label={charges ? 'New rate starts' : 'Interest-free from'} hint="Earlier days stay as they were.">
+          <input type="date" name="rateEffectiveFrom" max={today} defaultValue={today} className={inputClass} />
         </Field>
       ) : null}
-      {!isChange && hasRate && !isFree ? (
+      {!isChange && charges ? (
         <Field label="Interest counts from" hint="Pick a later day if it was free until then.">
           <input
             type="date"
             name="rateEffectiveFrom"
             required
             min={started}
+            max={today}
             value={countsFrom ?? started}
             onChange={(event) => setCountsFrom(event.target.value)}
             className={inputClass}
@@ -221,7 +231,7 @@ function LoanFields({
       <InterestDayField
         started={started}
         today={today}
-        charged={hasRate && !isFree && basis !== ''}
+        charged={charges && basis !== ''}
         day={item.postingDay}
         usual={!isChange && basis === 'apr_daily' ? 'first' : 'start'}
       />

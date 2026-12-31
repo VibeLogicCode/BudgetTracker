@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { CROSS_ORIGIN_ERROR } from '@/lib/auth/csrf';
 import { NOT_YOURS_ERROR, SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
-import { addRateChange, itemLedger, listLoanAnchors, loanHistory } from '@/lib/loans';
+import { addRateChange, itemLedger, listLoanAnchors, loanHistory, loanOnDay } from '@/lib/loans';
 import { createWarrantyItem, getWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
 import { createItemType, listItemTypes } from '@/lib/warranty/types';
 
@@ -241,6 +241,32 @@ describe('removing a payment that was typed in', () => {
   });
 });
 
+describe('undoing a deleted payment', () => {
+  it('gives it back to the person it was for', async () => {
+    const itemId = loan();
+    const sam = insertTestUser(t.db, { name: 'Sam', username: 'sam' });
+    currentUser = { ...currentUser, role: 'admin' };
+    for (const person of [sam, null]) {
+      await record({}, payment(itemId));
+      const row = transactions().at(-1)!;
+      t.sqlite.prepare('update transactions set attributed_user_id = ? where id = ?').run(person, row.id);
+      const said = await deletePayment({}, form({ itemId, txnId: row.id }));
+      await record({}, form(said.was!));
+      expect(transactions().at(-1)).toEqual({ ...row, id: expect.any(Number), person });
+    }
+  });
+
+  it('works for one from before the loan started', async () => {
+    const itemId = loan();
+    await record({}, payment(itemId));
+    const [row] = transactions();
+    t.sqlite.prepare("update transactions set date = '2026-06-10' where id = ?").run(row!.id);
+    const said = await deletePayment({}, form({ itemId, txnId: row!.id }));
+    expect((await record({}, form(said.was!))).error).toBeUndefined();
+    expect(transactions()).toEqual([expect.objectContaining({ date: '2026-06-10', cents: 50_000 })]);
+  });
+});
+
 describe('saying whether a payment came before or after the balance of its day', () => {
   it('moves what is owed one way and back', async () => {
     const itemId = loan();
@@ -262,6 +288,27 @@ describe('checking the balance', () => {
     expect(balanceOf(itemId)).toBe(195_000);
     expect(await check({}, balance(itemId, { asOfDate: '2026-09-16' }))).toEqual({ message: 'Balance saved. The app had the same.' });
     expect(await check({}, balance(itemId, { asOfDate: '2026-09-17', balance: '1,960.10' }))).toEqual({ message: 'Balance saved. It is $10.10 more than the app had.' });
+  });
+
+  it('leaves a payment that came after it where it is when the figure is put right', async () => {
+    const itemId = loan({ currentBalanceCents: 80_000, balanceAsOfDate: TODAY });
+    await record({}, payment(itemId, { amount: '100', paidOn: TODAY }));
+    expect(owing(itemId)).toBe(70_000);
+    expect(loanOnDay(itemId, TODAY)).toMatchObject({ owingCents: null });
+    const said = await check({}, form({ itemId, asOfDate: TODAY, balance: '850', change: 'on' }));
+    expect(said).toEqual({ message: 'Balance saved.' });
+    expect(owing(itemId)).toBe(75_000);
+    // A new check of that day is what is owed with everything in it.
+    await check({}, form({ itemId, asOfDate: TODAY, balance: '760' }));
+    expect(owing(itemId)).toBe(76_000);
+  });
+
+  it('is held against the day without what came after it, when it is put right', async () => {
+    const itemId = loan();
+    await check({}, form({ itemId, asOfDate: TODAY, balance: '1900' }));
+    await record({}, payment(itemId, { amount: '100', paidOn: TODAY }));
+    expect(loanOnDay(itemId, TODAY).owingCents).toBe(190_000);
+    expect(loanOnDay(itemId, TODAY, true).owingCents).toBe(200_000);
   });
 
   it('says that a newer one still decides', async () => {

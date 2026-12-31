@@ -274,8 +274,6 @@ describe('adding a loan', () => {
     tap('Add loan');
     expect(field('Date of that payment').checkValidity()).toBe(false);
     expect(went.to).toBeNull();
-    // The start only waits for the same day, so More stays as it is.
-    expect(field('Started').closest('details')!.open).toBe(false);
     type('Date of that payment', '2026-12-04');
     expect([...(field('When interest is added') as unknown as HTMLSelectElement).options].map((option) => option.text)).toEqual([
       '1st of each month',
@@ -365,17 +363,18 @@ describe('adding a loan', () => {
     expect(listLoanAnchors(item.id)).toMatchObject([{ asOfDate: '2026-11-20' }]);
   });
 
-  it('opens More when the start day is what stops it', async () => {
+  /** Reports show a loan from the day it started, so a mortgage is not new debt in the month it is typed in. */
+  it('asks when it started in plain sight', async () => {
     await open({ kind: 'loan' });
     type('Name', 'Bank');
     type('Owed now', '3000');
+    expect(field('Started').closest('details')).toBeNull();
+    expect(screen.getByText('A rough day is fine. Reports show the loan from then on.')).toBeTruthy();
     type('Started', '2026-12-20');
     type('On', '2026-12-10');
-    const more = field('Started').closest('details')!;
-    expect(more.open).toBe(false);
     went.to = null;
     tap('Add loan');
-    expect(more.open).toBe(true);
+    expect(field('Started').checkValidity()).toBe(false);
     expect(went.to).toBeNull();
   });
 
@@ -383,7 +382,7 @@ describe('adding a loan', () => {
     await open({ kind: 'loan' });
     type('Name', 'Car');
     type('Owed now', '9000');
-    for (const label of ['Original amount', 'Payment each month', 'Started', 'Lender', 'How the rate is charged', 'Person', 'Term, in months', 'Notes']) {
+    for (const label of ['Original amount', 'Payment each month', 'Lender', 'How the rate is charged', 'Person', 'Term, in months', 'Notes']) {
       expect(field(label).closest('details'), label).not.toBeNull();
     }
     type('Payment each month', '250');

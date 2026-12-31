@@ -936,7 +936,9 @@ export function createManualTransaction(input: {
   description: string;
   amountCents: number;
   categoryId: number | null;
+  /** Null follows the account, whose owner it is for, unless it is `isShared`. */
   attributedUserId: number | null;
+  isShared?: boolean;
   notes?: string | null;
   userId: number;
   /** The ACTOR's role. Required, so a forgotten call site fails to compile. */
@@ -964,7 +966,7 @@ export function createManualTransaction(input: {
       .values({
         accountId: parsed.accountId,
         importId: null,
-        attributedUserId: parsed.attributedUserId ?? account.ownerUserId ?? null,
+        attributedUserId: parsed.attributedUserId ?? (input.isShared === true ? null : account.ownerUserId) ?? null,
         date: parsed.date,
         rawDescription: parsed.description,
         normalizedMerchant: normalizeMerchant(parsed.description),

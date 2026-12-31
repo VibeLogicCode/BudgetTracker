@@ -64,6 +64,25 @@ describe('0037: a checked balance is a line in the history', () => {
     expect(now).toEqual(['Repayment from Riley', 'Loan to Loan to Riley', `Borrowed from ${loanOf(ids[2]!)}`, `Payment to ${loanOf(ids[3]!)}`]);
   });
 
+  /** 2.2.0 forgot a cleared rate, and kept the interest it had added. */
+  it('ends a rate that was cleared where its interest stopped, and leaves the balance as it was', () => {
+    let id = 0;
+    const { sqlite } = upgraded((old) => {
+      const loan = old
+        .prepare("select p.item_id as id, max(p.period_end) as day, w.current_balance_cents as cents from loan_postings p join warranty_items w on w.id = p.item_id where p.kind = 'posting' group by p.item_id order by p.item_id limit 1")
+        .get() as { id: number; day: string; cents: number };
+      id = loan.id;
+      old.prepare('update warranty_items set interest_rate_basis = null, interest_rate_bps = null where id = ?').run(id);
+      old.prepare("insert into loan_rate_history (item_id, effective_from, rate_bps, basis, created_at) values (?, date(?, '+3 days'), 900, 'apr_monthly', '2026-01-01T00:00:00.000Z')").run(id, loan.day);
+    });
+    const rows = sqlite.prepare('select effective_from as day, rate_bps as bps, basis from loan_rate_history where item_id = ? order by effective_from, id').all(id) as { day: string; bps: number; basis: string }[];
+    const { day } = sqlite.prepare("select max(period_end) as day from loan_postings where item_id = ? and kind = 'posting'").get(id) as { day: string };
+    expect(rows.at(-1)).toEqual({ day, bps: 0, basis: 'none' });
+    expect(rows.slice(0, -1).every((row) => row.day < day && row.bps > 0)).toBe(true);
+    expect(rows.length).toBeGreaterThan(1);
+    expect(sqlite.prepare('select interest_rate_basis as basis, interest_rate_bps as bps from warranty_items where id = ?').get(id)).toEqual({ basis: 'none', bps: 0 });
+  });
+
   it('takes nothing but yes and no', () => {
     const { sqlite } = upgraded();
     expect(() => sqlite.exec('update loan_payments set after_balance = 2')).toThrow(/CHECK/);

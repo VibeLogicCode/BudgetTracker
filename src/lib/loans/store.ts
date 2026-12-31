@@ -88,7 +88,7 @@ export function loanFacts(tx: LoanTx, itemId: number): LoanFacts | null {
     );
 
   const interest = item.basis !== null && item.rateBps !== null;
-  const rateHistory: RateInForce[] = item.basis === null ? [] : ratesOf(tx, itemId);
+  const rateHistory = ratesOf(tx, itemId);
   const ordered = [...checks.values()];
   /*
     THE ITEM'S OWN COLUMNS ARE THE FALLBACK, and this is load-bearing. A day before the first rate
