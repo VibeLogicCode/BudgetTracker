@@ -46,50 +46,12 @@ describe('a fixed table scrolls instead of crushing its columns', () => {
   });
 });
 
-/**
- * The guard for the v1.15.0 responsive-table work (ruling S2).
- *
- * Below `sm`, a `responsive` TableWrap hides its `<thead>` and reprints each column's name from
- * the `<td>`'s `data-label` attribute instead (see `.data-table--stack` in globals.css). A `<td>`
- * with no `data-label` does not fall back to anything -- it prints a bare value on a phone with
- * nothing beside it to say what that value is, which is the same "data with no idea what it
- * means" defect the truncation guard above exists for, just triggered by going responsive
- * instead of by going narrow.
- *
- * COUNTED AGAINST THE CELLS, not the headers. This used to be a floor -- data-label count >=
- * `<th scope="col">` count -- which was a proxy, and v1.49.0 (review F6) showed why: scoping every
- * header in the notification settings tripped it, because two of that table's columns come from one
- * `CHANNELS.map` and therefore share a single `data-label={...}` in the source while every RENDERED
- * cell has one. Counting `<td>`s is the thing ruling S2 actually says, and a loop cannot skew it.
- *
- * Still a file-level count rather than a per-table one, for the reason the fixed/minWidth guard
- * above is a grep: several pages render more than one table, and a `<td>` in a non-responsive table
- * beside a responsive one is not a defect. The bug this catches -- a responsive table added with
- * unlabelled cells -- still shows up, because those cells push the unlabelled count above zero.
- */
-describe('a responsive table labels every cell (ruling S2)', () => {
-  it('every <td> in a file with a responsive TableWrap carries a data-label', () => {
-    const bad: string[] = [];
-    for (const rel of tsxFiles('src')) {
-      const source = fs.readFileSync(path.join(root, rel), 'utf8');
-      const isResponsive = [...source.matchAll(/<TableWrap[^>]*>/g)].some((match) =>
-        /\bresponsive\b/.test(match[0]),
-      );
-      if (!isResponsive) continue;
-
-      /*
-        Comments first: several files DESCRIBE their `<td>` markup in prose, and a sentence about a
-        cell is not a cell. Then each opening tag whole, newlines included -- these are formatted
-        one attribute per line, so a single-line match would read every multi-line cell as bare.
-
-        A cell spanning the whole row (a disclosure, an empty state) labels nothing: there is no
-        column for it to name, and the stacked layout prints it as its own line either way.
-      */
-      const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-      const cells = [...code.matchAll(/<td[\s\S]*?>/g)].map((match) => match[0]);
-      const unlabelled = cells.filter((cell) => !cell.includes('data-label') && !cell.includes('colSpan')).length;
-      if (unlabelled > 0) bad.push(`${rel}: ${unlabelled} of ${cells.length} <td> without data-label`);
-    }
-    expect(bad).toEqual([]);
+/** 2.2.1: a row that turned into a tall card on a phone was the look before 2.0. A list is a list, a table is narrow. */
+describe('no table turns into a stack of cards on a phone', () => {
+  it('has nothing left of that style', () => {
+    const css = fs.readFileSync(path.join(root, 'src/app/globals.css'), 'utf8');
+    expect(css).not.toContain('--stack');
+    const left = tsxFiles('src').filter((rel) => /data-label|cell-stack|<TableWrap[^>]*\bresponsive\b/.test(fs.readFileSync(path.join(root, rel), 'utf8')));
+    expect(left).toEqual([]);
   });
 });

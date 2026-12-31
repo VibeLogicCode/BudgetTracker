@@ -130,7 +130,7 @@ function PlaceLink({
       className={`${className} ${tone}`}
     >
       <item.Icon className={`size-5 shrink-0 ${current ? 'text-accent-text [stroke-width:2.3]' : ''}`} />
-      <span data-label="">{item.label}</span>
+      <span>{item.label}</span>
       {count !== null ? (
         <span
           className={`tabnum rounded-xs bg-accent px-1.5 font-semibold text-accent-fg ${

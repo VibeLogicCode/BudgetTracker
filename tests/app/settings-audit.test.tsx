@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, cleanup, screen } from '@testing-library/react';
-import { appendAudit } from '@/lib/audit';
+import { render, cleanup, screen, within } from '@testing-library/react';
+import fs from 'node:fs';
+import { appendAudit, type AuditAction } from '@/lib/audit';
 import { createSeededTestDb, insertTestUser, type TestDb } from '../helpers/db';
 
 /**
@@ -24,6 +25,8 @@ afterEach(() => {
   current?.cleanup();
   current = null;
 });
+
+const lines = () => within(screen.getByRole('list')).getAllByRole('listitem').map((line) => (line.textContent ?? '').replace(/\s+/g, ' ').trim());
 
 describe('AuditPage', () => {
   it('shows an empty state, with a way back, when nothing has ever been deleted', async () => {
@@ -65,12 +68,12 @@ describe('AuditPage', () => {
     expect(screen.getByText('Deleted "Old Fridge"')).toBeTruthy();
     expect(screen.getByText('Deleted a bill, loan or warranty')).toBeTruthy();
     expect(screen.getByText('Undid an import')).toBeTruthy();
-    expect(screen.getAllByText('Admin').length).toBeGreaterThan(0);
-
+    
     // Newest first: undo_import (Aug 21) renders before delete_item (Aug 20).
-    const rows = screen.getAllByRole('row');
-    const bodyText = rows.map((row) => row.textContent ?? '').join('\n');
-    expect(bodyText.indexOf('Undid an import')).toBeLessThan(bodyText.indexOf('Deleted a bill, loan or warranty'));
+    expect(lines()).toEqual([
+      'Undid an importAdmin, Aug 21 at 06:00',
+      'Deleted a bill, loan or warrantyDeleted "Old Fridge"Admin, Aug 20 at 06:00',
+    ]);
   });
 
   it('labels the local AI actions (v1.64.0)', async () => {
@@ -88,7 +91,7 @@ describe('AuditPage', () => {
     expect(screen.getByText('Local AI on: test-model:1b at 192.168.1.50:11434')).toBeTruthy();
   });
 
-  it('falls back to the raw action string for an action label it does not recognize', async () => {
+  it('still reads as words for an action it does not know', async () => {
     current = createSeededTestDb();
     const adminId = insertTestUser(current.db, { name: 'Admin', username: 'admin', role: 'admin' });
     currentUser.value = { id: adminId, name: 'Admin', username: 'admin', role: 'admin', visibility: 'household' };
@@ -106,30 +109,24 @@ describe('AuditPage', () => {
     const { default: AuditPage } = await import('@/app/(app)/settings/audit/page');
     render(await AuditPage());
 
-    expect(screen.getByText('archive_bill')).toBeTruthy();
+    expect(screen.getByText('Archive bill')).toBeTruthy();
   });
 
-  it('the Which cell carries cell-stack-headline (v1.15.0, ruling S3)', async () => {
+  /** A code such as undo_bulk_action means nothing to the person reading. */
+  it('has plain words for everything the app records', async () => {
     current = createSeededTestDb();
     const adminId = insertTestUser(current.db, { name: 'Admin', username: 'admin', role: 'admin' });
     currentUser.value = { id: adminId, name: 'Admin', username: 'admin', role: 'admin', visibility: 'household' };
-    appendAudit({
-      userId: adminId,
-      action: 'delete_item',
-      entity: 'warranty_items',
-      entityId: 42,
-      detail: 'Deleted "Old Fridge"',
-      at: '2026-08-20T10:00:00.000Z',
-    });
+    const source = fs.readFileSync('src/lib/audit.ts', 'utf8');
+    const union = source.slice(source.indexOf('export type AuditAction ='), source.indexOf(';', source.indexOf('export type AuditAction =')));
+    const actions = [...union.matchAll(/'([a-z_]+)'/g)].map((match) => match[1] as AuditAction);
+    expect(actions.length).toBeGreaterThan(15);
+    for (const action of actions) appendAudit({ userId: adminId, action, entity: 'settings', entityId: 0 });
 
     const { default: AuditPage } = await import('@/app/(app)/settings/audit/page');
     render(await AuditPage());
 
-    // "Which" (the specific item/import a row is about) is what tells one deletion apart
-    // from another when When/Who/What repeat, so it is the phone card's headline -- the
-    // last <td> in the row.
-    const row = screen.getAllByRole('row')[1];
-    const cells = row.querySelectorAll('td');
-    expect(cells[cells.length - 1].className).toContain('cell-stack-headline');
+    expect(lines()).toHaveLength(actions.length);
+    expect(lines().filter((line) => line.includes('_') || line.includes('#'))).toEqual([]);
   });
 });

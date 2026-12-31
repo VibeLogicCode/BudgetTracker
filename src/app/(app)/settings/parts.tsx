@@ -11,7 +11,6 @@ export function SettingsFrame({
   description,
   back = PLACES.settings,
   actions,
-  wide = false,
   children,
 }: {
   title: string;
@@ -19,12 +18,10 @@ export function SettingsFrame({
   /** The page this one was opened from, or null for a person who may not open it. */
   back?: Place | null;
   actions?: ReactNode;
-  /** For a page that holds a wide table. */
-  wide?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className={`flex flex-col gap-6 ${wide ? 'max-w-5xl' : 'max-w-3xl'}`}>
+    <div className="flex max-w-3xl flex-col gap-6">
       <div className="flex flex-col gap-3">
         {back ? <BackLink href={back.href}>Back to {back.label}</BackLink> : null}
         <PageHeader title={title} description={description} actions={actions} />

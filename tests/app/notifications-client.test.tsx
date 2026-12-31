@@ -576,7 +576,7 @@ describe('§11.6: recent deliveries', () => {
         })}
       />,
     );
-    expect(container.querySelector('td[data-label="When"]')?.textContent).toBe('08:35');
+    expect(container.querySelector('ul[aria-label="Recent messages"] li')?.textContent).toBe('Something is coming dueSam, Telegram, 08:35Sent');
     expect(container.textContent).not.toContain('2026-08-17T12:35:00.000Z');
   });
 
