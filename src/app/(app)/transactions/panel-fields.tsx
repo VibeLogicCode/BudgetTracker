@@ -424,19 +424,24 @@ export function KindField({ row, onPick }: { row: PanelData; onPick: (kind: 'spe
 /** Can only some of it be on a loan? A split says how much in its own dialog, and a transfer has no parts. */
 const canBeInPart = (row: PanelData) => !row.divided && !row.transfer && Math.abs(row.amountCents) > 1;
 
+/** Brings what just opened into view, buttons and all: focus brings only a field, and a phone's foot can cover the rest. */
+function useIntoView<T extends Element>(again?: unknown) {
+  const place = useRef<T | null>(null);
+  useEffect(() => {
+    // Braces: newer browsers answer with a promise, which an effect may not return.
+    place.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [again]);
+  return place;
+}
+
 /** Only some of a transaction on a loan. The whole of it is typed as an amount too, and is a link of the whole again. */
 function HowMuch({ start, row, onSave, onClose }: { start: number | null; row: PanelData; onSave: (cents: number) => Promise<boolean>; onClose: () => void }) {
   const whole = Math.abs(row.amountCents);
   const [typed, setTyped] = useState(() => centsToInput(start ?? undefined));
   const [problem, setProblem] = useState<string | null>(null);
   const field = useRef<HTMLInputElement | null>(null);
-  const form = useRef<HTMLFormElement | null>(null);
+  const form = useIntoView<HTMLFormElement>(problem);
   const problemId = useId();
-  // Focus brings only the field into view, and Save and the problem are under it.
-  useEffect(() => {
-    // Braces: newer browsers answer with a promise, which an effect may not return.
-    form.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [problem]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -507,10 +512,11 @@ function asksHowMuch(row: PanelData, { direction, owingCents }: PanelLoan): bool
 /** That question. Everything else here saves at once, so it says that this has not. */
 function AllOrPart({ loan, row, onSave, onClose }: { loan: PanelLoan; row: PanelData; onSave: (cents?: number) => Promise<boolean>; onClose: () => void }) {
   const [part, setPart] = useState(false);
+  const place = useIntoView<HTMLDivElement>();
   const whole = Math.abs(row.amountCents);
   const owed = loan.owingCents !== null && loan.owingCents < whole ? loan.owingCents : null;
   return (
-    <div className="flex flex-col gap-2.5 pl-3">
+    <div ref={place} className="flex flex-col gap-2.5 pl-3">
       <div className="flex flex-col gap-1.5">
         <Answers
           label={`Is all ${money(whole)} for ${loan.name}?`}
@@ -729,8 +735,10 @@ function NewLoan({ row, onCancel, onSave }: { row: PanelData; onCancel: () => vo
   // Money that came in cannot be the first thing we lent. Money that went out most likely is.
   const directions: LoanDirection[] = row.amountCents > 0 ? ['owed'] : ['lent', 'owed'];
   const [direction, setDirection] = useState(directions[0] as LoanDirection);
+  const place = useIntoView<HTMLFormElement>();
   return (
     <form
+      ref={place}
       onSubmit={(event) => {
         event.preventDefault();
         onSave(String(new FormData(event.currentTarget).get('name') ?? ''), direction);

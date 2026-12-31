@@ -590,6 +590,20 @@ describe('TransactionPanel', () => {
     expect(field('Category').value).toBe(String(h.category('Salary')));
   });
 
+  it('brings a question or a form that opens under the list into view, buttons and all', async () => {
+    const work = addItem('loan', 'Work expenses', 12_000, 'lent');
+    await open(h.add('ACME TOOLS INC', 222_000));
+    const shown: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown.push(this.textContent ?? '');
+    };
+    onTestFinished(() => void Reflect.deleteProperty(Element.prototype, 'scrollIntoView'));
+    pick(PART_OF, `loan:${work}`);
+    expect(shown.at(-1)).toContain('Not saved until you answer.');
+    pick(PART_OF, 'new');
+    expect(shown.at(-1)).toContain('Start this loan');
+  });
+
   it('Cancel and Escape leave the amount as it was, and the keyboard goes back to the button', async () => {
     const work = addItem('loan', 'Work expenses', 500_000, 'lent');
     await open(h.add('ACME TOOLS INC', 222_000));
