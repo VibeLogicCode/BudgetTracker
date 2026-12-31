@@ -5,6 +5,7 @@ import type { SessionUser } from '@/lib/auth/session';
 import { SELF_ONLY_ERROR, type Viewer } from '@/lib/auth/viewer';
 import { listCategories } from '@/lib/categories';
 import { recentChanges } from '@/lib/changes';
+import { addRateChange, listLoanSummaries } from '@/lib/loans';
 import { getSplits, setTransactionSplits } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
 import { LOAN_PART_CATEGORY_ERROR } from '@/lib/warranty/constants';
@@ -21,7 +22,7 @@ import { saveSplitsAction } from '@/app/(app)/transactions/actions';
 import { loadAll } from '@/app/(app)/transactions/all-data';
 import { fileReviewAction, undoReviewAction } from '@/app/(app)/transactions/review/review-actions';
 import { loadReview } from '@/app/(app)/transactions/review/load-review';
-import { loadPanelAction, saveNextTimeAction, savePartAction, saveRowAction, undoAction } from '@/app/(app)/transactions/row-actions';
+import { loadPanelAction, saveNextTimeAction, savePartAction, saveRowAction, saveRowsAction, undoAction } from '@/app/(app)/transactions/row-actions';
 import type { PanelData, RowSaved } from '@/app/(app)/transactions/row-types';
 
 /** Part of a transaction on a loan, as the screens save it. Every name and figure is invented. */
@@ -127,7 +128,7 @@ describe('the short way', () => {
   it('says how much came off when the part is more than the loan was owed', async () => {
     const work = loan('Work expenses', 'lent', 5_000);
     const done = await saved(onLoan(deposit(), work, 12_000));
-    expect(done.message).toContain('Only $50.00 of this $120.00 came off');
+    expect(done.message).toBe('Saved. $50.00 of the $120.00 came off, because that was all that was owed. The loan is paid off.');
     expect(balance(work)).toBe(0);
   });
 
@@ -143,16 +144,16 @@ describe('the short way', () => {
 
   it('refuses in words, and writes nothing', async () => {
     const [work, trip, hydro] = [loan('Work expenses', 'lent'), loan('Trip money', 'lent'), addItem('bill', { name: 'Hydro', ownerUserId: h.alex.id })];
-    const [id, taken, paid, divided] = [deposit(), deposit(), h.add('CITY HYDRO', -9_000), h.add('CORNER BISTRO', -9_000)];
+    const [id, paid, divided] = [deposit(), h.add('CITY HYDRO', -9_000), h.add('CORNER BISTRO', -9_000)];
     const due = addInstallment({ itemId: hydro, dueDate: '2026-03-12', amountCents: 9_000 });
-    await saved(onLoan(taken, trip));
     await saved(savePartAction({ rowId: paid, to: { kind: 'bill', itemId: hydro, installmentId: due } }));
     setTransactionSplits({ txnId: divided, parts: [-4_000, -5_000].map((amountCents) => ({ categoryId: h.category('Gifts'), amountCents })), userId: h.alex.id });
+    // Divided by hand and on a loan in full: no other loan takes a part of it, and it stays where it is.
+    await saved(onLoan(divided, trip));
     const before = state();
     for (const wrong of [0, -12_000]) expect(await refusal(onLoan(id, work, wrong))).toBe('Enter an amount above zero.');
     expect(await refusal(onLoan(id, work, 222_001))).toBe('The whole transaction is $2,220.00. Enter that or less.');
     expect(await refusal(onLoan(id, work, 0.5))).toBe('Invalid request.');
-    expect(await refusal(onLoan(taken, work, 12_000))).toBe('It already counts in full on Trip money. Unlink it there first.');
     expect(await refusal(onLoan(paid, work, 1_000))).toBe('It already counts in full on Hydro. Unlink it there first.');
     expect(await refusal(onLoan(divided, work, 1_000))).toMatch(/^This one is split\./);
     expect(await refusal(onLoan(h.add('MAPLE AUTO FIN', -50_000), loan('Car loan', 'owed'), 40_000))).toBe(LOAN_PART_CATEGORY_ERROR);
@@ -179,6 +180,75 @@ describe('the short way', () => {
     await saved(onLoan(id, car, 40_000));
     const { row } = await saved(saveRowAction({ rowId: id, categoryId: h.category('Groceries') }));
     expect(row).toMatchObject({ categoryId: h.category('Groceries'), restCents: -10_000, parts: [{ loan: 'Car loan', categoryId: h.category('Gas'), amountCents: -40_000 }, { loan: null, categoryId: null }] });
+  });
+});
+
+describe('another loan', () => {
+  it('takes all of it over, and says which loan it left', async () => {
+    const [work, trip] = [loan('Work expenses', 'lent', 300_000), loan('Trip money', 'lent', 400_000)];
+    const id = deposit();
+    await saved(onLoan(id, work));
+    const before = state();
+    const moved = await saved(onLoan(id, trip));
+    expect(moved.message).toBe('Saved. It is now on Trip money instead of Work expenses. $2,220.00 came off what they owe.');
+    expect(moved.row).toMatchObject({ name: 'Repayment from Trip money', links: [{ name: 'Trip money', cents: 222_000 }] });
+    expect([balance(work), balance(trip)]).toEqual([300_000, 178_000]);
+    expect(recentChanges({ viewer: h.alex, now: new Date() })[0]?.label).toBe('Repayment from Work expenses: moved from Work expenses to Trip money');
+    await saved(undoAction({ changeIds: [moved.changeId], rowId: id }));
+    expect(state()).toEqual(before);
+  });
+
+  it('takes part of it, and the first loan lets go of all of it', async () => {
+    const [work, trip] = [loan('Work expenses', 'lent', 300_000), loan('Trip money', 'lent', 12_000)];
+    const id = deposit();
+    await saved(onLoan(id, work));
+    const before = state();
+    const moved = await saved(onLoan(id, trip, 12_000));
+    expect(moved.message).toBe('Saved. It is now on Trip money instead of Work expenses. $120.00 came off, and the loan is paid off.');
+    expect(moved.row).toMatchObject({ name: 'ACME TOOLS INC', waiting: true, partly: '$120.00 on Trip money', links: [{ name: 'Trip money', cents: 12_000 }] });
+    expect([balance(work), balance(trip)]).toEqual([300_000, 0]);
+    await saved(undoAction({ changeIds: [moved.changeId], rowId: id }));
+    expect(state()).toEqual(before);
+  });
+
+  it('that cannot take the part leaves it whole on the first', async () => {
+    const [car, home] = [loan('Car loan', 'owed', 500_000), loan('Home loan', 'owed', 900_000)];
+    const id = h.add('MAPLE AUTO FIN', -50_000);
+    await saved(onLoan(id, car));
+    const before = state();
+    expect(await refusal(onLoan(id, home, 40_000))).toBe(LOAN_PART_CATEGORY_ERROR);
+    expect(await refusal(onLoan(id, home, 50_001))).toBe('The whole transaction is $500.00. Enter that or less.');
+    expect(state()).toEqual(before);
+  });
+
+  it('for several at once: each leaves the loan it was on, none counts twice, and one Undo takes them all back', async () => {
+    const [car, home] = [loan('Car loan', 'owed', 500_000), loan('Home loan', 'owed', 900_000)];
+    const [on, free, there] = [1, 2, 3].map(() => h.add('MAPLE AUTO FIN', -10_000)) as [number, number, number];
+    await saved(onLoan(on, car));
+    await saved(onLoan(there, home));
+    const before = state();
+    vi.setSystemTime(new Date(AT.getTime() + 60_000));
+    const done = await saveRowsAction({ rowIds: [on, free, there], loanId: home });
+    if (!done.ok) throw new Error(done.error);
+    expect(done.message).toBe('2 transactions changed, 1 left as it was');
+    expect([balance(car), balance(home)]).toEqual([500_000, 870_000]);
+    await saved(undoAction({ changeIds: done.changeIds, rowId: null }));
+    expect(state()).toEqual(before);
+  });
+});
+
+describe('what the panel knows of a loan before it is picked', () => {
+  it('is all that is owed today, interest so far included', async () => {
+    const car = loan('Car loan', 'owed', 40_000);
+    addRateChange({ itemId: car, effectiveFrom: '2026-01-05', rateBps: 1_200, basis: 'apr_daily', actorUserId: h.alex.id, at: AT });
+    const id = h.add('MAPLE AUTO FIN', -50_000);
+    const [known] = (await open(id)).loans;
+    const today = listLoanSummaries('2026-03-10', h.alex)[0];
+    expect(known).toEqual({ id: car, name: 'Car loan', direction: 'owed', owingCents: today?.owingTodayCents });
+    expect(today?.accruedCents).toBeGreaterThan(0);
+    // Once it is on the loan, that much is offered as the part of it.
+    const put = await saved(onLoan(id, car));
+    expect(put.row.links).toMatchObject([{ cents: 50_000, owedCents: Number(/\$([\d.]+) of the/.exec(put.message)?.[1]?.replace('.', '')) }]);
   });
 });
 

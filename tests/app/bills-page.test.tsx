@@ -300,10 +300,20 @@ describe('the loans tab', () => {
     addItem('loan', { name: 'New one', ownerUserId: alex });
     await open({ tab: 'loans' });
     const cards = screen.getAllByRole('heading', { level: 2 }).map((heading) => textOf(heading.closest('li')));
-    expect(cards[0]).toBe('MortgageBirch Trust$299,12025% paid off');
-    expect(cards[1]).toContain('$9,000');
+    expect(cards[0]).toBe('MortgageBirch Trust$299,120.0025% paid off');
+    expect(cards[1]).toContain('$9,000.00');
     expect(cards[2]).toContain('No balance yet');
     expect(screen.getByRole('link', { name: /Mortgage/ }).getAttribute('href')).toBe(`/bills/${house}`);
+  });
+
+  it('says to the cent what is owed to us, and that a loan at nothing is paid off, whatever else is known of it', async () => {
+    addItem('loan', { name: 'Loan to Riley', ownerUserId: alex, loanDirection: 'lent', currentBalanceCents: 2_14 });
+    addItem('loan', { name: 'Loan to Sam', ownerUserId: alex, loanDirection: 'lent', currentBalanceCents: 0 });
+    await open({ tab: 'loans' });
+    const cards = screen.getAllByRole('heading', { level: 2 }).map((heading) => textOf(heading.closest('li')));
+    expect(cards[0]).toContain('$2.14owed to you');
+    expect(cards[0]).not.toContain('Paid off');
+    expect(cards[1]).toMatch(/\$0\.00Paid off$/);
   });
 
   it('is empty with a way forward', async () => {

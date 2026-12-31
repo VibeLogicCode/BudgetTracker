@@ -9,9 +9,9 @@ import { hintClass, inputClass, labelClass, selectClass, textareaClass } from '@
 import { centsToInput, parseAmountToCents } from '@/lib/money';
 import { PLACES } from '@/lib/places';
 import { effectivePartPerson } from '@/lib/split-person';
-import { LOAN_DIRECTION_LABELS, loanPartProblem, type LoanDirection } from '@/lib/warranty/constants';
+import { isLoanRepayment, LOAN_DIRECTION_LABELS, loanPartProblem, type LoanDirection } from '@/lib/warranty/constants';
 import { previewRowRuleAction } from './actions';
-import type { BillAnswer, PanelData, PanelLink, PanelPart, PanelStore, PartOf, StoreNextTime } from './row-types';
+import type { BillAnswer, PanelData, PanelLink, PanelLoan, PanelPart, PanelStore, PartOf, StoreNextTime } from './row-types';
 import { money, SHARED, TRANSFER_HINT } from './words';
 
 /** The panel's fields. Each draws one thing and hands back what was chosen; the panel saves it. */
@@ -421,10 +421,13 @@ export function KindField({ row, onPick }: { row: PanelData; onPick: (kind: 'spe
   );
 }
 
+/** Can only some of it be on a loan? A split says how much in its own dialog, and a transfer has no parts. */
+const canBeInPart = (row: PanelData) => !row.divided && !row.transfer && Math.abs(row.amountCents) > 1;
+
 /** Only some of a transaction on a loan. The whole of it is typed as an amount too, and is a link of the whole again. */
-function HowMuch({ link, row, onSave, onClose }: { link: PanelLink; row: PanelData; onSave: (cents: number) => Promise<boolean>; onClose: () => void }) {
+function HowMuch({ start, row, onSave, onClose }: { start: number | null; row: PanelData; onSave: (cents: number) => Promise<boolean>; onClose: () => void }) {
   const whole = Math.abs(row.amountCents);
-  const [typed, setTyped] = useState(() => centsToInput(link.cents < whole ? link.cents : (link.owedCents ?? undefined)));
+  const [typed, setTyped] = useState(() => centsToInput(start ?? undefined));
   const [problem, setProblem] = useState<string | null>(null);
   const field = useRef<HTMLInputElement | null>(null);
   const form = useRef<HTMLFormElement | null>(null);
@@ -491,8 +494,43 @@ function HowMuch({ link, row, onSave, onClose }: { link: PanelLink; row: PanelDa
   );
 }
 
-/** One loan or bill the transaction is on, how much of it counts there, and the way to change that. */
-function LinkLine({ link, row, onPick }: { link: PanelLink; row: PanelData; onPick: (to: PartOf) => Promise<boolean> }) {
+/**
+ * Whether a loan asks before it takes all of a transaction: money that came in can be pay with something
+ * paid back in it, and nobody pays back more than is owed. Exactly what is owed speaks for itself.
+ */
+function asksHowMuch(row: PanelData, { direction, owingCents }: PanelLoan): boolean {
+  const whole = Math.abs(row.amountCents);
+  if (!canBeInPart(row) || !isLoanRepayment(direction, row.amountCents) || owingCents === whole) return false;
+  return row.amountCents > 0 || (owingCents !== null && whole > owingCents);
+}
+
+/** That question. Everything else here saves at once, so it says that this has not. */
+function AllOrPart({ loan, row, onSave, onClose }: { loan: PanelLoan; row: PanelData; onSave: (cents?: number) => Promise<boolean>; onClose: () => void }) {
+  const [part, setPart] = useState(false);
+  const whole = Math.abs(row.amountCents);
+  const owed = loan.owingCents !== null && loan.owingCents < whole ? loan.owingCents : null;
+  return (
+    <div className="flex flex-col gap-2.5 pl-3">
+      <div className="flex flex-col gap-1.5">
+        <Answers
+          label={`Is all ${money(whole)} for ${loan.name}?`}
+          options={[
+            { label: 'All of it', value: false, on: false },
+            { label: 'Only part…', value: true, on: part },
+          ]}
+          onPick={(only) => (only ? setPart(true) : void onSave().then((saved) => (saved ? onClose() : undefined)))}
+        />
+        <span className={hintClass}>
+          {owed === null ? '' : `${loan.direction === 'lent' ? 'They owe' : 'You owe'} ${money(owed)}. `}Not saved until you answer.
+        </span>
+      </div>
+      {part ? <HowMuch start={owed === 0 ? null : owed} row={row} onSave={onSave} onClose={onClose} /> : null}
+    </div>
+  );
+}
+
+/** One loan or bill the transaction is on, how much of it counts there, and the way to change that, unless it is about to move. */
+function LinkLine({ link, row, moving, onPick }: { link: PanelLink; row: PanelData; moving: boolean; onPick: (to: PartOf) => Promise<boolean> }) {
   const [asking, setAsking] = useState(false);
   // "Only part…" and "Change…" are two buttons, and one takes over from the other when the answer
   // arrives. Whoever had the focus passes it on.
@@ -505,8 +543,8 @@ function LinkLine({ link, row, onPick }: { link: PanelLink; row: PanelData; onPi
   }, []);
   const whole = Math.abs(row.amountCents);
   const partly = link.cents !== whole;
-  // A split says how much in its own dialog, and a second loan or bill would still count all of it.
-  const canChange = link.kind === 'loan' && !row.divided && !row.transfer && row.links.length === 1 && whole > 1;
+  // Next to a second one, from before a transaction was on one loan at a time, all of it would still count there.
+  const canChange = link.kind === 'loan' && canBeInPart(row) && row.links.length === 1 && !moving;
   const what = row.parts.find((part) => part.loanItemId === link.itemId && part.categoryId !== null)?.categoryId ?? null;
   const change = (label: string, name?: string) =>
     canChange && !asking ? (
@@ -542,9 +580,9 @@ function LinkLine({ link, row, onPick }: { link: PanelLink; row: PanelData; onPi
           Counts the whole {money(whole)}.{change('Only part…')}
         </span>
       )}
-      {asking ? (
+      {asking && !moving ? (
         <HowMuch
-          link={link}
+          start={partly ? link.cents : link.owedCents}
           row={row}
           onSave={(amountCents) => onPick({ kind: 'loan', itemId: link.itemId, amountCents })}
           onClose={() => {
@@ -569,13 +607,22 @@ export function PartOfField({
   onNewLoan: (name: string, direction: LoanDirection) => void;
 }) {
   const [starting, setStarting] = useState<'choose' | 'loan' | null>(null);
+  /** The loan that was picked and first asks how much of it. */
+  const [asking, setAsking] = useState<number | null>(null);
+  // Its buttons go with the answer. Whoever had the keyboard there goes on at what is left.
+  const place = useRef<HTMLElement | null>(null);
+  const wasAsking = useRef(false);
+  useEffect(() => {
+    if (wasAsking.current && asking === null && document.activeElement === document.body) place.current?.focus();
+    wasAsking.current = asking !== null;
+  }, [asking]);
   // Money that came in pays no bill and buys nothing, but it can be a loan.
   const fresh = row.amountCents > 0 ? 'loan' : 'choose';
   const linked = row.links.length > 0;
   // It is part of something now, so nothing is being started; an Undo finds the list closed.
   if (linked && starting !== null) setStarting(null);
 
-  // What pays a bill pays nothing else. What pays a loan in full can pay another one in full; by its parts, the split says which.
+  // What pays a bill pays nothing else. What pays a loan in full can move to another one; by its parts, the split says which.
   const taken = row.links.some((link) => link.kind === 'bill' || link.cents !== Math.abs(row.amountCents));
   const loans = taken ? [] : row.loans.filter((loan) => !row.links.some((link) => link.itemId === loan.id));
   const loanOptions = loans.map((loan) => (
@@ -583,32 +630,50 @@ export function PartOfField({
       {loan.name}
     </option>
   ));
+  // Made a transfer meanwhile, it has no parts to ask about.
+  const asked = canBeInPart(row) ? loans.find((loan) => loan.id === asking) : undefined;
+  const question =
+    asked === undefined ? null : (
+      <AllOrPart
+        key={asked.id}
+        loan={asked}
+        row={row}
+        onSave={(amountCents) => onPick({ kind: 'loan', itemId: asked.id, ...(amountCents === undefined ? {} : { amountCents }) })}
+        onClose={() => setAsking(null)}
+      />
+    );
 
   function pick(value: string) {
     setStarting(value === 'new' ? fresh : null);
     const [kind, itemId, installmentId] = value.split(':');
-    if (kind === 'loan') void onPick({ kind, itemId: Number(itemId) });
+    const loan = kind === 'loan' ? loans.find((one) => one.id === Number(itemId)) : undefined;
+    const asks = loan !== undefined && asksHowMuch(row, loan);
+    setAsking(asks ? loan.id : null);
+    if (loan !== undefined && !asks) void onPick({ kind: 'loan', itemId: loan.id });
     if (kind === 'bill') void onPick({ kind, itemId: Number(itemId), installmentId: Number(installmentId) });
   }
   if (linked) {
     return (
       <div className="flex flex-col gap-1">
-        <h3 className={labelClass}>Part of</h3>
+        <h3 ref={(node) => void (place.current = node)} tabIndex={-1} className={`${labelClass} outline-none`}>
+          Part of
+        </h3>
         <ul>
           {row.links.map((link) => (
-            <LinkLine key={`${link.kind}-${link.itemId}`} link={link} row={row} onPick={onPick} />
+            <LinkLine key={`${link.kind}-${link.itemId}`} link={link} row={row} moving={asked !== undefined} onPick={onPick} />
           ))}
         </ul>
         {loans.length === 0 ? null : (
-          <Labelled label="Also part of">
+          <Labelled label="Move to another loan">
             {(id) => (
-              <select id={id} value="" onChange={(event) => pick(event.target.value)} className={selectClass}>
-                <option value="">None</option>
+              <select id={id} value={asked === undefined ? '' : `loan:${asked.id}`} onChange={(event) => pick(event.target.value)} className={selectClass}>
+                <option value="">Pick a loan</option>
                 {loanOptions}
               </select>
             )}
           </Labelled>
         )}
+        {question}
       </div>
     );
   }
@@ -616,7 +681,13 @@ export function PartOfField({
     <>
       <Labelled label="Part of a bill or loan">
         {(id) => (
-          <select id={id} value={starting === null ? '' : 'new'} onChange={(event) => pick(event.target.value)} className={selectClass}>
+          <select
+            ref={(node) => void (place.current = node)}
+            id={id}
+            value={starting !== null ? 'new' : asked === undefined ? '' : `loan:${asked.id}`}
+            onChange={(event) => pick(event.target.value)}
+            className={selectClass}
+          >
             <option value="">None</option>
             {row.dues.length === 0 ? null : (
               <optgroup label="Bills">
@@ -632,6 +703,7 @@ export function PartOfField({
           </select>
         )}
       </Labelled>
+      {question}
       {starting === 'choose' ? (
         <div role="group" aria-label="Start a new one from this transaction" className="flex flex-wrap items-center gap-2 pl-3">
           <Link href={newItemHref('bill', row.id)} className={buttonClass('secondary', 'sm')}>
@@ -654,31 +726,25 @@ export function PartOfField({
 const newItemHref = (kind: 'bill' | 'warranty', rowId: number) => `${PLACES.bills.href}/new?kind=${kind}&transactionId=${rowId}`;
 
 function NewLoan({ row, onCancel, onSave }: { row: PanelData; onCancel: () => void; onSave: (name: string, direction: LoanDirection) => void }) {
-  // Money that came in cannot be the first thing we lent.
+  // Money that came in cannot be the first thing we lent. Money that went out most likely is.
   const directions: LoanDirection[] = row.amountCents > 0 ? ['owed'] : ['lent', 'owed'];
+  const [direction, setDirection] = useState(directions[0] as LoanDirection);
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        onSave(String(form.get('name') ?? ''), form.get('direction') as LoanDirection);
+        onSave(String(new FormData(event.currentTarget).get('name') ?? ''), direction);
       }}
       className="flex flex-col gap-2.5 pl-3"
     >
       <Labelled label="Name of the loan">
         {(id) => <input id={id} name="name" required maxLength={80} autoFocus className={inputClass} />}
       </Labelled>
-      <Labelled label="Which way">
-        {(id) => (
-          <select id={id} name="direction" className={selectClass}>
-            {directions.map((direction) => (
-              <option key={direction} value={direction}>
-                {LOAN_DIRECTION_LABELS[direction]}
-              </option>
-            ))}
-          </select>
-        )}
-      </Labelled>
+      <Answers
+        label="Who owes"
+        options={directions.map((one) => ({ label: LOAN_DIRECTION_LABELS[one], value: one, on: one === direction }))}
+        onPick={setDirection}
+      />
       <div className="flex gap-2">
         <button type="submit" className={buttonClass('secondary', 'sm')}>
           Start this loan

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { addItem } from '../helpers/items';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { createAccount } from '@/lib/accounts';
@@ -132,22 +133,16 @@ describe('Net worth and debt', () => {
     const thisMonth = today.slice(0, 7);
     recordBalanceSnapshot({ accountId, date: '2026-12-15', balanceCents: 100_000, source: 'manual' });
     recordBalanceSnapshot({ accountId, date: `${thisMonth}-01`, balanceCents: 130_000, source: 'manual' });
-    const type = t!.sqlite
-      .prepare(`insert into warranty_item_types (name, is_subscription, kind, created_at) values ('Mortgage', 0, 'loan', ?) returning id`)
-      .get(today) as { id: number };
-    t!.sqlite
-      .prepare(
-        `insert into warranty_items
-           (name, purchase_date, is_lifetime, owner_user_id, type_id, current_balance_cents, balance_updated_at, loan_direction, created_at, updated_at)
-         values ('House', '2024-01-15', 0, ?, ?, 30000000, ?, 'owed', ?, ?)`,
-      )
-      .run(alex.id, type.id, today, today, today);
+    addItem('loan', { name: 'House', ownerUserId: alex.id, purchaseDate: '2024-01-15', currentBalanceCents: 300_000_00, balanceAsOfDate: today });
     const { container } = render(<Worth today={today} viewer={viewer} />);
     expect(container.textContent).toContain('Net worth is −$298,700.00. We own $1,300.00 and owe $300,000.00.');
     expect(container.textContent).not.toContain('down');
-    expect(container.textContent).toMatch(/Loans count in full from/);
+    // It was there in December too, and nobody said how large it was.
     const december = screen.getByRole('rowheader', { name: 'Dec 2026' }).closest('tr')!;
-    expect(december.querySelector('td:last-child')!.textContent).toBe('—');
+    expect(december.querySelector('td:last-child')!.textContent).toBe('$300,000.00');
+    expect(container.textContent).toContain('a loan counts at the first balance typed in for it.');
+    // The months with nothing but that to say are not there.
+    expect(screen.queryByRole('rowheader', { name: 'Nov 2026' })).toBeNull();
   });
 
   it('notes missing and stale accounts, in the singular and plural', () => {

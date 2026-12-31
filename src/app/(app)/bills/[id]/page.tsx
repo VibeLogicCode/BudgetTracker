@@ -8,8 +8,7 @@ import { listCategories } from '@/lib/categories';
 import { categorySelectOptions } from '@/lib/category-order';
 import { todayIso } from '@/lib/dates';
 import { itemPlace } from '@/lib/item-links';
-import { itemLedger, listLoanRules, listRateHistory, loanDetail } from '@/lib/loans';
-import { loanPaymentLines } from '@/lib/loans/payment-split';
+import { itemLedger, listLoanAnchors, listLoanRules, listRateHistory, loanDetail, uncountedPayments } from '@/lib/loans';
 import { PLACES } from '@/lib/places';
 import { displayNameOf, getTransaction } from '@/lib/transactions';
 import { warrantyStatus } from '@/lib/warranty/expiry';
@@ -46,14 +45,15 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
   const accounts = listAccounts({}, viewer).map((account) => ({ id: account.id, name: account.name }));
 
   if (item.kind === 'loan') {
-    const detail = loanDetail(item.id, today, viewer);
     return (
       <LoanPage
         {...shared}
-        detail={detail}
-        payments={loanPaymentLines(linked, detail?.ledger ?? null, item.loanDirection)}
+        detail={loanDetail(item.id, today, viewer)}
+        payments={linked}
+        balances={listLoanAnchors(item.id).filter((balance) => balance.retractedAt === null)}
         rates={listRateHistory(item.id)}
         rules={listLoanRules(item.id)}
+        uncounted={uncountedPayments(item.id, today)}
         accounts={accounts}
       />
     );

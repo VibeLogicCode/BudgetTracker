@@ -29,12 +29,14 @@ export interface PanelLink {
   detail: string | null;
   /** How much of the transaction it takes, without its sign. */
   cents: number;
-  /** What was owing on the loan before this paid it back, when that is less than the transaction. */
+  /** What was owed on the loan before this paid it back, when that is less than the transaction. */
   owedCents: number | null;
 }
 
 export interface PanelLoan extends Named {
   direction: LoanDirection;
+  /** Everything owed on it today, interest so far included. Null when it has no balance. */
+  owingCents: number | null;
 }
 
 export interface PanelPart extends SplitRow {
@@ -104,6 +106,8 @@ export type RowSaved =
       /** When it was done, by the server's clock. */
       at: string;
       row: PanelData | null;
+      /** The loan this started. */
+      loanId?: number;
     }
   | { ok: false; error: string };
 

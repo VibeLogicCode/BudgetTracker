@@ -1,11 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu';
 import { buttonClass } from '@/components/ui/Button';
 import { DetailPanel } from '@/components/ui/DetailPanel';
 import { RowDialog } from '@/components/ui/RowDialog';
 import { SplitDialog } from '@/components/transactions/SplitDialog';
+import { itemHref } from '@/lib/item-links';
 import { transactionsHref } from '@/lib/transaction-links';
 import { createRulesFromRowAction, deleteTransactionAction, saveSplitsAction, type ActionState } from './actions';
 import { BillField, CategoryField, KindField, NameLine, NextTimeField, NoteField, PartOfField, Parts, PersonField, SwitchedNotice } from './panel-fields';
@@ -52,7 +54,7 @@ export function TransactionPanel(props: TransactionPanelProps) {
   return <Panel key={props.rowId} {...props} />;
 }
 
-type Said = { kind: 'saving' } | { kind: 'saved'; message: string; changeIds: number[] } | { kind: 'error'; message: string } | null;
+type Said = { kind: 'saving' } | { kind: 'saved'; message: string; changeIds: number[]; loanId?: number } | { kind: 'error'; message: string } | null;
 
 function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, person, onPerson }: TransactionPanelProps) {
   const [row, setRow] = useState<PanelData | null>(null);
@@ -116,7 +118,7 @@ function Panel({ rowId, title, onClose, onChanged, onDeleted, version, undone, p
       return null;
     }
     if (done.row !== null) setRow(done.row);
-    setSaid({ kind: 'saved', message: done.message, changeIds: done.changeIds });
+    setSaid({ kind: 'saved', message: done.message, changeIds: done.changeIds, loanId: done.loanId });
     return done.changeIds;
   }
   const edit = (change: Omit<RowEditInput, 'rowId'>, choice: Partial<PanelData>) => save(() => saveRowAction({ rowId, ...change }), choice);
@@ -289,6 +291,11 @@ function Footer({ row, said, onUndo, onDelete }: { row: PanelData; said: Said; o
           <p role="alert" className="text-negative">
             {said.message}
           </p>
+        ) : null}
+        {said?.kind === 'saved' && said.loanId !== undefined ? (
+          <Link href={itemHref(said.loanId)} className={buttonClass('text', 'sm', '-ml-2')}>
+            Open the loan
+          </Link>
         ) : null}
       </div>
       {said?.kind === 'saved' && said.changeIds.length > 0 ? (

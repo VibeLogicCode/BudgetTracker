@@ -1,23 +1,18 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { Field, inputClass, selectClass, textareaClass } from '@/components/ui/form';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Answers } from '@/components/ui/Answers';
+import { Field, hintClass, inputClass, selectClass, textareaClass } from '@/components/ui/form';
 import { itemWord, ownTypeName } from '@/lib/item-links';
 import { BASIS_HINTS, BASIS_LABELS, BASIS_ORDER } from '@/lib/loans/basis-labels';
 import type { InterestBasis } from '@/lib/loans/interest';
 import { centsToInput, formatRateBps } from '@/lib/money';
-import {
-  LOAN_DIRECTIONS,
-  LOAN_DIRECTION_LABELS,
-  billingAllowedForKind,
-  loanFieldsAllowedForKind,
-  productFieldsAllowedForKind,
-  type LoanDirection,
-} from '@/lib/warranty/constants';
+import { billingAllowedForKind, loanFieldsAllowedForKind, productFieldsAllowedForKind, type LoanDirection } from '@/lib/warranty/constants';
 import type { WarrantyItemRow } from '@/lib/warranty/items';
 import { updateWarrantyAction } from '../item-actions';
 import { FormDialog } from '@/components/ui/Said';
 import { InterestDayField } from '../interest-day-field';
+import { WHO_OWES, isRate, rateLabel } from '../loan-kinds';
 import { TermField } from '../term-field';
 import { factWords } from '../words';
 
@@ -33,6 +28,7 @@ export function EditItemDialog({
   today,
   hadRate = false,
   focusRate = false,
+  payments = 0,
   onClose,
 }: {
   item: WarrantyItemRow;
@@ -42,6 +38,8 @@ export function EditItemDialog({
   hadRate?: boolean;
   /** Opened to say how the rate is charged. */
   focusRate?: boolean;
+  /** How many payments the loan has. Who owes is settled by the first one. */
+  payments?: number;
   onClose: () => void;
 }) {
   const [direction, setDirection] = useState<LoanDirection>(item.loanDirection);
@@ -99,15 +97,7 @@ export function EditItemDialog({
           </>
         ) : null}
         {loanFieldsAllowedForKind(item.kind) || item.loanDirection !== 'owed' ? (
-          <Field label="Who owes" className="sm:col-span-2">
-            <select name="loanDirection" value={direction} onChange={(event) => setDirection(event.target.value as LoanDirection)} className={selectClass}>
-              {LOAN_DIRECTIONS.map((option) => (
-                <option key={option} value={option}>
-                  {LOAN_DIRECTION_LABELS[option]}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <WhoOwes value={direction} onPick={setDirection} isLocked={payments > 0} />
         ) : null}
         {loanFieldsAllowedForKind(item.kind) ? <LoanFields item={item} today={today} started={started || item.purchaseDate} hadRate={hadRate} focusRate={focusRate} /> : null}
         <TermField words={words} months={item.warrantyMonths} isLifetime={item.isLifetime} className="sm:col-span-2" />
@@ -133,6 +123,24 @@ export function EditItemDialog({
   );
 }
 
+function WhoOwes({ value, onPick, isLocked }: { value: LoanDirection; onPick: (value: LoanDirection) => void; isLocked: boolean }) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1.5 sm:col-span-2">
+      <fieldset disabled={isLocked} aria-describedby={isLocked ? id : undefined} className="min-w-0 disabled:opacity-60">
+        <Answers label="Who owes" options={WHO_OWES} value={value} onPick={isLocked ? () => undefined : onPick} />
+      </fieldset>
+      {isLocked ? (
+        <p id={id} className={hintClass}>
+          Cannot change once there are payments on it.
+        </p>
+      ) : null}
+      {/* Outside the fieldset: nothing in a disabled one is sent, and the save reads that as "We owe". */}
+      <input type="hidden" name="loanDirection" value={value} />
+    </div>
+  );
+}
+
 function LoanFields({
   item,
   today,
@@ -147,25 +155,19 @@ function LoanFields({
   focusRate: boolean;
 }) {
   const oldRate = item.interestRateBps === null ? '' : formatRateBps(item.interestRateBps);
+  const oldBasis = item.interestRateBasis ?? '';
   const [rate, setRate] = useState(oldRate);
+  const [basis, setBasis] = useState<InterestBasis | ''>(oldBasis);
   /*
-    The commonest basis is offered to a loan that never had one, and is only saved with a rate: a
-    monthly rate read as a yearly one is out by twelve, so a person looks at it before it counts.
-  */
-  const [basis, setBasis] = useState<string>(item.interestRateBasis ?? 'apr_monthly');
-  const rateChanged = rate.trim() !== oldRate || basis !== (item.interestRateBasis ?? 'apr_monthly');
-  /*
-    Interest starts when the money goes out, so only a change needs a day: the one the new rate
-    starts, with the days before it left at the old rate or free.
+    A first rate counts from the start of the loan unless a person says it was free until some day. A
+    changed one needs a day of its own, with the days before it left at the old rate or free.
   */
   const isChange = hadRate || item.interestRateBasis !== null || item.interestRateBps === 0;
   const isFree = basis === 'none';
-  /*
-    The balance this form opened with, never refreshed. A payment can move the stored one while the
-    form is open, and a name-only edit must not put the old figure back.
-  */
-  const [balanceSeed] = useState(centsToInput(item.currentBalanceCents ?? undefined));
-  const [balance, setBalance] = useState(balanceSeed);
+  const hasRate = isRate(rate);
+  const changed = rate.trim() !== oldRate || basis !== oldBasis;
+  // Null until a person picks a day: it goes along with the start of the loan.
+  const [countsFrom, setCountsFrom] = useState<string | null>(null);
   const basisField = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     if (focusRate) basisField.current?.focus();
@@ -173,26 +175,24 @@ function LoanFields({
 
   return (
     <>
-      <Field label="Owing" hint="Payments you link take it down from here.">
-        <input name="currentBalance" inputMode="decimal" value={balance} onChange={(event) => setBalance(event.target.value)} className={inputClass} />
-      </Field>
-      <input type="hidden" name="currentBalanceSeed" value={balanceSeed} />
-      {/* Today unless somebody says otherwise. It used to open on the last statement's date, and today's
-          figure on an old date counts everything linked since then a second time. */}
-      {balance.trim() === balanceSeed || balance.trim() === '' ? null : (
-        <Field label="The balance is from" hint="Today, or a statement’s own date if you copied it from one.">
-          <input type="date" name="balanceAsOfDate" max={today} defaultValue={today} className={inputClass} />
-        </Field>
-      )}
+      <p className="text-sm text-muted sm:col-span-2">To change what is owed, use Check the balance on the loan’s page.</p>
       <Field label="Original amount">
         <input name="principal" inputMode="decimal" defaultValue={centsToInput(item.principalCents ?? undefined)} className={inputClass} />
       </Field>
-      <Field label="Rate, %" hint={isChange ? undefined : 'Interest counts from the day the money goes out.'}>
+      <Field label={rateLabel(basis)}>
         <input name="interestRate" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} className={inputClass} />
       </Field>
-      <Field label="How the rate is charged" hint={basis === '' ? undefined : BASIS_HINTS[basis as InterestBasis]} className="sm:col-span-2">
-        <select ref={basisField} name="interestRateBasis" value={basis} onChange={(event) => setBasis(event.target.value)} className={selectClass}>
-          {rate.trim() === '' ? <option value="">Not set</option> : null}
+      <Field label="How the rate is charged" hint={basis === '' ? 'The statement or the agreement says which.' : BASIS_HINTS[basis]} className="sm:col-span-2">
+        {/* Never picked for anybody: a monthly rate read as a yearly one is out by twelve. */}
+        <select
+          ref={basisField}
+          name="interestRateBasis"
+          required={hasRate}
+          value={basis}
+          onChange={(event) => setBasis(event.target.value as InterestBasis | '')}
+          className={selectClass}
+        >
+          {basis === '' || rate.trim() === '' ? <option value="">Not set</option> : null}
           {BASIS_ORDER.map((option) => (
             <option key={option} value={option}>
               {BASIS_LABELS[option]}
@@ -200,18 +200,30 @@ function LoanFields({
           ))}
         </select>
       </Field>
-      {isChange && rateChanged && (isFree || rate.trim() !== '') ? (
+      {isChange && changed && (isFree || rate.trim() !== '') ? (
         <Field label={isFree ? 'Interest-free from' : 'New rate starts'} hint="Earlier days stay as they were.">
           <input type="date" name="rateEffectiveFrom" defaultValue={today} className={inputClass} />
+        </Field>
+      ) : null}
+      {!isChange && hasRate && !isFree ? (
+        <Field label="Interest counts from" hint="Pick a later day if it was free until then.">
+          <input
+            type="date"
+            name="rateEffectiveFrom"
+            required
+            min={started}
+            value={countsFrom ?? started}
+            onChange={(event) => setCountsFrom(event.target.value)}
+            className={inputClass}
+          />
         </Field>
       ) : null}
       <InterestDayField
         started={started}
         today={today}
-        basis={basis}
-        charged={!isFree && basis !== '' && Number(rate) > 0}
+        charged={hasRate && !isFree && basis !== ''}
         day={item.postingDay}
-        isNew={!isChange}
+        usual={!isChange && basis === 'apr_daily' ? 'first' : 'start'}
       />
     </>
   );

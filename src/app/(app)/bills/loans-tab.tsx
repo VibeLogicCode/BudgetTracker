@@ -1,4 +1,3 @@
-import { wholeDollars } from '@/lib/money';
 import Link from 'next/link';
 import { LoanIcon } from '@/components/icons';
 import { Bar } from '@/components/ui/Bar';
@@ -9,6 +8,7 @@ import { itemHref, ownTypeName } from '@/lib/item-links';
 import { listLoanSummaries, type LoanSummary } from '@/lib/loans';
 import type { WarrantyListItem } from '@/lib/warranty/search';
 import { allItems } from './items';
+import { money } from './loan-words';
 import { payoffWords } from './words';
 
 /** What is still owed, largest first; then what is owed to us, then what is paid off or not known. */
@@ -61,7 +61,7 @@ function LoanCard({ item, loan }: { item: WarrantyListItem; loan: LoanSummary | 
   const owing = loan?.owingTodayCents ?? null;
   const fraction = loan?.payoffFraction ?? null;
   const by = item.vendor ?? ownTypeName(item.typeName, item.kind);
-  const words = payoffWords(fraction, loan?.payoffProjection?.projectedPayoffMonth ?? null);
+  const words = owing === 0 ? 'Paid off' : payoffWords(fraction, loan?.payoffProjection?.projectedPayoffMonth ?? null);
   return (
     <Link
       href={itemHref(item.id)}
@@ -74,13 +74,13 @@ function LoanCard({ item, loan }: { item: WarrantyListItem; loan: LoanSummary | 
           <span className="text-md text-muted">No balance yet</span>
         ) : (
           <>
-            <b className="tabnum text-3xl leading-tight font-bold tracking-tight text-ink">{wholeDollars(owing)}</b>
-            {item.loanDirection === 'lent' ? <span className="text-sm text-muted">owed to you</span> : null}
+            <b className="tabnum text-3xl leading-tight font-bold tracking-tight text-ink">{money(owing)}</b>
+            {item.loanDirection === 'lent' && owing > 0 ? <span className="text-sm text-muted">owed to you</span> : null}
           </>
         )}
       </span>
       {fraction === null ? null : <Bar value={fraction} max={1} />}
-      {words === '' ? null : <span className="text-sm text-muted">{owing === 0 ? 'Paid off' : words}</span>}
+      {words === '' ? null : <span className="text-sm text-muted">{words}</span>}
     </Link>
   );
 }

@@ -3,17 +3,16 @@
 import { useState } from 'react';
 import { Field, inputClass, selectClass } from '@/components/ui/form';
 import { dayLabel } from '@/lib/dates';
-import type { InterestBasis } from '@/lib/loans/interest';
 import { nextPostingDate, postingDayFor } from '@/lib/loans/ledger';
-import { addedOn } from './words';
+import { addedOn, ordinal } from './words';
 
-type Choice = 'first' | 'start' | 'last' | 'other';
+type Choice = 'first' | 'paid' | 'start' | 'last' | 'other';
 
 /** The 31st is the last day of every month: a shorter one ends sooner (postingDateInMonth). */
 const LAST = 31;
 
-function choiceOf(day: number | null, startDay: number): Choice {
-  if (day === null || day === startDay) return 'start';
+function choiceOf(day: number, startDay: number): Choice {
+  if (day === startDay) return 'start';
   return day === 1 ? 'first' : day === LAST ? 'last' : 'other';
 }
 
@@ -23,47 +22,76 @@ function choiceOf(day: number | null, startDay: number): Choice {
  */
 export function InterestDayField({
   started,
+  paidOn,
   today,
-  basis,
   charged,
   day = null,
-  isNew,
+  usual,
 }: {
   /** The day the loan started, as it stands on the form. */
   started: string;
+  /** The day of the last payment, for a loan whose interest is added with each one. Empty until it is typed. */
+  paidOn?: string;
   today: string;
-  basis: string;
   /** Whether the form has a rate that is charged. Without one there is no interest to add. */
   charged: boolean;
   /** The day stored now. */
   day?: number | null;
-  /** No interest was ever charged on it, so the usual day for its kind of rate is offered. */
-  isNew: boolean;
+  /** What is offered until somebody picks, when no day is stored. */
+  usual: 'first' | 'paid' | 'start';
 }) {
-  const startDay = postingDayFor(started, null);
-  const usual: Choice = isNew && basis === ('apr_daily' satisfies InterestBasis) ? 'first' : 'start';
-  const [picked, setPicked] = useState<Choice | null>(day === null ? null : choiceOf(day, startDay));
+  const [chosen, setChosen] = useState<Choice | null>(null);
   const [typed, setTyped] = useState(day === null ? '' : String(day));
 
   if (!charged) return <input type="hidden" name="postingDay" value={day ?? ''} />;
 
-  const wanted = picked ?? usual;
-  const choice = wanted === 'first' && startDay === 1 ? 'start' : wanted;
-  const value = { first: '1', start: '', last: String(LAST), other: typed }[choice];
-  const number = Number(value);
-  const valid = value === '' ? choice === 'start' : Number.isInteger(number) && number >= 1 && number <= LAST;
-  const next = valid ? `Next added on ${dayLabel(nextPostingDate(today, value === '' ? startDay : number), today)}.` : 'Type a day from 1 to 31.';
+  // Another kind of loan has no payment day to keep to.
+  const picked = chosen === 'paid' && paidOn === undefined ? null : chosen;
+  const startDay = postingDayFor(started, null);
+  const paidDay = paidOn === undefined || paidOn === '' ? null : postingDayFor(paidOn, null);
+  const start = { choice: 'start' as const, day: startDay, label: addedOn(startDay, true) };
+  const paid = {
+    choice: 'paid' as const,
+    day: paidDay,
+    label: paidDay === null ? 'The day of that payment' : `${ordinal(paidDay)} of each month, the day of that payment`,
+  };
+  // The form takes the start from the payment's date, so without one there is no start to offer yet.
+  const hasStart = startDay !== paidDay && (paidOn !== '' || picked === 'start');
+  const own = [...(paidOn === undefined ? [] : [paid]), ...(hasStart ? [start] : [])];
+  const plain = [
+    { choice: 'first' as const, day: 1, label: addedOn(1) },
+    { choice: 'last' as const, day: LAST, label: addedOn(LAST) },
+  ].filter((option) => !own.some((other) => other.day === option.day));
+  const options = [...plain.filter((option) => option.choice === 'first'), ...own, ...plain.filter((option) => option.choice === 'last')];
+
+  const wanted = picked ?? (day === null ? usual : choiceOf(day, startDay));
+  const value = {
+    first: '1',
+    paid: paidDay === null ? '' : String(paidDay),
+    // A day that is stored stays that day when the start moves; one that never was goes along with it.
+    start: picked === null && day !== null ? String(day) : '',
+    last: String(LAST),
+    other: typed,
+  }[wanted];
+  const number = value === '' && wanted === 'start' ? startDay : Number(value);
+  const valid = Number.isInteger(number) && number >= 1 && number <= LAST;
+  const next = valid ? `Next added on ${dayLabel(nextPostingDate(today, number), today)}.` : 'Type a day from 1 to 31.';
+  const isOther = wanted === 'other';
+  // One day is offered once, so a choice can be on the list under another name.
+  const shown = isOther ? 'other' : (options.find((option) => option.choice === wanted) ?? options.find((option) => option.day === number))?.choice;
   return (
     <>
-      <Field label="When interest is added" hint={choice === 'other' ? undefined : next} className="sm:col-span-2">
-        <select value={choice} onChange={(event) => setPicked(event.target.value as Choice)} className={selectClass}>
-          {startDay === 1 ? null : <option value="first">{addedOn(1)}</option>}
-          <option value="start">{addedOn(startDay, true)}</option>
-          <option value="last">{addedOn(LAST)}</option>
+      <Field label="When interest is added" hint={isOther ? undefined : valid ? next : 'It follows the date of that payment.'} className="sm:col-span-2">
+        <select value={shown} onChange={(event) => setChosen(event.target.value as Choice)} className={selectClass}>
+          {options.map((option) => (
+            <option key={option.choice} value={option.choice}>
+              {option.label}
+            </option>
+          ))}
           <option value="other">Another day…</option>
         </select>
       </Field>
-      {choice === 'other' ? (
+      {isOther ? (
         <Field label="Day of the month" hint={next} className="sm:col-span-2">
           <input
             name="postingDay"

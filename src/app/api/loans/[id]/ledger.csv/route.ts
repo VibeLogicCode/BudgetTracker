@@ -2,12 +2,15 @@ import { isSameOriginOrHeaderless } from '@/lib/auth/csrf';
 import { userFromRequest } from '@/lib/auth/session';
 import { mustChangePassword, viewerFor } from '@/lib/auth/users';
 import { todayIso } from '@/lib/dates';
-import { loanLedger } from '@/lib/loans';
+import { itemLedger, listLoanAnchors, loanHistory } from '@/lib/loans';
+import { LEDGER_ROW_WORDS } from '@/lib/loans/basis-labels';
+import { loanLines } from '@/lib/loans/lines';
 import { toCsv } from '@/lib/reports';
 import { getWarrantyItem } from '@/lib/warranty/items';
 
 /**
- * The loan ledger as a spreadsheet (ledger spec U7).
+ * A loan's history as a spreadsheet (ledger spec U7): the lines of its page, oldest first, so that each
+ * balance is the one above it and what the line changed.
  *
  * Same origin-and-session gate as every other CSV route here, and one addition: the item is
  * fetched THROUGH the viewer, so a self-scoped member downloading a loan they cannot see on screen
@@ -35,35 +38,40 @@ export async function GET(
   const item = getWarrantyItem(itemId, viewer);
   if (item === null) return new Response('Not Found', { status: 404 });
 
-  const ledger = loanLedger(itemId, todayIso(), viewer);
-  if (ledger === null) return new Response('Not Found', { status: 404 });
+  const today = todayIso();
+  const history = loanHistory(itemId, today, viewer);
+  if (history === null) return new Response('Not Found', { status: 404 });
 
-  const dollars = (cents: number | null): string => (cents === null ? '' : (cents / 100).toFixed(2));
+  const lines = loanLines({
+    history,
+    payments: itemLedger(itemId, viewer).rows,
+    checks: listLoanAnchors(itemId).filter((anchor) => anchor.retractedAt === null),
+    today,
+  }).reverse();
+  const dollars = (cents: number | null | undefined): string => (cents === null || cents === undefined ? '' : (cents / 100).toFixed(2));
+  const words = LEDGER_ROW_WORDS[item.loanDirection];
+  const where = { counted: '', inside: ', already in the first balance', ahead: ', not counted yet', alone: '' };
+  const rows = lines.map((line) => {
+    const repaid = line.kind === 'payment' && line.state === 'counted' ? Math.abs(line.changeCents ?? 0) : null;
+    return {
+      Date: line.date,
+      What: words[line.kind] + where[line.state],
+      Amount: dollars(line.payment === undefined ? null : Math.abs(line.payment.amountCents)),
+      Change: line.state === 'counted' ? dollars(line.changeCents) : '',
+      Balance: dollars(line.balanceCents),
+      'To interest': repaid === null ? '' : dollars(line.interestCents),
+      'Off the loan': repaid === null ? '' : dollars(repaid - line.interestCents),
+      Description: line.payment?.merchant ?? '',
+      Account: line.payment?.accountName ?? '',
+      Note: line.payment?.notes ?? line.check?.note ?? '',
+    };
+  });
+  if (history.accruedCents > 0) {
+    rows.push({ Date: today, What: 'Interest so far', Amount: '', Change: dollars(history.accruedCents), Balance: dollars(history.owingCents), 'To interest': '', 'Off the loan': '', Description: '', Account: '', Note: '' });
+  }
   const csv = toCsv(
-    ledger.rows.map((row) => ({
-      Date: row.date,
-      Description: row.description,
-      Payment: dollars(row.paymentCents),
-      Interest: dollars(row.interestCents),
-      Principal: dollars(row.principalCents),
-      Balance: dollars(row.balanceCents),
-      /*
-        F7 (review). What had built up by the day a payment landed -- the figure that explains why
-        a $500 payment took $437 off the balance. The card shows it by opening a row; a spreadsheet
-        has no rows to open, so it gets a column. Blank on every row that is not a payment, because
-        it is not additive with the Interest column beside it (see LedgerRow.detail's own note).
-      */
-      'Interest accrued to date': dollars(row.detail?.accruedToDayCents ?? null),
-    })),
-    [
-      { key: 'Date', header: 'Date' },
-      { key: 'Description', header: 'Description' },
-      { key: 'Payment', header: 'Payment' },
-      { key: 'Interest', header: 'Interest' },
-      { key: 'Principal', header: 'Principal' },
-      { key: 'Balance', header: 'Balance' },
-      { key: 'Interest accrued to date', header: 'Interest accrued to date' },
-    ],
+    rows,
+    (['Date', 'What', 'Amount', 'Change', 'Balance', 'To interest', 'Off the loan', 'Description', 'Account', 'Note'] as const).map((key) => ({ key, header: key })),
   );
 
   return new Response(csv, {

@@ -3,7 +3,7 @@ import { NetWorthChart } from '@/components/charts/lazy';
 import { Money } from '@/components/ui/Money';
 import type { Viewer } from '@/lib/auth/viewer';
 import { monthLabel } from '@/lib/dates';
-import { debtOverTime, listLoanRows, loanHistoryMonths } from '@/lib/loans';
+import { debtOverTime, listLoanRows, loansKnownFrom } from '@/lib/loans';
 import { formatCents } from '@/lib/money';
 import { netWorthOverTime, type NetWorthPoint } from '@/lib/networth';
 import { STALE_SNAPSHOT_DAYS } from '@/lib/networth-constants';
@@ -58,14 +58,17 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
   const latest = points[points.length - 1] ?? null;
   const note = latest === null ? null : accountsNote(latest.accountsMissing, latest.accountsStale);
 
-  const known = loanHistoryMonths();
+  const known = loansKnownFrom();
   const net = new Map(points.map((point) => [point.month, point]));
   const owed = new Map(debt.map((point) => [point.month, point]));
+  /** Before it, every loan stands at a balance typed in later, which is no history. */
+  const firstLoan = debt.find((point) => !point.flat && (point.owedCents ?? 0) + (point.lentCents ?? 0) > 0)?.month;
   const months = [...new Set([...debt.map((p) => p.month), ...points.map((p) => p.month)])]
     .sort()
     .reverse()
-    .filter((month) => net.has(month) || (known !== null && month >= known.first));
-  const onLoans = (month: string, cents: number | null | undefined) => (known === null || month < known.first ? null : cents);
+    .filter((month) => net.has(month) || (firstLoan !== undefined && month >= firstLoan));
+  // Beside what is on loans, a phone has no room for these two. The latest of both is said above.
+  const wide = hasLoans ? 'max-sm:hidden' : '';
 
   const amount = (cents: number | null | undefined) =>
     cents === null || cents === undefined ? <span className="text-muted">—</span> : <Money cents={cents} plain />;
@@ -86,7 +89,7 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
       ) : (
         <>
           <p className="text-sm text-ink">
-            {headline(points, known?.all ?? null)} We own {figure(latest.assetsCents)} and owe {figure(latest.debtsCents)}.
+            {headline(points, known)} We own {figure(latest.assetsCents)} and owe {figure(latest.debtsCents)}.
           </p>
           <div aria-hidden="true">
             <NetWorthChart data={points} />
@@ -105,8 +108,8 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
               <tr>
                 <th scope="col" className={TH}>Month</th>
                 <th scope="col" className={TH_NUM}>Net worth</th>
-                <th scope="col" className={TH_NUM}>We own</th>
-                <th scope="col" className={TH_NUM}>We owe</th>
+                <th scope="col" className={`${TH_NUM} ${wide}`}>We own</th>
+                <th scope="col" className={`${TH_NUM} ${wide}`}>We owe</th>
                 {hasLoans ? <th scope="col" className={TH_NUM}>Owed on loans</th> : null}
                 {hasLent ? <th scope="col" className={TH_NUM}>Lent out</th> : null}
               </tr>
@@ -115,17 +118,15 @@ export function Worth({ today, viewer }: { today: string; viewer: Viewer }) {
               <tr key={month}>
                 <th scope="row" className={`${TD} text-left font-normal whitespace-nowrap`}>{shortMonth(month, true)}</th>
                 <td className={TD_NUM}>{amount(net.get(month)?.netCents)}</td>
-                <td className={TD_NUM}>{amount(net.get(month)?.assetsCents)}</td>
-                <td className={TD_NUM}>{amount(net.get(month)?.debtsCents)}</td>
-                {hasLoans ? <td className={TD_NUM}>{amount(onLoans(month, owed.get(month)?.owedCents))}</td> : null}
-                {hasLent ? <td className={TD_NUM}>{amount(onLoans(month, owed.get(month)?.lentCents))}</td> : null}
+                <td className={`${TD_NUM} ${wide}`}>{amount(net.get(month)?.assetsCents)}</td>
+                <td className={`${TD_NUM} ${wide}`}>{amount(net.get(month)?.debtsCents)}</td>
+                {hasLoans ? <td className={TD_NUM}>{amount(owed.get(month)?.owedCents)}</td> : null}
+                {hasLent ? <td className={TD_NUM}>{amount(owed.get(month)?.lentCents)}</td> : null}
               </tr>
             ))}
           />
-          {known !== null && known.all > (months[months.length - 1] ?? '') ? (
-            <p className="text-xs text-muted">
-              Loans count in full from {monthLabel(known.all)}, when the last balance was recorded here. Earlier months leave some out.
-            </p>
+          {known !== null && months.some((month) => owed.get(month)?.flat) ? (
+            <p className="text-xs text-muted">Before {monthLabel(known)}, a loan counts at the first balance typed in for it.</p>
           ) : null}
         </>
       ) : null}

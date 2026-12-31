@@ -6,35 +6,17 @@ import type { ItemKind, LoanDirection } from '@/lib/warranty/constants';
 /** "4.65%", and "5%" for a round one. */
 export const rateWords = (bps: number) => `${Number(formatRateBps(bps))}%`;
 
-const percentWords = (fraction: number) => `${Math.round(fraction * 100)}% paid off`;
+/** "6% a year", or "1% a month" for a rate that is one. */
+export const yearlyRateWords = (bps: number, basis: InterestBasis | null) => `${rateWords(bps)} a ${basis === 'per_month' ? 'month' : 'year'}`;
+
+/** Never all of it while something is owed. */
+const percentWords = (fraction: number) => `${fraction < 1 ? Math.min(99, Math.round(fraction * 100)) : 100}% paid off`;
 
 /** "44% paid off, done by May 2046", or as much of it as is known. */
 export function payoffWords(fraction: number | null, payoffMonth: string | null): string {
   const done = payoffMonth === null ? null : `done by ${monthLabel(payoffMonth)}`;
   const line = [fraction === null ? null : percentWords(fraction), done].filter((part) => part !== null).join(', ');
   return line.charAt(0).toUpperCase() + line.slice(1);
-}
-
-/** The line under the figure on a loan's page: "44% paid off. Done by May 2046 at 4.65%." */
-export function loanWords({
-  fraction,
-  payoffMonth,
-  rateBps,
-  basis,
-}: {
-  fraction: number | null;
-  payoffMonth: string | null;
-  rateBps: number | null;
-  basis: InterestBasis | null;
-}): string {
-  const free = basis === 'none';
-  const rate = free || rateBps === null ? null : `${rateWords(rateBps)}${basis === 'per_month' ? ' a month' : ''}`;
-  const lines: string[] = [];
-  if (fraction !== null) lines.push(percentWords(fraction));
-  if (payoffMonth !== null) lines.push(`Done by ${monthLabel(payoffMonth)}${rate === null ? '' : ` at ${rate}`}`);
-  else if (rate !== null) lines.push(`The rate is ${rate}`);
-  if (free) lines.push('No interest');
-  return lines.map((line) => `${line}.`).join(' ');
 }
 
 /** When cover ends, read on `today`. */

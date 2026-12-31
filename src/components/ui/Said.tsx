@@ -152,6 +152,7 @@ export function FormDialog<S extends Said = Said>({
   action,
   fields = {},
   submitLabel,
+  busy = false,
   danger = false,
   extra,
   undo,
@@ -166,6 +167,8 @@ export function FormDialog<S extends Said = Said>({
   /** Sent along with what was filled in, like the row's id. */
   fields?: Fields;
   submitLabel: string;
+  /** Something in the form is still being filled in for them. */
+  busy?: boolean;
   /** For the one question before something goes for good. */
   danger?: boolean;
   /** One more thing to do to the same thing, apart from the save, at the far end. */
@@ -203,7 +206,7 @@ export function FormDialog<S extends Said = Said>({
           <button type="button" onClick={onClose} className={buttonClass('secondary')}>
             Cancel
           </button>
-          <button type="submit" disabled={pending} className={buttonClass(danger ? 'danger' : 'primary')}>
+          <button type="submit" disabled={pending || busy} className={buttonClass(danger ? 'danger' : 'primary')}>
             {pending ? 'Working…' : submitLabel}
           </button>
         </div>

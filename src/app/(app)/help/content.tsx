@@ -34,5 +34,5 @@ export const WORDS: readonly { word: string; means: string; everyone?: true }[] 
   },
   { word: 'Shared', means: 'Belongs to nobody in particular.', everyone: true },
   { word: 'Roll over', means: 'What a category did not spend is added to its budget next month.' },
-  { word: 'Owing today', means: 'A loan’s last known balance, plus interest since then, less what you paid.' },
+  { word: 'Owing today', means: 'What is left on a loan: the newest balance you gave, plus interest since then, less payments since then.' },
 ];

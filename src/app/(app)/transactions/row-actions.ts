@@ -15,20 +15,24 @@ import {
   assignTransactionToLoan,
   createLoanFromTransaction,
   loanLinksForTransactions,
+  ON_ANOTHER_LOAN_ERROR,
+  unassignTransactionFromLoan,
   unlinkItemTransaction,
+  whatItDid,
 } from '@/lib/loans';
 import { nowIso } from '@/lib/clock';
+import { todayIso } from '@/lib/dates';
 import { formatCents } from '@/lib/money';
 import { pickForRows } from '@/lib/pick-rows';
 import { editProblem, editRows, NO_EDIT_ERROR } from '@/lib/row-edits';
-import { setLoanPart } from '@/lib/splits';
+import { setLoanPart, transactionHasSplits } from '@/lib/splits';
 import { bulkSetAttribution, displayNameOf, getTransaction, merchantRowIds, transactionOwners, type TransactionRow } from '@/lib/transactions';
-import { isLoanRepayment, loanAssignedMessage, loanClampWarning, LOAN_DIRECTIONS } from '@/lib/warranty/constants';
+import { LOAN_DIRECTIONS } from '@/lib/warranty/constants';
 import { getWarrantyItem } from '@/lib/warranty/items';
 import { errorText, z } from '@/lib/zod';
 import { panelData } from './panel-data';
 import { revalidateTransactionPages } from './revalidate';
-import type { BillAnswer, PanelData, PartOf, RowEditInput, RowSaved, RowsEditInput, RowsSaved } from './row-types';
+import type { BillAnswer, PanelData, PartOf, RowEditInput, RowSaved, RowsEditInput, RowsSaved, SavedRow } from './row-types';
 
 /**
  * What the transaction panel and the bulk bar save. Nothing here knows which page the panel is open
@@ -57,7 +61,7 @@ async function adult(): Promise<SessionUser | { error: string }> {
 
 const no = (error: string) => ({ ok: false as const, error });
 
-function saved(user: SessionUser, rowId: number, at: Date, changeIds: (number | null)[], message = 'Saved'): RowSaved {
+function saved(user: SessionUser, rowId: number, at: Date, changeIds: (number | null)[], message = 'Saved'): SavedRow {
   revalidateTransactionPages();
   return { ok: true, message, changeIds: changeIds.filter((one) => one !== null), at: nowIso(at), row: panelData(rowId, user, at) };
 }
@@ -181,6 +185,12 @@ const partInput = z.object({
   personId: id.nullable().optional(),
 });
 
+/** What it did to the loan, with what else happened said first. */
+function savedOnLoan(first: string | null, input: Parameters<typeof whatItDid>[0]): string {
+  const did = whatItDid(input);
+  return first === null ? did : did.replace(/^Saved\./, () => `Saved. ${first}`);
+}
+
 /** Says which loan or bill a transaction pays, how much of it a loan takes, or that it pays none. */
 export async function savePartAction(input: { rowId: number; to: PartOf; personId?: number | null }): Promise<RowSaved> {
   const user = await adult();
@@ -206,32 +216,29 @@ export async function savePartAction(input: { rowId: number; to: PartOf; personI
     } else if (to.kind === 'bill') {
       const linked = assignTransactionToBill({ txnId: rowId, itemId: to.itemId, installmentId: to.installmentId, at });
       if (!linked.linked) throw new Refused(linked.reason ?? 'That payment could not be saved.');
-    } else if (to.amountCents !== undefined) {
-      setLoanPart({ txnId: rowId, itemId: to.itemId, amountCents: to.amountCents, viewer: user, at });
-      message = loanMessage(user, row, to.itemId);
-      // Only partly on it, the loan's name for the whole transaction is gone again.
-      if (to.amountCents !== Math.abs(row.amountCents)) what = `${named(getTransaction(rowId, user) ?? row)}: ${formatCents(to.amountCents)} on`;
     } else {
-      const linked = assignTransactionToLoan({ txnId: rowId, itemId: to.itemId, viewer: user, at });
-      if (linked.linked) message = loanMessage(user, row, to.itemId);
+      // It is on one loan at a time, so another one takes it over.
+      const left = (loanLinksForTransactions([rowId]).get(rowId) ?? []).filter((link) => link.itemId !== to.itemId);
+      const from = left.map((link) => link.itemName).join(' and ');
+      const partly = to.amountCents !== undefined && to.amountCents !== Math.abs(row.amountCents);
+      if (left.length > 0) what = `${named(row)}: moved from ${from} to`;
+      let changed = true;
+      if (to.amountCents === undefined) changed = assignTransactionToLoan({ txnId: rowId, itemId: to.itemId, viewer: user, at }).linked;
+      else {
+        // The whole of it moves by itself. For a part it has to be off the other loan first; parts made by hand stay.
+        if (partly && !transactionHasSplits(rowId)) {
+          for (const { itemId } of left) if (!unassignTransactionFromLoan({ txnId: rowId, itemId, viewer: user, at })) throw new Refused(ON_ANOTHER_LOAN_ERROR);
+        }
+        setLoanPart({ txnId: rowId, itemId: to.itemId, amountCents: to.amountCents, viewer: user, at });
+        // Only partly on it, the loan's name for the whole transaction is gone again.
+        if (partly) what = `${named(getTransaction(rowId, user) ?? row)}: ${formatCents(to.amountCents)} on`;
+      }
+      const first = left.length === 0 ? null : `It is now on ${item.name} instead of ${from}.`;
+      if (changed) message = savedOnLoan(first, { itemId: to.itemId, txnId: rowId, today: todayIso(at) });
     }
     return { message, changeId: recordChange({ userId: user.id, kind: 'part_of', label: `${what} ${item.name}`, before, at }) };
   }, 'Could not save that.');
   return 'error' in done ? no(done.error) : saved(user, rowId, at, [done.changeId], done.message);
-}
-
-/** What the payment did to the loan, in the loan's own direction. */
-function loanMessage(user: SessionUser, row: TransactionRow, itemId: number): string {
-  const links = loanLinksForTransactions([row.id]).get(row.id) ?? [];
-  const { amountCents, appliedCents } = links.find((link) => link.itemId === itemId) ?? { amountCents: 0, appliedCents: 0 };
-  const total = links.reduce((sum, link) => sum + link.amountCents, 0);
-  if (total > Math.abs(row.amountCents)) return 'Saved. It now pays more than its own amount across its loans.';
-  const item = getWarrantyItem(itemId, user);
-  const direction = item?.loanDirection ?? 'owed';
-  const isRepayment = isLoanRepayment(direction, row.amountCents);
-  const said = loanAssignedMessage({ direction, isRepayment, appliedCents, balanceAfterCents: item === null ? 0 : item.currentBalanceCents });
-  const short = isRepayment && appliedCents > 0 && appliedCents < amountCents;
-  return short ? `${said} ${loanClampWarning(amountCents, appliedCents)}` : said;
 }
 
 const loanInput = z.object({
@@ -257,9 +264,11 @@ export async function newLoanAction(input: z.infer<typeof loanInput>): Promise<R
     withPerson(user, rowId, personId, at);
     const made = createLoanFromTransaction({ txnId: rowId, name, direction, at }, user);
     const label = `${named(row)}: part of ${made.name}`;
-    return { name: made.name, changeId: recordChange({ userId: user.id, kind: 'part_of', label, before, at }) };
+    const message = savedOnLoan(`${made.name} is now under Loans.`, { itemId: made.itemId, txnId: rowId, today: todayIso(at) });
+    return { loanId: made.itemId, message, changeId: recordChange({ userId: user.id, kind: 'part_of', label, before, at }) };
   }, 'Could not create that loan.');
-  return 'error' in done ? no(done.error) : saved(user, rowId, at, [done.changeId], `Saved. ${done.name} is now under Loans.`);
+  if ('error' in done) return no(done.error);
+  return { ...saved(user, rowId, at, [done.changeId], done.message), loanId: done.loanId };
 }
 
 const renameInput = z.object({ rowId: id, name: z.string().trim().max(200, 'Keep the name under 200 characters.'), all: z.boolean() });

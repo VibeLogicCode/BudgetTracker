@@ -1,11 +1,11 @@
-import { MATCHING_KIND_ERROR } from '@/lib/warranty/constants';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { todayIso } from '@/lib/dates';
+import { addDaysIso, todayIso } from '@/lib/dates';
 import { listLoanAnchors, setLoanAnchor } from '@/lib/loans';
+import { createManualTransaction } from '@/lib/transactions';
 import { sql } from 'drizzle-orm';
 import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { nowIso } from '@/lib/clock';
@@ -56,20 +56,16 @@ import * as warrantyActions from '@/app/(app)/bills/item-actions';
 import {
   addInstallmentAction,
   attachReceiptsAction,
-  countInterestFromAction,
   createWarrantyAction,
   deleteLoanRuleAction,
   deleteReceiptAction,
   deleteWarrantyAction,
   editInstallmentAction,
-  reconcileLoanAction,
-  recordLoanPaymentAction,
-  retractLoanAnchorAction,
-  recomputeLoanBalanceAction,
   removeInstallmentAction,
   reRunOcrAction,
   saveLoanRuleAction,
   setInstallmentPaidAction,
+  undoLoanRuleAction,
   unlinkLedgerTransactionAction,
   updateWarrantyAction,
 } from '@/app/(app)/bills/item-actions';
@@ -223,18 +219,12 @@ describe('cross-origin rejection comes FIRST (MUST-13.1)', () => {
     ['createWarrantyAction', (fd) => createWarrantyAction({}, fd)],
     ['updateWarrantyAction', (fd) => updateWarrantyAction({}, fd)],
     ['deleteWarrantyAction', (fd) => deleteWarrantyAction({}, fd)],
-    // v1.47.0: reconciling a loan to a statement writes a human balance, so it is refused
-    // cross-origin before it reads anything, like every other writer here.
-    ['reconcileLoanAction', (fd) => reconcileLoanAction({}, fd)],
-    // Reported 2026-09-19: a payment entered by hand, back-dated. It writes a transaction, so it
-    // carries the same origin gate every other write on this page does.
-    ['recordLoanPaymentAction', (fd) => recordLoanPaymentAction({}, fd)],
-    ['retractLoanAnchorAction', (fd) => retractLoanAnchorAction({}, fd)],
     ['attachReceiptsAction', (fd) => attachReceiptsAction({}, fd)],
     ['deleteReceiptAction', (fd) => deleteReceiptAction({}, fd)],
     ['reRunOcrAction', (fd) => reRunOcrAction({}, fd)],
     ['saveLoanRuleAction', (fd) => saveLoanRuleAction({}, fd)],
     ['deleteLoanRuleAction', (fd) => deleteLoanRuleAction(fd)],
+    ['undoLoanRuleAction', (fd) => undoLoanRuleAction({}, fd)],
     // v1.12.0: the three bill-installment actions (share this file's action-first origin check).
     ['addInstallmentAction', (fd) => addInstallmentAction({}, fd)],
     ['editInstallmentAction', (fd) => editInstallmentAction({}, fd)],
@@ -242,9 +232,6 @@ describe('cross-origin rejection comes FIRST (MUST-13.1)', () => {
     ['setInstallmentPaidAction', (fd) => setInstallmentPaidAction({}, fd)],
     // Item 6 (v1.16.0 plan): the Linked transactions card's own Unlink.
     ['unlinkLedgerTransactionAction', (fd) => unlinkLedgerTransactionAction({}, fd)],
-    // Item 6 (v1.21.0 backlog): the balance repair action.
-    ['recomputeLoanBalanceAction', (fd) => recomputeLoanBalanceAction({}, fd)],
-    ['countInterestFromAction', (fd) => countInterestFromAction({}, fd)],
   ];
 
   it.each(cases)('%s refuses a mismatched Origin without touching the database', async (_name, run) => {
@@ -917,10 +904,7 @@ describe('MUST-14.4 / MUST-14.7 / MUST-14.14: the loan readers and the rule acti
   // form's loan fields from the item's existing values" test, which reads the rendered
   // <input>s' own values rather than constructing FormData by hand.
   //
-  // balanceUpdatedAt is asserted BYTE-IDENTICAL, not merely non-null (F6 fix-round):
-  // readItemInput() only re-stamps the anchor when the parsed balance actually DIFFERS from
-  // what's already stored, so an unrelated edit that resubmits the same figure must not move
-  // it at all.
+  // balanceUpdatedAt is asserted byte-identical: an edit of a loan never stamps its balance again.
   it('regression (Task 9 review, MED / F6 fix-round): the ACTION round-trips principal/rate/balance/anchor when an edit resubmits them unchanged', async () => {
     const to = await redirectPath(() =>
       createWarrantyAction({}, formData(loanForm({ principal: '30,000.00', interestRate: '5.49', currentBalance: '25,000.00' }))),
@@ -955,131 +939,34 @@ describe('MUST-14.4 / MUST-14.7 / MUST-14.14: the loan readers and the rule acti
     expect(after.balanceUpdatedAt).toBe(before.balanceUpdatedAt);
   });
 
-  it('F6 fix-round: a CHANGED balance still gets a fresh anchor', async () => {
-    const to = await redirectPath(() =>
-      createWarrantyAction({}, formData(loanForm({ principal: '30,000.00', interestRate: '5.49', currentBalance: '25,000.00' }))),
-    );
-    const id = Number(to.split('/').pop());
-    const before = getWarrantyItem(id, ADMIN)!;
-
-    await updateWarrantyAction(
-      {},
-      formData(
-        baseFields({
-          itemId: String(id),
-          typeId: String(before.typeId),
-          principal: '30,000.00',
-          interestRate: '5.49',
-          currentBalance: '24,000.00',
-          currentBalanceSeed: '25,000.00',
-        }),
-      ),
-    );
-    const after = getWarrantyItem(id, ADMIN)!;
-    expect(after.currentBalanceCents).toBe(2_400_000);
-    expect(after.balanceUpdatedAt).not.toBeNull();
-    /*
-      v1.48.0, D5. balance_updated_at is now a DATE, derived from the statement's as-of day rather
-      than the instant of the save -- that is what stopped an evening save printing tomorrow. Two
-      edits on the same day therefore share it, so the fresh-anchor claim is checked where the fact
-      now lives: a new row in the loan's statement history.
-    */
-    expect(listLoanAnchors(id).at(-1)).toMatchObject({ balanceCents: 2_400_000, source: 'form' });
-  });
 });
 
-/**
- * Fix wave item 4 (final pre-tag fix wave, LOW): readItemInput() used to decide "was the
- * balance touched by this submit" by comparing the posted figure against whatever is stored
- * in the database AT SAVE TIME (getWarrantyItem, fetched fresh in updateWarrantyAction). A
- * matcher rule can move that stored value while an edit form sits open in a browser tab; the
- * form's own visible field is a controlled React input seeded once at mount and never
- * refetches, so it keeps posting the STALE pre-move figure. The old comparison read that as
- * "the balance changed" (stale != freshly-moved) and used the posted, stale value --
- * silently reverting the automatic move on a completely unrelated (e.g. name-only) save.
- *
- * The fix compares the posted balance against `currentBalanceSeed` instead: the value the
- * form was rendered with, posted back unconditionally alongside the visible field
- * (warranty-detail-client.tsx). Only a figure that differs from ITS OWN seed can be a real
- * edit; an untouched field can therefore never overwrite a balance that moved underneath it.
- */
-describe('Fix wave item 4: the seed decides "untouched", not the live stored value', () => {
-  it('a matcher moving the balance while the form is open survives a name-only save; the anchor does not move', async () => {
+/** The balance has its own form ("Check the balance"), so an edit of the loan leaves it and its history alone. */
+describe('editing a loan never touches its balance', () => {
+  it.each<[string, Record<string, string>]>([
+    ['a new figure', { currentBalance: '24,000.00' }],
+    ['a new figure and the old seed', { currentBalance: '24,000.00', currentBalanceSeed: '25,000.00' }],
+    ['an empty field', { currentBalance: '' }],
+    ['no balance field at all', {}],
+  ])('when the form posts %s', async (_name, posted) => {
     const to = await redirectPath(() =>
       createWarrantyAction({}, formData(loanForm({ principal: '30,000.00', interestRate: '5.49', currentBalance: '25,000.00' }))),
     );
     const id = Number(to.split('/').pop());
     const before = getWarrantyItem(id, ADMIN)!;
-    expect(before.currentBalanceCents).toBe(2_500_000);
+    const anchors = listLoanAnchors(id);
 
-    // The matcher rule moves the balance directly, exactly as a real matched payment does
-    // (MUST-11.8: never touches balance_updated_at), WHILE the edit form -- rendered with the
-    // OLD $25,000.00 figure -- is still open in a browser tab.
-    current!.sqlite.prepare(`update warranty_items set current_balance_cents = ? where id = ?`).run(2_000_000, id);
-
-    // The tab submits a name-only change: the visible field still shows the STALE $25,000.00
-    // it was rendered with (a controlled input, never refetched), and the seed field posts
-    // that exact same stale figure, because it too was seeded from what the page loaded.
     const result = await updateWarrantyAction(
       {},
-      formData(
-        baseFields({
-          itemId: String(id),
-          typeId: String(before.typeId),
-          name: 'Renamed Loan',
-          principal: '30,000.00',
-          interestRate: '5.49',
-          currentBalance: '25,000.00',
-          currentBalanceSeed: '25,000.00',
-        }),
-      ),
+      formData(baseFields({ itemId: String(id), typeId: String(before.typeId), name: 'Renamed Loan', principal: '30,000.00', interestRate: '5.49', ...posted })),
     );
-    expect(result.message).toBeTruthy();
+    expect(result.error).toBeUndefined();
 
     const after = getWarrantyItem(id, ADMIN)!;
     expect(after.name).toBe('Renamed Loan');
-    // The automatic move survives: the stale $25,000.00 the tab had did NOT clobber it.
-    expect(after.currentBalanceCents).toBe(2_000_000);
-    // And the human anchor was not stamped -- nothing the person did counts as an edit.
+    expect(after.currentBalanceCents).toBe(before.currentBalanceCents);
     expect(after.balanceUpdatedAt).toBe(before.balanceUpdatedAt);
-  });
-
-  it('a real edit still writes, even though the stored value also moved underneath it', async () => {
-    const to = await redirectPath(() =>
-      createWarrantyAction({}, formData(loanForm({ principal: '30,000.00', interestRate: '5.49', currentBalance: '25,000.00' }))),
-    );
-    const id = Number(to.split('/').pop());
-    const before = getWarrantyItem(id, ADMIN)!;
-
-    current!.sqlite.prepare(`update warranty_items set current_balance_cents = ? where id = ?`).run(2_000_000, id);
-
-    const result = await updateWarrantyAction(
-      {},
-      formData(
-        baseFields({
-          itemId: String(id),
-          typeId: String(before.typeId),
-          principal: '30,000.00',
-          interestRate: '5.49',
-          currentBalance: '24,000.00',
-          currentBalanceSeed: '25,000.00',
-        }),
-      ),
-    );
-    expect(result.message).toBeTruthy();
-
-    const after = getWarrantyItem(id, ADMIN)!;
-    // The person's own new figure wins -- not the stale seed, and not whatever the matcher
-    // left behind either.
-    expect(after.currentBalanceCents).toBe(2_400_000);
-    expect(after.balanceUpdatedAt).not.toBeNull();
-    /*
-      v1.48.0, D5. balance_updated_at is now a DATE, derived from the statement's as-of day rather
-      than the instant of the save -- that is what stopped an evening save printing tomorrow. Two
-      edits on the same day therefore share it, so the fresh-anchor claim is checked where the fact
-      now lives: a new row in the loan's statement history.
-    */
-    expect(listLoanAnchors(id).at(-1)).toMatchObject({ balanceCents: 2_400_000, source: 'form' });
+    expect(listLoanAnchors(id)).toEqual(anchors);
   });
 });
 
@@ -1096,7 +983,26 @@ describe('F9 fix-round: the backfill checkbox only treats "on" as checked', () =
       {},
       formData({ itemId: String(itemId), merchantContains: 'HONDA FIN', backfill: 'on' }),
     );
-    expect(result.message).toMatch(/past payments? linked/);
+    expect(result.message).toBe('Name added. Nothing from the last 12 months was found.');
+  });
+
+  it('is undone whole: the name goes, and so do the payments it linked', async () => {
+    const itemId = seedLoanItem();
+    const accountId = insertTestAccount(current!.db, { name: 'Chequing' });
+    const before = getWarrantyItem(itemId, ADMIN)!.currentBalanceCents!;
+    const day = addDaysIso(todayIso(), -3);
+    setLoanAnchor({ itemId, asOfDate: addDaysIso(day, -20), balanceCents: before, source: 'reconcile', actorUserId: null });
+    const txnId = createManualTransaction({ accountId, date: day, description: 'HONDA FIN SVC', amountCents: -45_000, categoryId: null, attributedUserId: null, notes: null, userId: ownerId, actorRole: 'admin' });
+    const said = await saveLoanRuleAction({}, formData({ itemId: String(itemId), merchantContains: 'HONDA FIN', backfill: 'on' }));
+    expect(said).toMatchObject({ message: 'Name added. 1 past payment linked, $450.00 taken off the balance.', found: { itemId, txnIds: String(txnId) } });
+    expect(getWarrantyItem(itemId, ADMIN)!.currentBalanceCents).toBe(before - 45_000);
+
+    const found = Object.fromEntries(Object.entries(said.found!).map(([key, value]) => [key, String(value)]));
+    expect(await undoLoanRuleAction({}, formData(found))).toEqual({ message: 'Undone.' });
+    expect(listLoanRules(itemId)).toEqual([]);
+    expect(getWarrantyItem(itemId, ADMIN)!.currentBalanceCents).toBe(before);
+    expect((await undoLoanRuleAction({}, formData(found))).error).toBe('That name no longer exists.');
+    expect((await undoLoanRuleAction({}, formData({ ...found, txnIds: '1,x' }))).error).toBe('Invalid request.');
   });
 });
 
@@ -1273,256 +1179,6 @@ describe('unlinkLedgerTransactionAction (item 6, v1.16.0 plan)', () => {
   // would leak whether the item exists.
 });
 
-describe('recomputeLoanBalanceAction (item 6, v1.21.0 backlog)', () => {
-  it('recomputes and reports the corrected figure', async () => {
-    const itemId = seedLoanItem({ balanceCents: 1_955_000 });
-    const accountId = insertTestAccount(current!.db, { name: 'Chequing' });
-    const txnId = seedTransaction(accountId, { amountCents: -45_000 });
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId }).linked).toBe(true);
-    expect(getWarrantyItem(itemId, currentUser)?.currentBalanceCents).toBe(1_910_000);
-
-    const result = await recomputeLoanBalanceAction({}, formData({ itemId: String(itemId) }));
-    expect(result.message).toBe('Worked out again: $19,100.00.');
-    expect(getWarrantyItem(itemId, currentUser)?.currentBalanceCents).toBe(1_910_000);
-  });
-
-  it('refuses a bill-kind item -- there is no balance for it to recompute', async () => {
-    const billItemId = createWarrantyItem({
-      name: 'Property Tax',
-      vendor: null,
-      model: null,
-      serial: null,
-      purchaseDate: '2024-01-15',
-      warrantyMonths: null,
-      isLifetime: true,
-      priceCents: null,
-      ownerUserId: ownerId,
-      transactionId: null,
-      typeId: createItemType(`Bill ${randomUUID()}`, 'bill').id,
-      notes: null,
-    });
-    const result = await recomputeLoanBalanceAction({}, formData({ itemId: String(billItemId) }));
-    expect(result.error).toBe(MATCHING_KIND_ERROR);
-  });
-
-  it('refuses a loan with no balance being tracked', async () => {
-    const itemId = seedLoanItem();
-    current!.db.run(sql`update warranty_items set current_balance_cents = null, balance_updated_at = null where id = ${itemId}`);
-    const result = await recomputeLoanBalanceAction({}, formData({ itemId: String(itemId) }));
-    expect(result.error).toBe('This loan has no balance being tracked yet.');
-  });
-});
-
-describe('countInterestFromAction', () => {
-  it('refuses a day that is not one or has not come, a loan with no rate, and one that is gone', async () => {
-    const itemId = seedLoanItem();
-    const on = async (day: string, id = itemId) => (await countInterestFromAction({}, formData({ itemId: String(id), day }))).error;
-    expect(await on('2026-13-40')).toBe('Invalid request.');
-    expect(await on('2999-01-01')).toBe('Interest cannot be counted from a day after today.');
-    expect(await on('2024-01-15', 999_999)).toBe('That one no longer exists.');
-    current!.sqlite.prepare('delete from loan_rate_history where item_id = ?').run(itemId);
-    expect(await on('2024-01-15')).toContain('Nothing changed.');
-  });
-});
-
-/**
- * Review A10. The statement PDF was stored BEFORE the anchor row that references it, so a refused
- * date -- or any other failure below it -- left the file on disk with a warranty_receipts row
- * nothing pointed at. The sweep will not collect it (it is a real row) and no screen lists it.
- */
-describe('A10: the statement file is stored after the statement row', () => {
-  function statementForm(over: Record<string, string> = {}, bytes: Buffer = Buffer.from('%PDF-1.7\n%%EOF\n')): FormData {
-    const itemId = seedLoanItem({ balanceCents: 1_000_000 });
-    const fd = new FormData();
-    fd.set('itemId', String(itemId));
-    fd.set('asOfDate', todayIso());
-    fd.set('statementBalance', '9500.00');
-    fd.set('keepStatement', 'on');
-    for (const [key, value] of Object.entries(over)) fd.set(key, value);
-    fd.set('statement', new File([new Uint8Array(bytes)], 'statement.pdf', { type: 'application/pdf' }));
-    return fd;
-  }
-
-  const receiptCount = () =>
-    (current!.db.get<{ n: number }>(sql`select count(*) as n from warranty_receipts`) ?? { n: 0 }).n;
-
-  it('stores nothing when the statement itself is refused', async () => {
-    const before = receiptCount();
-    /*
-      A date BEFORE the loan started. This is the reachable orphan: the bound is checked after the
-      file handling used to run, so the old order wrote the PDF, stored a warranty_receipts row,
-      and then returned an error -- leaving a row nothing referenced.
-    */
-    const result = await reconcileLoanAction({}, statementForm({ asOfDate: '2025-06-01' }));
-    expect(result.error).toBe('The statement date is before the loan started.');
-    expect(receiptCount()).toBe(before);
-  });
-
-  it('keeps the statement and points the row at it on a good save', async () => {
-    const result = await reconcileLoanAction({}, statementForm());
-    expect(result.error).toBeUndefined();
-    const anchor = current!.db.get<{ receipt_id: number | null }>(
-      sql`select receipt_id from loan_anchors where source = 'reconcile' order by id desc limit 1`,
-    );
-    expect(anchor?.receipt_id).not.toBeNull();
-  });
-
-  it('says in the history that the figures came from a file, kept or not', async () => {
-    const lastSource = () =>
-      current!.db.get<{ prefilled_from: string | null }>(sql`select prefilled_from from loan_anchors where source = 'reconcile' order by id desc limit 1`)
-        ?.prefilled_from;
-    await reconcileLoanAction({}, statementForm({ prefilledFrom: 'pdf' }));
-    expect(lastSource()).toBe('pdf');
-    const before = receiptCount();
-    const sheet = statementForm({ prefilledFrom: 'csv' });
-    sheet.delete('statement');
-    sheet.delete('keepStatement');
-    await reconcileLoanAction({}, sheet);
-    expect(lastSource()).toBe('csv');
-    expect(receiptCount()).toBe(before);
-    await reconcileLoanAction({}, statementForm({ prefilledFrom: 'elsewhere' }));
-    expect(lastSource()).toBeNull();
-  });
-
-  it('keeps a statement file only when its bytes read as a PDF, and says so', async () => {
-    const before = receiptCount();
-    const result = await reconcileLoanAction({}, statementForm({}, Buffer.from('date,balance\n2026-09-01,9500.00\n')));
-    expect(result.error).toBeUndefined();
-    expect(result.message).toContain('The file was not kept: it is not a PDF.');
-    expect(receiptCount()).toBe(before);
-    const anchor = current!.db.get<{ receipt_id: number | null }>(
-      sql`select receipt_id from loan_anchors where source = 'reconcile' order by id desc limit 1`,
-    );
-    expect(anchor?.receipt_id).toBeNull();
-  });
-});
-
-/**
- * Reported 2026-09-19: a loan needed a manual payment option for a payment that was not in
- * transactions, back-datable, that recomputes the interest.
- *
- * The answer had been no: a loan's balance could only be moved by importing the transaction first
- * and linking it. Cash, an e-transfer nobody has imported, or a month of payments entered after the
- * fact had no route in at all.
- */
-describe('recordLoanPaymentAction: a payment entered by hand', () => {
-  function loanWithLedger(): number {
-    const itemId = seedLoanItem({ balanceCents: 1_000_000 });
-    current!.sqlite
-      .prepare("update warranty_items set interest_rate_bps = 1200, interest_rate_basis = 'apr_monthly' where id = ?")
-      .run(itemId);
-    setLoanAnchor({
-      itemId,
-      asOfDate: '2026-06-01',
-      balanceCents: 1_000_000,
-      source: 'reconcile',
-      actorUserId: ownerId,
-      at: new Date('2026-06-01T12:00:00.000Z'),
-    });
-    return itemId;
-  }
-
-  function payment(itemId: number, over: Record<string, string> = {}): FormData {
-    const accountId = insertTestAccount(current!.db, { name: `Chequing ${randomUUID()}` });
-    const fd = new FormData();
-    fd.set('itemId', String(itemId));
-    fd.set('accountId', String(accountId));
-    fd.set('amount', '450.00');
-    fd.set('paidOn', todayIso());
-    for (const [key, value] of Object.entries(over)) fd.set(key, value);
-    return fd;
-  }
-
-  const balanceOf = (itemId: number) =>
-    current!.db.get<{ b: number }>(sql`select current_balance_cents as b from warranty_items where id = ${itemId}`).b;
-
-  it('writes a real transaction, links it, and takes it off the balance', async () => {
-    const itemId = loanWithLedger();
-    const before = balanceOf(itemId);
-
-    const result = await recordLoanPaymentAction({}, payment(itemId));
-
-    expect(result.error).toBeUndefined();
-    expect(result.message).toMatch(/Payment of \$450\.00 recorded/);
-    /*
-      The seed's own clock is the statement date, so nothing was due yet when it was written --
-      linking this payment is what runs the catch-up. The balance is therefore the statement, plus
-      every cycle that has closed since, less the payment: stated against the postings themselves
-      rather than a figure typed here, which would only be this test agreeing with itself.
-    */
-    const posted = current!.db.get<{ total: number }>(
-      sql`select coalesce(sum(interest_cents), 0) as total from loan_postings where item_id = ${itemId}`,
-    ).total;
-    expect(posted).toBeGreaterThan(0);
-    expect(balanceOf(itemId)).toBe(before + posted - 45_000);
-    // MUST-13.2: it is an ordinary transaction, so every other total in the app still sees it.
-    const txn = current!.db.get<{ amount: number; date: string }>(
-      sql`select amount_cents as amount, date from transactions order by id desc limit 1`,
-    );
-    expect(txn.amount).toBe(-45_000);
-    expect(current!.db.get<{ n: number }>(sql`select count(*) as n from loan_payments`).n).toBe(1);
-  });
-
-  /**
-   * The point of the feature, as an A/B rather than a hand-computed figure: the SAME payment, the
-   * same loan, differing only in its date. Paid back in June it has been reducing the balance every
-   * cycle since, so the interest charged after it is smaller and the loan ends up lower than the
-   * identical payment made today.
-   */
-  it('applies a back-dated payment at its own date and works the interest out again', async () => {
-    const backdated = loanWithLedger();
-    await recordLoanPaymentAction({}, payment(backdated, { paidOn: '2026-06-15', amount: '1000.00' }));
-
-    const todayPaid = loanWithLedger();
-    await recordLoanPaymentAction({}, payment(todayPaid, { paidOn: todayIso(), amount: '1000.00' }));
-
-    expect(balanceOf(backdated)).toBeLessThan(balanceOf(todayPaid));
-  });
-
-  it('refuses a date in the future or before the loan started', async () => {
-    const itemId = loanWithLedger();
-    expect((await recordLoanPaymentAction({}, payment(itemId, { paidOn: '2099-01-01' }))).error).toBe(
-      'A payment cannot be dated after today.',
-    );
-    expect((await recordLoanPaymentAction({}, payment(itemId, { paidOn: '2020-01-01' }))).error).toBe(
-      'That date is before the loan started.',
-    );
-    expect(current!.db.get<{ n: number }>(sql`select count(*) as n from transactions`).n).toBe(0);
-  });
-
-  it('refuses an amount that is not one, and a non-loan item', async () => {
-    const itemId = loanWithLedger();
-    expect((await recordLoanPaymentAction({}, payment(itemId, { amount: 'soon' }))).error).toBe('Enter how much was paid.');
-
-    const to = await redirectPath(() => createWarrantyAction({}, formData(baseFields())));
-    const warrantyId = Number(to.split('/').pop());
-    expect((await recordLoanPaymentAction({}, payment(warrantyId))).error).toBe('Only a loan takes payments this way.');
-  });
-
-  it('v1.58.1: an account that only holds a typed balance is refused for everyone', async () => {
-    const itemId = loanWithLedger();
-    const asset = insertTestAccount(current!.db, { name: 'Family Home', type: 'asset' });
-
-    const result = await recordLoanPaymentAction({}, payment(itemId, { accountId: String(asset) }));
-
-    expect(result.error).toBe('That account only holds a balance you type in.');
-    expect(current!.db.get<{ n: number }>(sql`select count(*) as n from transactions`).n).toBe(0);
-  });
-
-  /** Money lent OUT: a repayment received is money in, so the transaction is positive (ruling P4). */
-  it('records a repayment on a lent loan as money coming in', async () => {
-    const itemId = loanWithLedger();
-    current!.sqlite.prepare("update warranty_items set loan_direction = 'lent' where id = ?").run(itemId);
-
-    await recordLoanPaymentAction({}, payment(itemId));
-
-    expect(
-      current!.db.get<{ amount: number }>(sql`select amount_cents as amount from transactions order by id desc limit 1`)
-        .amount,
-    ).toBe(45_000);
-  });
-});
-
 describe('v1.58.1: updateWarrantyAction owner changes', () => {
   async function seedItemOwnedByAlice(): Promise<number> {
     const to = await redirectPath(() => createWarrantyAction({}, formData(baseFields())));
@@ -1557,32 +1213,5 @@ describe('v1.58.1: updateWarrantyAction owner changes', () => {
     const byAdmin = await updateWarrantyAction({}, formData(baseFields({ itemId: String(id), ownerUserId: String(ownerId) })));
     expect(byAdmin.error).toBeUndefined();
     expect(getWarrantyItem(id, ADMIN)!.ownerUserId).toBe(ownerId);
-  });
-});
-
-describe('v1.58.1: retractLoanAnchorAction binds the anchor to the gated item', () => {
-  const NOW = '2026-03-10T12:00:00.000Z';
-
-  it("own item id with another member's anchor id withdraws nothing", async () => {
-    const own = seedLoanItem({ balanceCents: 1_000_000 });
-    const otherOwner = insertTestUser(current!.db, { name: 'Sam', username: 'sam', role: 'member' });
-    const otherLoanType = createItemType(`Loan ${randomUUID()}`, 'loan');
-    const other = createWarrantyItem({
-      name: 'Boat Loan', vendor: null, model: null, serial: null, purchaseDate: '2026-01-01', warrantyMonths: null,
-      isLifetime: false, priceCents: null, ownerUserId: otherOwner, transactionId: null, typeId: otherLoanType.id, notes: null,
-      principalCents: 3_000_000, interestRateBps: null, interestRateBasis: null,
-      currentBalanceCents: 2_000_000, balanceUpdatedAt: NOW,
-    });
-    setLoanAnchor({ itemId: other, asOfDate: '2026-03-01', balanceCents: 900_000, source: 'reconcile', actorUserId: otherOwner });
-    const anchorId = listLoanAnchors(other)[0]!.id;
-    const balance = () =>
-      current!.db.get<{ b: number }>(sql`select current_balance_cents as b from warranty_items where id = ${other}`).b;
-    const before = balance();
-
-    const result = await retractLoanAnchorAction({}, formData({ itemId: String(own), anchorId: String(anchorId) }));
-
-    expect(result.error).toBe('That statement has already been withdrawn.');
-    expect(listLoanAnchors(other)[0]!.retractedAt).toBeNull();
-    expect(balance()).toBe(before);
   });
 });

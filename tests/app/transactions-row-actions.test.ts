@@ -241,7 +241,7 @@ describe('what a transaction is part of', () => {
     const loan = addItem('loan', 'Car loan', { currentBalanceCents: 500_000 });
     const id = h.add('MAPLE AUTO FIN', -41_200);
     const done = await savePartAction({ rowId: id, to: { kind: 'loan', itemId: loan } });
-    expect(done).toMatchObject({ ok: true, message: 'Saved. $412.00 came off the balance.', row: { links: [{ kind: 'loan', name: 'Car loan' }] } });
+    expect(done).toMatchObject({ ok: true, message: 'Saved. $412.00 came off what you owe.', row: { links: [{ kind: 'loan', name: 'Car loan' }] } });
     expect(balance(loan)).toBe(458_800);
     await undoAction({ changeIds: done.ok ? done.changeIds : [], rowId: id });
     expect(balance(loan)).toBe(500_000);
@@ -251,7 +251,7 @@ describe('what a transaction is part of', () => {
   it('a payment larger than the loan says what did not come off', async () => {
     const loan = addItem('loan', 'Car loan', { currentBalanceCents: 10_000 });
     expect(await savePartAction({ rowId: h.add('MAPLE AUTO FIN', -41_200), to: { kind: 'loan', itemId: loan } })).toMatchObject({
-      message: expect.stringContaining('Only $100.00 of this $412.00 came off'),
+      message: 'Saved. $100.00 of the $412.00 came off, because that was all that was owed. The loan is paid off.',
     });
   });
 
@@ -281,7 +281,8 @@ describe('what a transaction is part of', () => {
     const made = await newLoanAction({ rowId: id, name: 'Lent to Riley', direction: 'lent' });
     expect(made).toMatchObject({
       ok: true,
-      message: 'Saved. Lent to Riley is now under Loans.',
+      message: 'Saved. Lent to Riley is now under Loans. $200.00 was added to what they owe.',
+      loanId: expect.any(Number),
       changeIds: [expect.any(Number)],
       row: { waiting: false, paysLoan: 'Lent to Riley', links: [{ kind: 'loan', name: 'Lent to Riley' }] },
     });

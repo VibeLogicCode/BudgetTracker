@@ -104,7 +104,7 @@ describe('three forms', () => {
 
   it('keeps a loan’s questions out of a bill, and a bill’s out of a warranty', async () => {
     await open({ kind: 'bill' });
-    expect(screen.queryByLabelText('Rate, %')).toBeNull();
+    expect(screen.queryByLabelText('Interest, % a year')).toBeNull();
     expect(screen.queryByLabelText('Serial number')).toBeNull();
     cleanup();
     await open({ kind: 'warranty' });
@@ -189,52 +189,206 @@ describe('adding a bill', () => {
 });
 
 describe('adding a loan', () => {
-  it('takes a name, what is owing, the payment and the rate', async () => {
-    await open({ kind: 'loan' });
-    expect(screen.queryByLabelText('How the rate is charged')).toBeNull();
-    type('Name', 'Car loan');
-    type('Owing today', '9000');
-    type('Payment each month', '250');
-    type('Rate, %', '6.5');
-    const item = await save('Add loan');
-    expect(listLoanAnchors(item.id)).toMatchObject([{ asOfDate: TODAY, balanceCents: 9_000_00 }]);
-    expect(item).toMatchObject({
-      kind: 'loan',
-      currentBalanceCents: 9_000_00,
-      billingCycle: 'monthly',
-      billingAmountCents: 250_00,
-      interestRateBps: 650,
-      interestRateBasis: 'apr_monthly',
-      loanDirection: 'owed',
-    });
-  });
+  const tap = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const isOn = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-pressed') === 'true';
+  const posted = () => new FormData(document.querySelector('form')!);
+  const KINDS = ['Between people', 'Line of credit', 'Mortgage', 'Car or bank loan'];
 
-  it('says when interest is added as soon as there is a rate, the 1st for a line of credit', async () => {
-    await open({ kind: 'loan' });
-    expect(screen.queryByLabelText('When interest is added')).toBeNull();
-    type('Name', 'Line of credit');
-    type('Owing today', '3000');
-    type('Rate, %', '7.5');
-    expect(field('When interest is added').value).toBe('start');
-    type('How the rate is charged', 'apr_daily');
-    expect(field('When interest is added').value).toBe('first');
-    expect(screen.getByText('Next added on Jan 1, 2027.')).toBeTruthy();
-    expect(await save('Add loan')).toMatchObject({ postingDay: 1, interestRateBasis: 'apr_daily' });
-  });
-
-  it('needs neither a payment nor a rate', async () => {
+  it('takes a name and what is owed, and needs neither a kind, a payment nor a rate', async () => {
     await open({ kind: 'loan' });
     type('Name', 'From Riley');
-    type('Owing today', '400');
-    expect(await save('Add loan')).toMatchObject({ currentBalanceCents: 400_00, billingCycle: null, interestRateBps: null });
+    type('Owed now', '400');
+    expect(field('On').value).toBe(TODAY);
+    // No rate, so nothing is said about how one is charged.
+    expect(posted().has('interestRateBasis')).toBe(false);
+    const item = await save('Add loan');
+    expect(item).toMatchObject({ kind: 'loan', loanDirection: 'owed', currentBalanceCents: 400_00, billingCycle: null, interestRateBps: null, interestRateBasis: null, postingDay: null });
+    expect(listLoanAnchors(item.id)).toMatchObject([{ asOfDate: TODAY, balanceCents: 400_00 }]);
   });
 
-  it('turns its words round for money lent out', async () => {
+  it('asks who owes before anything else, in plain sight', async () => {
+    const { container } = await open({ kind: 'loan' });
+    const who = screen.getByRole('group', { name: 'Who owes' });
+    expect(within(who).getAllByRole('button').map((option) => option.textContent)).toEqual(['They owe us', 'We owe']);
+    expect(who.closest('details')).toBeNull();
+    const first = container.querySelector('form input:not([type="hidden"])')!;
+    expect(who.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(isOn('We owe')).toBe(true);
+    expect(field('Name').placeholder).toBe('Line of credit');
+    tap('They owe us');
+    expect(field('Name').placeholder).toBe('Loan to Riley');
+    expect(field('Borrower')).toBeTruthy();
+  });
+
+  it('starts money lent as a loan between people, worked out daily and added on the 1st', async () => {
     await open({ kind: 'loan' });
-    type('Who owes', 'lent');
-    type('Name', 'Riley');
-    type('Owed to you today', '400');
-    expect(await save('Add loan')).toMatchObject({ loanDirection: 'lent', currentBalanceCents: 400_00 });
+    expect(KINDS.filter(isOn)).toEqual([]);
+    tap('They owe us');
+    expect(KINDS.filter(isOn)).toEqual(['Between people']);
+    type('Name', 'Loan to Riley');
+    type('Owed now', '1500');
+    type('On', '2026-12-10');
+    type('Interest, % a year', '6');
+    const item = await save('Add loan');
+    expect(item).toMatchObject({ loanDirection: 'lent', interestRateBps: 600, interestRateBasis: 'apr_daily', postingDay: 1, purchaseDate: '2026-12-10' });
+    expect(listLoanAnchors(item.id)).toMatchObject([{ asOfDate: '2026-12-10', balanceCents: 1_500_00 }]);
+  });
+
+  it('keeps a kind somebody picked when who owes changes', async () => {
+    await open({ kind: 'loan' });
+    tap('Mortgage');
+    tap('They owe us');
+    expect(KINDS.filter(isOn)).toEqual(['Mortgage']);
+    expect(field('Owed after their last payment')).toBeTruthy();
+  });
+
+  it.each([
+    ['Between people', 'apr_daily', 1],
+    ['Line of credit', 'apr_daily', 1],
+    ['Mortgage', 'apr_semiannual', 15],
+    ['Car or bank loan', 'apr_monthly', 15],
+  ])('%s sets how the rate is charged and when interest is added', async (kind, basis, day) => {
+    await open({ kind: 'loan' });
+    tap(kind);
+    type('Name', 'A loan');
+    const paid = day === 15;
+    type(paid ? 'Owed after your last payment' : 'Owed now', '9000');
+    type(paid ? 'Date of that payment' : 'On', '2026-12-15');
+    type('Interest, % a year', '6.5');
+    expect(field('How the rate is charged').value).toBe(basis);
+    expect(screen.getByText(`Next added on Jan ${day}, 2027.`)).toBeTruthy();
+    expect(await save('Add loan')).toMatchObject({ currentBalanceCents: 9_000_00, interestRateBps: 650, interestRateBasis: basis, postingDay: day });
+  });
+
+  it('asks for the day of the last payment, and offers none', async () => {
+    await open({ kind: 'loan' });
+    type('Owed now', '9000');
+    tap('Mortgage');
+    // What was typed before the choice is still there.
+    expect(field('Owed after your last payment').value).toBe('9000');
+    expect(field('Date of that payment')).toMatchObject({ value: '', required: true, max: TODAY });
+    type('Name', 'House');
+    type('Interest, % a year', '4.65');
+    expect(field('When interest is added').value).toBe('paid');
+    went.to = null;
+    tap('Add loan');
+    expect(field('Date of that payment').checkValidity()).toBe(false);
+    expect(went.to).toBeNull();
+    // The start only waits for the same day, so More stays as it is.
+    expect(field('Started').closest('details')!.open).toBe(false);
+    type('Date of that payment', '2026-12-04');
+    expect([...(field('When interest is added') as unknown as HTMLSelectElement).options].map((option) => option.text)).toEqual([
+      '1st of each month',
+      '4th of each month, the day of that payment',
+      'Last day of each month',
+      'Another day…',
+    ]);
+    // The day stays the payment's own, however long ago the loan started.
+    type('Started', '2019-06-20');
+    expect(await save('Add loan')).toMatchObject({ postingDay: 4, purchaseDate: '2019-06-20' });
+  });
+
+  it('keeps a day somebody typed when the kind changes', async () => {
+    await open({ kind: 'loan' });
+    type('On', '2026-12-10');
+    tap('Mortgage');
+    expect(field('Date of that payment').value).toBe('2026-12-10');
+    tap('Line of credit');
+    expect(field('On').value).toBe('2026-12-10');
+  });
+
+  it('is never charged a way nobody chose: a rate waits for the kind', async () => {
+    await open({ kind: 'loan' });
+    type('Name', 'Bank');
+    type('Owed now', '3000');
+    type('Interest, % a year', '7.5');
+    expect(field('How the rate is charged').value).toBe('');
+    expect(screen.queryByLabelText('When interest is added')).toBeNull();
+    expect(screen.getByText('Pick one, so the interest is worked out right.')).toBeTruthy();
+    expect(field('Interest, % a year').validationMessage).toBe('Pick what kind of loan it is first.');
+    tap('Line of credit');
+    expect(field('Interest, % a year').validationMessage).toBe('');
+    expect(screen.queryByText('Pick one, so the interest is worked out right.')).toBeNull();
+    expect(await save('Add loan')).toMatchObject({ interestRateBasis: 'apr_daily', postingDay: 1 });
+  });
+
+  it('keeps how the rate is charged once somebody set it, and says so', async () => {
+    await open({ kind: 'loan' });
+    tap('Line of credit');
+    type('Interest, % a year', '2');
+    type('How the rate is charged', 'per_month');
+    expect(field('Interest, % a month').value).toBe('2');
+    tap('Car or bank loan');
+    expect(field('How the rate is charged').value).toBe('per_month');
+    expect(screen.getByText('The rate is still charged the way you set under More.')).toBeTruthy();
+    // Put back to the kind's own way, it follows the kind again.
+    type('How the rate is charged', 'apr_monthly');
+    expect(screen.queryByText('The rate is still charged the way you set under More.')).toBeNull();
+    tap('Mortgage');
+    expect(field('How the rate is charged').value).toBe('apr_semiannual');
+  });
+
+  it('can be said to have no interest', async () => {
+    await open({ kind: 'loan' });
+    type('Name', 'From Riley');
+    type('Owed now', '400');
+    type('How the rate is charged', 'none');
+    expect(await save('Add loan')).toMatchObject({ interestRateBps: null, interestRateBasis: 'none' });
+  });
+
+  it('follows the kind for when interest is added until somebody picks a day', async () => {
+    await open({ kind: 'loan' });
+    expect(screen.queryByLabelText('When interest is added')).toBeNull();
+    type('On', '2026-12-10');
+    type('Interest, % a year', '7.5%');
+    tap('Line of credit');
+    expect(field('When interest is added').value).toBe('first');
+    tap('Mortgage');
+    expect(field('When interest is added').value).toBe('paid');
+    type('When interest is added', 'last');
+    tap('Line of credit');
+    expect(field('When interest is added').value).toBe('last');
+  });
+
+  it('starts on the day of the balance until somebody says otherwise', async () => {
+    await open({ kind: 'loan' });
+    type('Name', 'Bank');
+    type('Owed now', '3000');
+    expect(field('Started').value).toBe(TODAY);
+    type('On', '2026-11-10');
+    expect(field('Started')).toMatchObject({ value: '2026-11-10', max: '2026-11-10' });
+    type('Started', '2026-03-01');
+    type('On', '2026-11-20');
+    expect(field('Started').value).toBe('2026-03-01');
+    const item = await save('Add loan');
+    expect(item.purchaseDate).toBe('2026-03-01');
+    expect(listLoanAnchors(item.id)).toMatchObject([{ asOfDate: '2026-11-20' }]);
+  });
+
+  it('opens More when the start day is what stops it', async () => {
+    await open({ kind: 'loan' });
+    type('Name', 'Bank');
+    type('Owed now', '3000');
+    type('Started', '2026-12-20');
+    type('On', '2026-12-10');
+    const more = field('Started').closest('details')!;
+    expect(more.open).toBe(false);
+    went.to = null;
+    tap('Add loan');
+    expect(more.open).toBe(true);
+    expect(went.to).toBeNull();
+  });
+
+  it('keeps the rest under More', async () => {
+    await open({ kind: 'loan' });
+    type('Name', 'Car');
+    type('Owed now', '9000');
+    for (const label of ['Original amount', 'Payment each month', 'Started', 'Lender', 'How the rate is charged', 'Person', 'Term, in months', 'Notes']) {
+      expect(field(label).closest('details'), label).not.toBeNull();
+    }
+    type('Payment each month', '250');
+    type('Original amount', '12000');
+    expect(await save('Add loan')).toMatchObject({ billingCycle: 'monthly', billingAmountCents: 250_00, principalCents: 12_000_00 });
   });
 });
 
@@ -325,6 +479,12 @@ describe('starting from a transaction', () => {
       ['a bill', `/bills/new?kind=bill&transactionId=${id}`],
       ['a loan', `/bills/new?kind=loan&transactionId=${id}`],
     ]);
+  });
+
+  it('counts a loan from the day of the transaction', async () => {
+    const id = bought(alex);
+    await open({ kind: 'loan', transactionId: String(id) });
+    expect([field('On').value, field('Started').value, field('Lender').value]).toEqual(['2026-12-20', '2026-12-20', 'HARBOUR HOME']);
   });
 
   it.each(['999999', 'abc', ''])('opens empty for "%s"', async (transactionId) => {

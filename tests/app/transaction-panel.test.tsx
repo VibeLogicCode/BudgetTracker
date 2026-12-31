@@ -5,6 +5,7 @@ import { household, type Household } from '../helpers/ledger';
 import type { SessionUser } from '@/lib/auth/session';
 import type { Viewer } from '@/lib/auth/viewer';
 import { setNextTime } from '@/lib/categorize/next-time';
+import * as loans from '@/lib/loans';
 import { setLoanPart, setTransactionSplits } from '@/lib/splits';
 import { addInstallment } from '@/lib/warranty/installments';
 import { createWarrantyItem } from '@/lib/warranty/items';
@@ -14,6 +15,8 @@ let currentUser: SessionUser;
 vi.mock('@/lib/auth/session', () => ({ requireUser: async () => currentUser }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers({ origin: 'http://nas.local:3000', host: 'nas.local:3000' }) }));
 vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
+// Its functions can be spied on; every one is the real one until a test says otherwise.
+vi.mock('@/lib/loans', async (original) => ({ ...(await original<typeof import('@/lib/loans')>()) }));
 
 import { TransactionPanel } from '@/app/(app)/transactions/transaction-panel';
 
@@ -67,6 +70,17 @@ async function savesAndUndoes(change: () => void, after: () => void, before: () 
 
 /** Each loan or bill it is on, as its line reads. */
 const linked = () => [...(screen.getByRole('heading', { name: 'Part of' }).nextElementSibling?.children ?? [])].map((one) => one.textContent);
+/** What the database has on loans, whatever the screen shows. */
+const onLoans = () => h.t.sqlite.prepare('select item_id as loan, amount_cents as cents from loan_payments order by item_id').all();
+const owing = (loan: number) => (h.t.sqlite.prepare('select current_balance_cents as cents from warranty_items where id = ?').get(loan) as { cents: number }).cents;
+const PART_OF = 'Part of a bill or loan';
+const howMuch = () => screen.queryByRole('group', { name: /^Is all / });
+/** Puts a deposit that asks first on a loan, all of it. */
+async function putAllOn(loan: number) {
+  pick(PART_OF, `loan:${loan}`);
+  press('All of it');
+  await screen.findByText(/^Counts the whole/);
+}
 
 function addItem(kind: 'loan' | 'bill', name: string, currentBalanceCents: number | null = null, loanDirection: 'owed' | 'lent' = 'owed'): number {
   return createWarrantyItem({
@@ -294,12 +308,12 @@ describe('TransactionPanel', () => {
     pick(part, `bill:${hydro}:${due}`);
     await screen.findByRole('button', { name: 'Unlink from Hydro' });
     // What pays a bill pays no loan as well.
-    expect(screen.queryByLabelText('Also part of')).toBeNull();
+    expect(screen.queryByLabelText('Move to another loan')).toBeNull();
     press('Unlink from Hydro');
     await waitFor(() => expect(field(part).value).toBe(''));
     await screen.findByText('Saved');
     pick(part, `loan:${car}`);
-    await screen.findByText('Saved. $90.00 came off the balance.');
+    await screen.findByText('Saved. $90.00 came off what you owe.');
     press('Undo');
     await screen.findByText('Undone. It is back in Review.');
     pick(part, 'new');
@@ -307,26 +321,190 @@ describe('TransactionPanel', () => {
       expect(screen.getByRole('link', { name: kind }).getAttribute('href')).toBe(`/bills/new?kind=${kind.toLowerCase()}&transactionId=${id}`);
     }
     press('Loan');
+    // Money that went out was more likely lent than spent on something still owed for.
+    expect(pressed('Who owes')).toEqual([['They owe us', true], ['We owe', false]]);
     fireEvent.change(field('Name of the loan'), { target: { value: 'Lent to Riley' } });
     press('Start this loan');
-    await screen.findByText('Saved. Lent to Riley is now under Loans.');
+    await screen.findByText('Saved. Lent to Riley is now under Loans. $90.00 was added to what they owe.');
     expect(button('Unlink from Lent to Riley')).toBeTruthy();
+    const made = onLoans() as { loan: number }[];
+    expect(screen.getByRole('link', { name: 'Open the loan' }).getAttribute('href')).toBe(`/bills/${made[0]?.loan}`);
     press('Undo');
     await screen.findByText('Undone. It is back in Review.');
+    expect(screen.queryByRole('link', { name: 'Open the loan' })).toBeNull();
     expect(within(field(part)).getAllByRole('option').map((one) => one.textContent)).toContain('Lent to Riley');
   });
 
-  it('one loan, and also part of another', async () => {
+  it('something bought and still owed for starts a loan too', async () => {
+    await open(h.add('MAPLE SOFAS', -90_000));
+    pick(PART_OF, 'new');
+    press('Loan');
+    press('We owe');
+    expect(pressed('Who owes')).toEqual([['They owe us', false], ['We owe', true]]);
+    fireEvent.change(field('Name of the loan'), { target: { value: 'Sofa' } });
+    press('Start this loan');
+    await screen.findByText(/^Saved\. Sofa is now under Loans\./);
+    expect(h.t.sqlite.prepare('select loan_direction as direction, current_balance_cents as cents from warranty_items').all()).toEqual([{ direction: 'owed', cents: 90_000 }]);
+  });
+
+  it('is on one loan: picking another one moves it there, says so, and Undo moves it back', async () => {
     const [car, home] = [addItem('loan', 'Car loan', 500_000), addItem('loan', 'Home loan', 900_000)];
     await open(h.add('MAPLE AUTO FIN', -9_000));
-    pick('Part of a bill or loan', `loan:${car}`);
+    pick(PART_OF, `loan:${car}`);
     await screen.findByRole('button', { name: 'Unlink from Car loan' });
-    expect(within(field('Also part of')).getAllByRole('option').map((one) => one.textContent)).toEqual(['None', 'Home loan']);
-    pick('Also part of', `loan:${home}`);
-    await screen.findByRole('button', { name: 'Unlink from Home loan' });
-    expect(button('Unlink from Car loan')).toBeTruthy();
-    // No loan is left to add.
-    expect(screen.queryByLabelText('Also part of')).toBeNull();
+    expect(within(field('Move to another loan')).getAllByRole('option').map((one) => one.textContent)).toEqual(['Pick a loan', 'Home loan']);
+    pick('Move to another loan', `loan:${home}`);
+    await screen.findByText('Saved. It is now on Home loan instead of Car loan. $90.00 came off what you owe.');
+    expect(linked()).toEqual(['Home loanUnlinkCounts the whole $90.00.Only part…']);
+    expect([onLoans(), owing(car), owing(home)]).toEqual([[{ loan: home, cents: 9_000 }], 500_000, 891_000]);
+    press('Undo');
+    await screen.findByText('Undone.');
+    expect(linked()).toEqual(['Car loanUnlinkCounts the whole $90.00.Only part…']);
+    expect([onLoans(), owing(car), owing(home)]).toEqual([[{ loan: car, cents: 9_000 }], 491_000, 900_000]);
+  });
+
+  it('says why when it is on a loan that is not theirs to change', async () => {
+    const [car, home] = [addItem('loan', 'Car loan', 500_000), addItem('loan', 'Home loan', 900_000)];
+    await open(h.add('MAPLE AUTO FIN', -9_000));
+    pick(PART_OF, `loan:${car}`);
+    await screen.findByRole('button', { name: 'Unlink from Car loan' });
+    const refused = vi.spyOn(loans, 'assignTransactionToLoan').mockImplementation(() => {
+      throw new Error(loans.ON_ANOTHER_LOAN_ERROR);
+    });
+    onTestFinished(() => refused.mockRestore());
+    pick('Move to another loan', `loan:${home}`);
+    expect((await screen.findByRole('alert')).textContent).toBe(loans.ON_ANOTHER_LOAN_ERROR);
+    expect(onLoans()).toEqual([{ loan: car, cents: 9_000 }]);
+    expect(linked()[0]).toContain('Car loan');
+  });
+
+  describe('asks before it puts too much on a loan', () => {
+    it('money that came in can be pay with something paid back in it: all of it, once that is said', async () => {
+      const work = addItem('loan', 'Work expenses', 12_000, 'lent');
+      await open(h.add('ACME TOOLS INC', 222_000));
+      pick(PART_OF, `loan:${work}`);
+      expect(pressed('Is all $2,220.00 for Work expenses?')).toEqual([['All of it', false], ['Only part…', false]]);
+      expect(screen.getByText('They owe $120.00. Not saved until you answer.')).toBeTruthy();
+      expect(field(PART_OF).value).toBe(`loan:${work}`);
+      expect(onLoans()).toEqual([]);
+      button('All of it').focus();
+      press('All of it');
+      await screen.findByText('Saved. $120.00 of the $2,220.00 came off, because that was all that was owed. The loan is paid off.');
+      expect(onLoans()).toEqual([{ loan: work, cents: 222_000 }]);
+      expect(howMuch()).toBeNull();
+      // The buttons are gone, and the keyboard goes on at what took their place.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Part of' })));
+      press('Undo');
+      await screen.findByText('Undone. It is back in Review.');
+      expect([howMuch(), field(PART_OF).value]).toEqual([null, '']);
+    });
+
+    it('or only part of it, with what is owed filled in', async () => {
+      const work = addItem('loan', 'Work expenses', 12_000, 'lent');
+      await open(h.add('ACME TOOLS INC', 222_000));
+      pick(PART_OF, `loan:${work}`);
+      press('Only part…');
+      expect(pressed(/^Is all /)).toEqual([['All of it', false], ['Only part…', true]]);
+      expect(field('How much of it').value).toBe('120.00');
+      expect(document.activeElement).toBe(field('How much of it'));
+      press('Save');
+      await screen.findByText('For the other $2,100.00.');
+      expect(screen.getByText('Saved. $120.00 came off, and the loan is paid off.')).toBeTruthy();
+      expect(linked()).toEqual(['Work expenses, $120.00 of $2,220.00Change…Unlink']);
+      expect([howMuch(), onLoans()]).toEqual([null, [{ loan: work, cents: 12_000 }]]);
+    });
+
+    it('with less than is owed it fills in nothing', async () => {
+      const work = addItem('loan', 'Work expenses', 500_000, 'lent');
+      await open(h.add('ACME TOOLS INC', 222_000));
+      pick(PART_OF, `loan:${work}`);
+      expect(screen.getByText('Not saved until you answer.')).toBeTruthy();
+      press('Only part…');
+      expect(field('How much of it').value).toBe('');
+    });
+
+    it('a payment larger than what we owe', async () => {
+      const car = addItem('loan', 'Car loan', 40_000);
+      await open(h.add('MAPLE AUTO FIN', -50_000));
+      pick(PART_OF, `loan:${car}`);
+      expect(howMuch()).toBeTruthy();
+      expect(screen.getByText('You owe $400.00. Not saved until you answer.')).toBeTruthy();
+      expect(onLoans()).toEqual([]);
+    });
+
+    it('is left again with None, Cancel or another loan, and nothing was saved', async () => {
+      const [work, trip] = [addItem('loan', 'Work expenses', 12_000, 'lent'), addItem('loan', 'Trip money', 30_000, 'lent')];
+      await open(h.add('ACME TOOLS INC', 222_000));
+      pick(PART_OF, `loan:${work}`);
+      pick(PART_OF, '');
+      expect([howMuch(), field(PART_OF).value]).toEqual([null, '']);
+      pick(PART_OF, `loan:${work}`);
+      press('Only part…');
+      pick(PART_OF, `loan:${trip}`);
+      expect(pressed('Is all $2,220.00 for Trip money?')).toEqual([['All of it', false], ['Only part…', false]]);
+      expect(screen.queryByLabelText('How much of it')).toBeNull();
+      press('Only part…');
+      expect(field('How much of it').value).toBe('300.00');
+      press('Cancel');
+      await waitFor(() => expect(document.activeElement).toBe(field(PART_OF)));
+      expect([howMuch(), field(PART_OF).value, onLoans()]).toEqual([null, '', []]);
+    });
+
+    it.each([
+      ['a deposit of exactly what they owe', 222_000, 'lent', 222_000, 'Saved. $2,220.00 came off, and the loan is paid off.'],
+      ['a payment of exactly what we owe', -50_000, 'owed', 50_000, 'Saved. $500.00 came off, and the loan is paid off.'],
+      ['a payment of less than we owe', -50_000, 'owed', 80_000, 'Saved. $500.00 came off what you owe.'],
+      ['money lent, however little they owe', -50_000, 'lent', 100, 'Saved. $500.00 was added to what they owe.'],
+      ['money borrowed', 222_000, 'owed', 100, 'Saved. $2,220.00 was added to what you owe.'],
+    ] as const)('does not ask about %s', async (_what, amountCents, direction, balance, said) => {
+      const loan = addItem('loan', 'Loan to Riley', balance, direction);
+      await open(h.add('E-TRANSFER RILEY', amountCents));
+      pick(PART_OF, `loan:${loan}`);
+      expect(howMuch()).toBeNull();
+      await screen.findByText(said);
+    });
+
+    it('nor about a transfer, which has no parts', async () => {
+      const loan = addItem('loan', 'Loan to Riley', 12_000, 'lent');
+      await open(h.add('E-TRANSFER RILEY', 222_000, { isTransfer: true }));
+      pick(PART_OF, `loan:${loan}`);
+      expect(howMuch()).toBeNull();
+      await screen.findByText(/^Saved\. \$120\.00 of the \$2,220\.00 came off/);
+    });
+
+    it('also when it moves to another loan, which can take only part of it', async () => {
+      const [work, trip] = [addItem('loan', 'Work expenses', 300_000, 'lent'), addItem('loan', 'Trip money', 12_000, 'lent')];
+      await open(h.add('ACME TOOLS INC', 222_000));
+      await putAllOn(work);
+      pick('Move to another loan', `loan:${trip}`);
+      expect(screen.getByText('They owe $120.00. Not saved until you answer.')).toBeTruthy();
+      // Until then it stays where it is.
+      expect(onLoans()).toEqual([{ loan: work, cents: 222_000 }]);
+      press('Only part…');
+      press('Save');
+      await screen.findByText('Saved. It is now on Trip money instead of Work expenses. $120.00 came off, and the loan is paid off.');
+      expect([onLoans(), owing(work), owing(trip)]).toEqual([[{ loan: trip, cents: 12_000 }], 300_000, 0]);
+      expect(linked()).toEqual(['Trip money, $120.00 of $2,220.00Change…Unlink']);
+      press('Undo');
+      await screen.findByText('Undone.');
+      expect([onLoans(), owing(work), owing(trip)]).toEqual([[{ loan: work, cents: 222_000 }], 78_000, 12_000]);
+    });
+  });
+
+  it('says so when the money is in a balance already, for all of it and for part of it', async () => {
+    const work = addItem('loan', 'Work expenses', 50_000, 'lent');
+    const inside = 'Saved. It is already in the balance of Jan 5, so what is owed stays the same.';
+    const id = h.add('ACME TOOLS INC', 20_000, { date: '2026-01-03' });
+    await open(id);
+    pick(PART_OF, `loan:${work}`);
+    press('All of it');
+    await screen.findByText(inside);
+    press('Only part…');
+    fireEvent.change(field('How much of it'), { target: { value: '120' } });
+    press('Save');
+    await screen.findByText('For the other $80.00.');
+    expect(screen.getByText(inside)).toBeTruthy();
+    expect(owing(work)).toBe(50_000);
   });
 
   it('says what counts of a split purchase on a loan: all of it, and its dialog is the way to put one part there', async () => {
@@ -356,8 +534,7 @@ describe('TransactionPanel', () => {
     const work = addItem('loan', 'Work expenses', 12_000, 'lent');
     const id = h.add('ACME TOOLS INC', 222_000);
     await open(id);
-    pick('Part of a bill or loan', `loan:${work}`);
-    await screen.findByText('Counts the whole $2,220.00.');
+    await putAllOn(work);
     expect(linked()).toEqual(['Work expensesUnlinkCounts the whole $2,220.00.Only part…']);
 
     // Newer browsers answer this with a promise, which once took the whole page down.
@@ -381,7 +558,7 @@ describe('TransactionPanel', () => {
     expect(linked()).toEqual(['Work expenses, $120.00 of $2,220.00Change…Unlink']);
     expect(screen.queryByLabelText('How much of it')).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Split into parts' })).toBeNull();
-    expect(screen.queryByLabelText('Also part of')).toBeNull();
+    expect(screen.queryByLabelText('Move to another loan')).toBeNull();
     expect(screen.queryByRole('group', { name: 'Kind' })).toBeNull();
     // The rest still wants its category.
     expect(field('Category').options[0]?.text).toBe('Needs a category');
@@ -416,8 +593,7 @@ describe('TransactionPanel', () => {
   it('Cancel and Escape leave the amount as it was, and the keyboard goes back to the button', async () => {
     const work = addItem('loan', 'Work expenses', 500_000, 'lent');
     await open(h.add('ACME TOOLS INC', 222_000));
-    pick('Part of a bill or loan', `loan:${work}`);
-    await screen.findByText('Counts the whole $2,220.00.');
+    await putAllOn(work);
     for (const leave of [() => press('Cancel'), () => fireEvent.keyDown(field('How much of it'), { key: 'Escape' })]) {
       press('Only part…');
       // More is owing than came in, so there is nothing to offer.
@@ -431,8 +607,7 @@ describe('TransactionPanel', () => {
   it('keeps what was typed when paying back needs a category first, and shows what it was spent on after', async () => {
     const car = addItem('loan', 'Car loan', 40_000);
     await open(h.add('MAPLE AUTO FIN', -50_000));
-    pick('Part of a bill or loan', `loan:${car}`);
-    await screen.findByText('Counts the whole $500.00.');
+    pick(PART_OF, `loan:${car}`);
     press('Only part…');
     press('Save');
     await screen.findByText('Pick a category too. Paying back a loan is spending.');
@@ -484,6 +659,8 @@ describe('TransactionPanel', () => {
     expect(within(field('Part of a bill or loan')).getAllByRole('option').map((one) => one.textContent)).toEqual(['None', 'New loan…']);
     pick('Part of a bill or loan', 'new');
     expect(field('Name of the loan')).toBeTruthy();
+    // They cannot owe us for money that came in.
+    expect(pressed('Who owes')).toEqual([['We owe', true]]);
     expect(screen.queryByRole('link', { name: 'Bill' })).toBeNull();
   });
 

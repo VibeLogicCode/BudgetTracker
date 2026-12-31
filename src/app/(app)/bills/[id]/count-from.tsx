@@ -2,7 +2,7 @@
 
 import { ActionButton } from '@/components/ui/Said';
 import { dayLabel } from '@/lib/dates';
-import { countInterestFromAction } from '../item-actions';
+import { countInterestFromAction } from '../loan-actions';
 
 /** Says that a loan's first days are not charged for, with one press that counts them. */
 export function CountFrom({ itemId, counted, start, today }: { itemId: number; counted: string; start: string; today: string }) {

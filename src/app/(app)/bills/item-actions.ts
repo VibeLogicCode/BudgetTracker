@@ -1,33 +1,29 @@
 'use server';
 
 import { headers } from 'next/headers';
-import { createHash } from 'node:crypto';
 import { getDb } from '@/db/client';
-import { warrantyReceipts } from '@/db/schema';
-import { writeReceiptFile } from '@/lib/warranty/receipts';
 import { redirect } from 'next/navigation';
-import { revalidatePath } from 'next/cache';
 import { z } from '@/lib/zod';
 import BetterSqlite3 from 'better-sqlite3';
 import { appendAudit } from '@/lib/audit';
 import { CROSS_ORIGIN_ERROR, isSameOrigin } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { NOT_YOURS_ERROR, SELF_ONLY_ERROR, canActOnOwner, isSelfScoped } from '@/lib/auth/viewer';
-import { transactionAccountError } from '@/lib/accounts';
+import { applyRenameRules } from '@/lib/categorize/engine';
 import { listCategories } from '@/lib/categories';
 import { nowIso } from '@/lib/clock';
 import { dayLabel, isIsoDate, todayIso } from '@/lib/dates';
 import {
   MAX_RULES_PER_LOAN,
-  assignTransactionToLoan,
   backfillLoanRule,
   checkLoanBackfill,
-  countInterestFrom,
   deleteLoanRule,
   listLoanRules,
-  recomputeLoanBalance,
   loanRuleReach,
+  releaseLoanNames,
   saveLoanRule,
+  typedPaymentsOn,
+  undoLoanRule,
   unlinkItemTransaction,
 } from '@/lib/loans';
 import { itemHref, itemPlace, itemWord } from '@/lib/item-links';
@@ -49,7 +45,6 @@ import {
 } from '@/lib/warranty/items';
 import { MAX_FILES_PER_UPLOAD } from '@/lib/warranty/receipts';
 import { STAGING_ID_RE } from '@/lib/warranty/staging';
-import { sniffReceiptType } from '@/lib/warranty/sniff';
 import { typeIdForNewItem } from '@/lib/warranty/types';
 import {
   addInstallment,
@@ -73,18 +68,9 @@ import {
   type LoanDirection,
 } from '@/lib/warranty/constants';
 import { INTEREST_BASES, type InterestBasis } from '@/lib/loans/interest';
-import { attachStatementReceipt, rememberStatementCsvColumns, retractLoanAnchor, setLoanAnchor } from '@/lib/loans';
-import { createManualTransaction } from '@/lib/transactions';
-
-export interface WarrantyActionState {
-  error?: string;
-  message?: string;
-}
-
-/** `from` is the day it counted from before, which is what an Undo needs. */
-export interface CountFromState extends WarrantyActionState {
-  from?: string;
-}
+import { deleteTransaction } from '@/lib/transactions';
+import { failure, idField, ITEM_GONE, revalidateAll, str, type LoanNameState, type WarrantyActionState } from './action-parts';
+import { lookedBackWords } from './loan-words';
 
 /**
  * CROSS_ORIGIN_ERROR is deliberately NOT re-exported here: Next 15 allows only async
@@ -99,8 +85,6 @@ export interface CountFromState extends WarrantyActionState {
  * edit one. Deleting one, or anything that cannot be typed back in, is its owner's or an admin's, and
  * leaves an audit row. A self-only member changes nothing here.
  */
-
-const idField = z.coerce.number().int().positive();
 
 const stagedSchema = z
   .array(
@@ -156,10 +140,6 @@ function readFirstInstallment(
   if (cents === null) return 'not_a_number';
   // Magnitude, as addInstallmentAction does: a person typing -312.44 means the size of the bill.
   return { dueDate, amountCents: Math.abs(cents) };
-}
-
-function str(formData: FormData, key: string): string {
-  return String(formData.get(key) ?? '');
 }
 
 /** '' -> null; anything else must parse as money, as a positive magnitude (§17.26). */
@@ -221,7 +201,7 @@ function readPrincipalCents(formData: FormData): number | null {
 function readInterestRateBps(formData: FormData): number | null {
   const raw = str(formData, 'interestRate').trim();
   if (raw.length === 0) return null;
-  const percent = Number(raw);
+  const percent = Number(raw.replace(/\s*%$/, ''));
   if (!Number.isFinite(percent)) throw new Error('The interest rate is not a number.');
   if (percent < 0 || percent > 10_000) throw new Error('That rate is out of range.');
   return Math.round(percent * 100);
@@ -257,7 +237,7 @@ function readInterestRateBasis(formData: FormData, rateBps: number | null): Inte
 function readIsoDate(formData: FormData, field: string): string | null {
   const raw = str(formData, field).trim();
   if (raw.length === 0) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw new Error('Enter that date as YYYY-MM-DD.');
+  if (!isIsoDate(raw)) throw new Error('That is not a day on the calendar.');
   return raw;
 }
 
@@ -265,7 +245,7 @@ function readPostingDay(formData: FormData): number | null {
   const raw = str(formData, 'postingDay').trim();
   if (raw.length === 0) return null;
   const day = Number(raw);
-  if (!Number.isInteger(day) || day < 1 || day > 31) throw new Error('The posting day must be a day of the month, 1 to 31.');
+  if (!Number.isInteger(day) || day < 1 || day > 31) throw new Error('Interest is added on a day from 1 to 31.');
   return day;
 }
 
@@ -275,21 +255,6 @@ function readBalanceCents(formData: FormData): number | null {
   const cents = parseAmountToCents(raw);
   if (cents === null) throw new Error('The balance is not a number.');
   return Math.abs(cents);
-}
-
-/**
- * Fix wave item 4: `currentBalanceSeed` is a hidden field the edit form posts
- * alongside the visible one, carrying the balance the form was RENDERED with (the item prop
- * at mount), untouched by anything the user does in the tab afterwards. Unlike the visible
- * field it is never required to parse as a valid amount -- a malformed or absent seed (an
- * old cached page, a form this app didn't render) just means "no seed", so readItemInput
- * falls back to treating the post as an edit rather than throwing on it.
- */
-function readSeedBalanceCents(formData: FormData): number | null {
-  const raw = str(formData, 'currentBalanceSeed').trim();
-  if (raw.length === 0) return null;
-  const cents = parseAmountToCents(raw);
-  return cents === null ? null : Math.abs(cents);
 }
 
 function readMonths(formData: FormData): number | null {
@@ -313,41 +278,13 @@ function readOptionalId(formData: FormData, key: string): number | null {
 }
 
 /**
- * F6 fix-round: `existingBalance` is the item's balance/anchor AS ALREADY STORED, supplied
- * only by updateWarrantyAction (createWarrantyAction has no "existing" row, so a non-empty
- * balance there always gets a fresh anchor, unchanged).
- *
- * Fix wave item 4 (MEDIUM-adjacent LOW): the F6 fix-round comparison above used to be against
- * `existingBalance`, which updateWarrantyAction fetches FRESH, right before this call. That
- * made "was the balance touched by this submit" depend on whatever a matcher rule or another
- * admin did to the stored balance WHILE this form sat open in a browser tab, rather than on
- * whether the person actually typed into the field: the instant the stored value drifted from
- * what the open tab last rendered, an untouched field looked "edited", and its stale,
- * pre-drift figure silently clobbered the real (moved) one on save -- reverting an automatic
- * balance move for a name-only edit.
- *
- * The fix compares the posted balance against `currentBalanceSeed`, a hidden field
- * the edit form posts alongside the visible one, carrying the balance the form
- * was RENDERED with (the item prop at mount) and nothing the tab does afterwards. Only a
- * value that differs from that seed can be "user-edited"; an untouched field can therefore
- * never overwrite a balance that moved underneath the form -- it keeps whatever is on file
- * right now, anchor untouched, and a genuine edit still writes exactly as before.
+ * v2.3.0: a balance is read when a loan is added and never when it is edited. Changing it is the loan
+ * page's "Check the balance", which dates it and keeps what was there before.
  */
-function readItemInput(
-  formData: FormData,
-  fallbackOwnerId: number,
-  typeId: number | null,
-  existingBalance?: { cents: number | null; updatedAt: string | null },
-) {
+function readItemInput(formData: FormData, fallbackOwnerId: number, typeId: number | null) {
   const owner = readOptionalId(formData, 'ownerUserId') ?? fallbackOwnerId;
-  // Hoisted so the anchor written just below can be derived from the SAME parsed value,
-  // rather than re-reading (and re-parsing) the balance field a second time.
   const rateBps = readInterestRateBps(formData);
   const balanceCents = readBalanceCents(formData);
-  const seedCents = readSeedBalanceCents(formData);
-  // No existing row (create) is always a fresh write, exactly as before this fix.
-  const userEditedBalance = existingBalance === undefined || seedCents !== balanceCents;
-  const effectiveBalanceCents = userEditedBalance ? balanceCents : existingBalance!.cents;
   return warrantyInputSchema(todayIso()).safeParse({
     name: str(formData, 'name'),
     vendor: str(formData, 'vendor'),
@@ -371,43 +308,10 @@ function readItemInput(
     balanceAsOfDate: readIsoDate(formData, 'balanceAsOfDate'),
     postingDay: readPostingDay(formData),
     rateEffectiveFrom: readIsoDate(formData, 'rateEffectiveFrom'),
-    currentBalanceCents: effectiveBalanceCents,
-    // MUST-11.8: the HUMAN anchor. Written here and NOWHERE else -- never by a matched
-    // payment, never by an unassign, never by an import undo. It answers "when did a person
-    // last tell us the truth about this balance", which is exactly the question the debt
-    // reconstruction needs. An untouched field (fix wave item 4) can never move it.
-    balanceUpdatedAt:
-      effectiveBalanceCents === null
-        ? null
-        : userEditedBalance
-          ? nowIso()
-          : (existingBalance!.updatedAt ?? nowIso()),
+    currentBalanceCents: balanceCents,
+    // MUST-11.7: a balance and when it was given go together. The day it was TRUE is balanceAsOfDate.
+    balanceUpdatedAt: balanceCents === null ? null : nowIso(),
   });
-}
-
-function messageOf(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : fallback;
-}
-
-/**
- * IMPORTANT 2c: ownerUserId and transactionId are only shape-checked by zod (positive
- * integer). Neither is confirmed to exist before the write, so a tampered value (or a
- * genuine race, e.g. the reported account being deleted between page load and submit) reaches
- * the database and fails its FK constraint. Translate that raw SqliteError into the same
- * kind of written message a precheck would have produced, instead of leaking
- * "FOREIGN KEY constraint failed" through messageOf()'s generic Error branch.
- */
-function failure(error: unknown, fallback: string): WarrantyActionState {
-  if (error instanceof BetterSqlite3.SqliteError && error.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
-    return { error: 'That person or transaction no longer exists.' };
-  }
-  return { error: messageOf(error, fallback) };
-}
-
-// MUST-14.14: a rule save can move a balance both /transactions and /reports render.
-function revalidateAll(itemId?: number): void {
-  for (const place of [PLACES.bills, PLACES.home, PLACES.transactions, PLACES.budget, PLACES.reports]) revalidatePath(place.href);
-  if (itemId !== undefined) revalidatePath(itemHref(itemId));
 }
 
 /** The three forms on /bills/new. A bill that repeats is a subscription; one with typed dates is a bill. */
@@ -474,15 +378,12 @@ export async function updateWarrantyAction(
   const id = idField.safeParse(formData.get('itemId'));
   if (!id.success) return { error: 'Invalid request.' };
 
-  // F6 fix-round: fetched BEFORE readItemInput so the anchor comparison has something to
-  // compare against -- an unrelated edit (name only, the loan fieldset resubmitting the same
-  // balance it was seeded with) must not re-stamp balance_updated_at to "now".
   const existing = getWarrantyItem(id.data, user);
   if (!existing) return { error: 'That one no longer exists.' };
 
   try {
     // The kind is fixed once the item exists: it decides what every other figure on it means.
-    const parsed = readItemInput(formData, existing.ownerUserId, existing.typeId, { cents: existing.currentBalanceCents, updatedAt: existing.balanceUpdatedAt });
+    const parsed = readItemInput(formData, existing.ownerUserId, existing.typeId);
     if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'That was not saved.' };
     // v1.58.1: handing an item to someone else is the owner's (or an admin's) call. Other fields stay open.
     if (parsed.data.ownerUserId !== existing.ownerUserId && !canActOnOwner(existing.ownerUserId, user)) {
@@ -495,200 +396,6 @@ export async function updateWarrantyAction(
 
   revalidateAll(id.data);
   return { message: `${itemWord(existing.kind)} updated.` };
-}
-
-/**
- * Sets a loan's balance from a statement. The estimate drifts from the lender's, so the figure on
- * paper becomes the new starting point and how far the estimate was out is kept with it. A file only
- * ever fills the form in: a person confirmed the number that arrives here.
- *
- * It appends and never edits, so the history keeps saying what was seen at the time.
- */
-export async function reconcileLoanAction(
-  _prev: WarrantyActionState,
-  formData: FormData,
-): Promise<WarrantyActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-  const user = await requireUser();
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const id = idField.safeParse(formData.get('itemId'));
-  if (!id.success) return { error: 'Invalid request.' };
-
-  const item = getWarrantyItem(id.data, user);
-  if (!item) return { error: 'That one no longer exists.' };
-  if (!canActOnOwner(item.ownerUserId, user)) return { error: NOT_YOURS_ERROR };
-  if (item.kind !== 'loan') return { error: 'Only a loan has a balance to update.' };
-
-  const asOfDate = str(formData, 'asOfDate').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) return { error: 'Enter the statement date as YYYY-MM-DD.' };
-  /*
-    BOUNDED, because the shape check alone let a mistyped year through and there was no way back:
-    a statement dated 2027 governs the balance, zeroes every payment behind its wall, and cannot be
-    beaten by entering the right one afterwards -- the right one is older, so it never wins
-    (review A3). Withdrawing one is now possible too, but not making the mess is better.
-  */
-  if (asOfDate > todayIso()) return { error: 'The statement date cannot be after today.' };
-
-  const balanceCents = parseAmountToCents(str(formData, 'statementBalance').trim());
-  if (balanceCents === null) return { error: 'Enter the balance shown on the statement.' };
-
-  // Optional, and the most valuable field on the form when it is filled in: the interest the
-  // STATEMENT printed is the lender's own figure, so summing it needs no rate and no convention.
-  const statedRaw = str(formData, 'statedInterest').trim();
-  const statedInterestCents = statedRaw.length === 0 ? null : parseAmountToCents(statedRaw);
-  if (statedRaw.length > 0 && statedInterestCents === null) return { error: 'That interest figure is not a number.' };
-
-  const note = str(formData, 'note').trim();
-
-  /*
-    S4. A PDF is kept with the loan as the evidence behind the figure; a spreadsheet is only read.
-    Where the figures came from is said by the form, not guessed from the file: a scanned statement
-    is kept too, and its figures were typed.
-  */
-  const uploaded = formData.get('statement');
-  const statement = formData.get('keepStatement') !== null && uploaded instanceof File && uploaded.size > 0 ? uploaded : null;
-  const claimed = str(formData, 'prefilledFrom');
-  const prefilledFrom = claimed === 'pdf' || claimed === 'csv' ? claimed : null;
-
-  const mappingUsed = readStatementMapping(formData);
-
-  const loanStart = getWarrantyItem(id.data, user)?.purchaseDate;
-  if (loanStart !== undefined && asOfDate < loanStart) {
-    return { error: 'The statement date is before the loan started.' };
-  }
-
-  let anchorId: number;
-  try {
-    anchorId = setLoanAnchor({
-      itemId: id.data,
-      asOfDate,
-      balanceCents: Math.abs(balanceCents),
-      source: 'reconcile',
-      actorUserId: user.id,
-      note: note.length === 0 ? null : note.slice(0, 500),
-      statedInterestCents: statedInterestCents === null ? null : Math.abs(statedInterestCents),
-      prefilledFrom,
-    }).anchorId;
-    // S3. Remembered only once a person has actually saved with it, so a mapping that was tried
-    // and abandoned is never the one offered next month.
-    if (mappingUsed !== null) rememberStatementCsvColumns(id.data, mappingUsed);
-  } catch (error) {
-    return failure(error, 'Could not save that statement.');
-  }
-
-  /*
-    A10: the file after the figures, never before. The figures matter more than the document, and a
-    refused date must not leave a stored file nothing points at.
-  */
-  let kept: 'yes' | 'not_a_pdf' | 'failed' = 'yes';
-  if (statement !== null) {
-    try {
-      const receiptId = await storeStatementReceipt(id.data, statement);
-      if (receiptId === null) kept = 'not_a_pdf';
-      else attachStatementReceipt(anchorId, receiptId);
-    } catch (error) {
-      kept = 'failed';
-      console.error('[loans] could not keep the statement file', error);
-    }
-  }
-
-  revalidateAll(id.data);
-  const updated = `Balance updated from the statement of ${dayLabel(asOfDate, todayIso())}.`;
-  if (kept === 'not_a_pdf') return { message: `${updated} The file was not kept: it is not a PDF.` };
-  if (kept === 'failed') return { message: `${updated} The file could not be kept. Add it under Documents.` };
-  return { message: updated };
-}
-
-/**
- * Record a payment on a loan by hand, on any past date.
- *
- * Reported 2026-09-19: a loan needed a manual payment option for a payment that was not in
- * transactions, back-datable, that recomputes the interest.
- *
- * WHY THIS WRITES A REAL TRANSACTION rather than a loan-only payment row. A loan payment IS
- * spending -- MUST-13.2 is the rule that a car payment still belongs in the Transport budget and
- * in the reports -- so a private row that only the loan knew about would take the money out of
- * every other total in the app. This creates the transaction the household actually made and links
- * it, which is the same pair of writes the row menu on Transactions performs, and the same pair a
- * matched import performs. The loan gains nothing the rest of the app does not also see.
- *
- * BACK-DATING IS THE POINT, and the engine already handles it: recomputeBalance replays payments
- * and postings together in date order (LEDGER_EVENTS), so a payment dated inside a cycle that has
- * already closed is applied at its own date, and postDueInterest writes the one correction the
- * closed periods need. Nothing is rewritten -- the correction is a dated row, exactly as a lender
- * would show it.
- *
- * The SIGN comes from the loan's own direction (ruling P4): a payment on a loan the household owes
- * is money out, and a repayment received on money lent out is money in. isLoanRepayment is the one
- * definition of that, so this hands it a signed amount rather than deciding for itself.
- */
-export async function recordLoanPaymentAction(
-  _prev: WarrantyActionState,
-  formData: FormData,
-): Promise<WarrantyActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-  const user = await requireUser();
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const parsed = z
-    .object({
-      itemId: z.coerce.number().int().positive(),
-      accountId: z.coerce.number().int().positive(),
-    })
-    .safeParse({ itemId: formData.get('itemId'), accountId: formData.get('accountId') });
-  if (!parsed.success) return { error: 'Pick the account the payment came from.' };
-
-  const item = getWarrantyItem(parsed.data.itemId, user);
-  if (!item) return { error: NOT_YOURS_ERROR };
-  if (item.kind !== 'loan') return { error: 'Only a loan takes payments this way.' };
-  // v1.58.1: the account is checked the way the quick-add form checks it.
-  const accountError = transactionAccountError(parsed.data.accountId, user);
-  if (accountError !== null) return { error: accountError };
-
-  const date = str(formData, 'paidOn').trim();
-  if (!isIsoDate(date)) return { error: 'Enter the payment date as YYYY-MM-DD.' };
-  if (date > todayIso()) return { error: 'A payment cannot be dated after today.' };
-  if (date < item.purchaseDate) return { error: 'That date is before the loan started.' };
-
-  const amountCents = parseAmountToCents(str(formData, 'amount').trim());
-  if (amountCents === null || amountCents === 0) return { error: 'Enter how much was paid.' };
-
-  const note = str(formData, 'note').trim();
-
-  let txnId: number;
-  try {
-    txnId = createManualTransaction({
-      accountId: parsed.data.accountId,
-      date,
-      // The loan's own name, so the row reads the same in Transactions as the link does here.
-      description: note.length > 0 ? note : `Payment — ${item.name}`,
-      // Ruling P4: the direction decides the sign, and isLoanRepayment owns that rule.
-      amountCents: item.loanDirection === 'owed' ? -Math.abs(amountCents) : Math.abs(amountCents),
-      categoryId: null,
-      attributedUserId: item.ownerUserId,
-      userId: user.id,
-      actorRole: user.role,
-    });
-  } catch (error) {
-    return failure(error, 'Could not record that payment.');
-  }
-
-  try {
-    // Links it, replays the loan from its statement, and posts whatever the back-date made due.
-    const result = assignTransactionToLoan({ txnId, itemId: parsed.data.itemId, viewer: user });
-    revalidateAll(parsed.data.itemId);
-    const day = dayLabel(date, todayIso());
-    if (!result.linked) return { message: 'Payment recorded. It was already linked to this loan.' };
-    return {
-      message:
-        result.appliedCents === 0
-          ? `Payment of ${formatCents(Math.abs(amountCents))} recorded for ${day}. The balance was already at zero, so it did not move.`
-          : `Payment of ${formatCents(result.appliedCents)} recorded for ${day}.`,
-    };
-  } catch (error) {
-    return failure(error, 'The payment was recorded but could not be linked to this loan.');
-  }
 }
 
 export async function deleteWarrantyAction(
@@ -709,10 +416,19 @@ export async function deleteWarrantyAction(
   if (!item) return { error: 'That one no longer exists.' };
   if (!canActOnOwner(item.ownerUserId, user)) return { error: NOT_YOURS_ERROR };
 
-  // M5: errors as return values, never thrown to the client. Same contract as every other
-  // action, even though deleteWarrantyItem's own failure modes are narrow today.
+  const payments = formData.get('payments') === 'delete' ? typedPaymentsOn(item.id, user) : [];
+  // M5: errors as return values, never thrown to the client.
   try {
-    if (!deleteWarrantyItem(id.data)) return { error: 'That one no longer exists.' };
+    getDb().transaction(() => {
+      for (const txnId of payments) {
+        const gone = deleteTransaction({ txnId, userId: user.id, viewer: user });
+        if ('error' in gone) throw new Error(gone.error);
+      }
+      // The loan named its transactions: without it they go back to the bank's name, or the household's own.
+      applyRenameRules(releaseLoanNames(item.id, nowIso()));
+      // Last, because the files it deletes would not come back with the rows.
+      if (!deleteWarrantyItem(item.id)) throw new Error('That one no longer exists.');
+    });
   } catch (error) {
     return failure(error, 'That was not deleted.');
   }
@@ -844,7 +560,7 @@ const loanRuleSchema = z.object({
   backfill: z.boolean(),
 });
 
-export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: FormData): Promise<WarrantyActionState> {
+export async function saveLoanRuleAction(_prev: LoanNameState, formData: FormData): Promise<LoanNameState> {
   if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
   const user = await requireUser();
   if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
@@ -893,6 +609,7 @@ export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: F
     return failure(error, 'Could not add that name.');
   }
 
+  let found: LoanNameState['found'];
   let message = 'Name added. It finds payments from now on.';
   // R27c. Stated, never refused: the household may have a good reason, and a loan repayment
   // genuinely does arrive as "E-TRANSFER" for a lot of people -- which is the R27 ruling's own
@@ -911,12 +628,33 @@ export async function saveLoanRuleAction(_prev: WarrantyActionState, formData: F
     if (!verdict.allowed) {
       message = 'Name added, but past payments were not looked for: too many tries in the last few minutes.';
     } else {
-      const { linked, appliedCents } = backfillLoanRule(ruleId);
-      message = `Name added. ${linked === 1 ? '1 past payment' : `${linked} past payments`} linked, ${formatCents(appliedCents)} taken off the balance.`;
+      const back = backfillLoanRule(ruleId);
+      message = `Name added. ${lookedBackWords(back, item.loanDirection)}`;
+      if (back.linked > 0) found = { itemId: item.id, ruleId, txnIds: back.txnIds.join(',') };
     }
   }
   revalidateAll(parsed.data.itemId);
-  return { message };
+  return { message, found };
+}
+
+/** Undo for a name that also linked past payments: both go. Payments linked by hand stay. */
+export async function undoLoanRuleAction(_prev: WarrantyActionState, formData: FormData): Promise<WarrantyActionState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
+  const parsed = z
+    .object({ itemId: idField, ruleId: idField, txnIds: z.string().max(10_000).regex(/^\d+(,\d+)*$/) })
+    .safeParse({ itemId: formData.get('itemId'), ruleId: formData.get('ruleId'), txnIds: formData.get('txnIds') });
+  if (!parsed.success) return { error: 'Invalid request.' };
+  const { itemId, ruleId, txnIds } = parsed.data;
+  if (!getWarrantyItem(itemId, user)) return { error: ITEM_GONE };
+  try {
+    if (!undoLoanRule({ itemId, ruleId, txnIds: txnIds.split(',').map(Number) })) return { error: 'That name no longer exists.' };
+  } catch (error) {
+    return failure(error, 'That was not undone.');
+  }
+  revalidateAll(itemId);
+  return { message: 'Undone.' };
 }
 
 export async function deleteLoanRuleAction(formData: FormData): Promise<WarrantyActionState> {
@@ -1146,135 +884,4 @@ export async function unlinkLedgerTransactionAction(
   }
   revalidateAll(parsed.data.itemId);
   return { message: 'Unlinked. The transaction itself is untouched.' };
-}
-
-const recomputeBalanceSchema = z.object({ itemId: z.coerce.number().int().positive() });
-
-/**
- * Item 6 (v1.21.0 backlog): there had to be a route back for a loan whose balance predates the
- * link()-order fix and is already wrong -- a real case had no repair short of deleting
- * and recreating the item. recomputeLoanBalance (src/lib/loans.ts) replays every linked payment
- * in the order its TRANSACTION actually happened, not the order it was linked, and reports the
- * corrected figure; every member may run it, the same "shared bookkeeping, not a destructive
- * owner-or-admin step" posture unlinkLedgerTransactionAction above already takes.
- *
- * Loan-only, deliberately, same as the backfill checkbox above: a bill has no balance for this
- * to recompute.
- */
-export async function recomputeLoanBalanceAction(_prev: WarrantyActionState, formData: FormData): Promise<WarrantyActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-  const user = await requireUser();
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const parsed = recomputeBalanceSchema.safeParse({ itemId: formData.get('itemId') });
-  if (!parsed.success) return { error: 'Invalid request.' };
-
-  const item = getWarrantyItem(parsed.data.itemId, user);
-  if (!item) return { error: 'That one no longer exists.' };
-  if (item.kind !== 'loan') return { error: MATCHING_KIND_ERROR };
-
-  try {
-    const { balanceCents } = recomputeLoanBalance(parsed.data.itemId);
-    revalidateAll(parsed.data.itemId);
-    return { message: `Worked out again: ${formatCents(balanceCents)}.` };
-  } catch (error) {
-    return failure(error, 'Could not work that balance out again.');
-  }
-}
-
-/** Makes a loan's interest count from an earlier day than the one its first rate was given, or back. */
-export async function countInterestFromAction(_prev: CountFromState, formData: FormData): Promise<CountFromState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-  const user = await requireUser();
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const id = idField.safeParse(formData.get('itemId'));
-  const day = str(formData, 'day');
-  if (!id.success || !isIsoDate(day)) return { error: 'Invalid request.' };
-  const item = getWarrantyItem(id.data, user);
-  if (!item) return { error: 'That one no longer exists.' };
-  if (item.kind !== 'loan') return { error: MATCHING_KIND_ERROR };
-
-  const today = todayIso();
-  if (day > today) return { error: 'Interest cannot be counted from a day after today.' };
-
-  try {
-    const from = countInterestFrom({ itemId: item.id, day, actorUserId: user.id });
-    if (from === null) return { error: 'Nothing changed. Reload the page to see the day it counts from now.' };
-    revalidateAll(item.id);
-    return { message: `Interest is counted from ${dayLabel(day, today)} now.`, ...(from > today ? {} : { from }) };
-  } catch (error) {
-    return failure(error, 'That was not saved.');
-  }
-}
-
-/**
- * S4. Store an uploaded statement as one of the loan's receipts.
- *
- * Goes through the same path a receipt upload does -- a server-generated filename, the sha256, the
- * size -- so the file lands under the same rules (MUST-4.2) and the OCR sweep treats it like any
- * other PDF.
- *
- * Returns the receipt id, or null when the bytes do not read as a PDF: nothing is stored then.
- */
-async function storeStatementReceipt(itemId: number, file: File): Promise<number | null> {
-  const buffer = Buffer.from(await file.arrayBuffer());
-  if (sniffReceiptType(buffer) !== 'application/pdf') return null;
-  const storedFilename = writeReceiptFile(buffer, 'application/pdf');
-  const row = getDb()
-    .insert(warrantyReceipts)
-    .values({
-      warrantyItemId: itemId,
-      originalFilename: file.name.slice(0, 200),
-      storedFilename,
-      mime: 'application/pdf',
-      sizeBytes: buffer.byteLength,
-      sha256: createHash('sha256').update(buffer).digest('hex'),
-      ocrStatus: 'pending',
-      createdAt: nowIso(),
-    })
-    .returning({ id: warrantyReceipts.id })
-    .get();
-  return row.id;
-}
-
-/** S3. The three columns the person read this statement with, as stored JSON. */
-function readStatementMapping(formData: FormData): string | null {
-  const date = str(formData, 'columnDate').trim();
-  const balance = str(formData, 'columnBalance').trim();
-  if (date.length === 0 || balance.length === 0) return null;
-  const interest = str(formData, 'columnInterest').trim();
-  return JSON.stringify({ date, balance, interest: interest.length === 0 ? null : interest });
-}
-
-/**
- * A3. Withdraw a statement that should not have been entered.
- *
- * Gated on the ITEM through the viewer, like every other write on this page -- an anchor id alone
- * would let a member move a balance on a loan they cannot see.
- */
-export async function retractLoanAnchorAction(
-  _prev: WarrantyActionState,
-  formData: FormData,
-): Promise<WarrantyActionState> {
-  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
-  const user = await requireUser();
-  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
-
-  const parsed = z
-    .object({ itemId: z.coerce.number().int().positive(), anchorId: z.coerce.number().int().positive() })
-    .safeParse({ itemId: formData.get('itemId'), anchorId: formData.get('anchorId') });
-  if (!parsed.success) return { error: 'Invalid request.' };
-  if (!getWarrantyItem(parsed.data.itemId, user)) return { error: NOT_YOURS_ERROR };
-
-  try {
-    if (!retractLoanAnchor({ anchorId: parsed.data.anchorId, itemId: parsed.data.itemId, actorUserId: user.id })) {
-      return { error: 'That statement has already been withdrawn.' };
-    }
-  } catch (error) {
-    return failure(error, 'Could not withdraw that statement.');
-  }
-
-  revalidateAll(parsed.data.itemId);
-  return { message: 'Statement withdrawn. The balance is back to the statement before it.' };
 }

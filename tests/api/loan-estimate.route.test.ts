@@ -1,17 +1,17 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { createSeededTestDb, insertTestUser, type TestDb } from '../helpers/db';
 import { GET } from '@/app/api/loans/[id]/estimate/route';
 import { createSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import { listItemTypes } from '@/lib/warranty/types';
 import { createWarrantyItem } from '@/lib/warranty/items';
-import { setUserVisibility } from '@/lib/auth/users';
+import { setLoanAnchor } from '@/lib/loans';
 
-/**
- * The ledger download (ledger spec U7). Same origin and session guard as every other CSV route in
- * the app -- a loan's ledger is the most private table it has, so it gets no weaker a gate.
- */
 let current: TestDb | null = null;
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date('2026-09-20T16:00:00.000Z'), toFake: ['Date'] });
+});
 afterEach(() => {
+  vi.useRealTimers();
   current?.cleanup();
   current = null;
 });
@@ -45,23 +45,16 @@ function setup(): { token: string; itemId: number; userId: number } {
   return { token: createSession(userId).token, itemId, userId };
 }
 
-function request(itemId: number, token: string | null, asOf = '2026-09-18', origin: string | null = 'http://nas.local:3000') {
+function request(itemId: number, token: string | null, asOf = '2026-09-18', origin: string | null = 'http://nas.local:3000', more = '') {
   const headers: Record<string, string> = { host: 'nas.local:3000' };
   if (origin !== null) headers.origin = origin;
   if (token !== null) headers.cookie = `${SESSION_COOKIE_NAME}=${token}`;
-  return new Request(`http://nas.local:3000/api/loans/${itemId}/estimate?asOf=${asOf}`, { headers });
+  return new Request(`http://nas.local:3000/api/loans/${itemId}/estimate?asOf=${asOf}${more}`, { headers });
 }
 
 const params = (itemId: number) => ({ params: Promise.resolve({ id: String(itemId) }) });
 
-
-/**
- * Review F3. The reconcile form compared what a person typed off a statement against the app's
- * estimate for TODAY, under a sentence naming the STATEMENT's date. A statement is routinely weeks
- * old, so the two figures were never for the same day -- and on a mortgage the gap is real money.
- *
- * The engine takes `today` as a parameter, so this route is that parameter and nothing else.
- */
+/** Review F3: a balance is held against what the app has for ITS day, never for today. */
 describe('GET /api/loans/[id]/estimate', () => {
   it('answers with owing-today for the date asked for', async () => {
     const { token, itemId } = setup();
@@ -90,6 +83,35 @@ describe('GET /api/loans/[id]/estimate', () => {
     const { token, itemId } = setup();
     expect((await GET(request(itemId, null), params(itemId))).status).toBe(401);
     expect((await GET(request(itemId, token, '2026-09-18', 'http://evil.example'), params(itemId))).status).toBe(403);
+  });
+
+  const answer = async (itemId: number, token: string, asOf: string, more = '') =>
+    (await (await GET(request(itemId, token, asOf, 'http://nas.local:3000', more), params(itemId))).json()) as Record<string, unknown>;
+
+  it('says how much is interest so far, and which balance is newer', async () => {
+    const { token, itemId, userId } = setup();
+    setLoanAnchor({ itemId, asOfDate: '2026-09-10', balanceCents: 990_000, source: 'reconcile', actorUserId: userId });
+    expect(await answer(itemId, token, '2026-08-20')).toMatchObject({ hasBalance: false, newerOn: '2026-09-10', accruedCents: expect.any(Number) });
+    const sameDay = await answer(itemId, token, '2026-09-10');
+    // The balance of that very day is the one being replaced, so it is not what the new one is held against.
+    expect(sameDay).toMatchObject({ hasBalance: true, newerOn: null });
+    expect(sameDay.owingCents).toBeGreaterThan(1_000_000);
+  });
+
+  it('says what a payment would do, from the walk that will save it', async () => {
+    const { token, itemId } = setup();
+    const paid = await answer(itemId, token, '2026-09-18', '&cents=50000&what=payment&after=1');
+    expect(paid.preview).toMatchObject({ appliedCents: 50_000, insideBalanceOf: null });
+    const more = await answer(itemId, token, '2026-09-18', '&cents=50000&what=more&after=1');
+    expect((more.preview as { owingCents: number }).owingCents - (paid.preview as { owingCents: number }).owingCents).toBeGreaterThanOrEqual(100_000);
+    expect((await answer(itemId, token, '2026-09-18')).preview).toBeUndefined();
+  });
+
+  it('takes no amount that is not one', async () => {
+    const { token, itemId } = setup();
+    for (const more of ['&cents=0&what=payment', '&cents=-5&what=payment', '&cents=1.5&what=payment', '&cents=99999999999999&what=payment', '&cents=500&what=gift']) {
+      expect((await GET(request(itemId, token, '2026-09-18', 'http://nas.local:3000', more), params(itemId))).status).toBe(400);
+    }
   });
 
   it('is a 404 for an item the viewer cannot see', async () => {
