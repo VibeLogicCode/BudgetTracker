@@ -7,6 +7,7 @@ import { BASIS_HINTS, BASIS_LABELS, BASIS_ORDER } from '@/lib/loans/basis-labels
 import type { InterestBasis } from '@/lib/loans/interest';
 import { PLACES } from '@/lib/places';
 import { LOAN_DIRECTIONS, LOAN_DIRECTION_LABELS, type LoanDirection } from '@/lib/warranty/constants';
+import { InterestDayField } from '../interest-day-field';
 import { TermField } from '../term-field';
 import { factWords } from '../words';
 import { AddForm, More, NotesField, PersonField, type AddFormProps } from './form-parts';
@@ -18,6 +19,7 @@ export function LoanForm({ people, currentUserId, today, prefill }: AddFormProps
   const [rate, setRate] = useState('');
   const [basis, setBasis] = useState<InterestBasis>('apr_monthly');
   const [payment, setPayment] = useState('');
+  const [started, setStarted] = useState(prefill?.date ?? today);
   const words = factWords('loan', direction);
   const lent = direction === 'lent';
 
@@ -64,6 +66,7 @@ export function LoanForm({ people, currentUserId, today, prefill }: AddFormProps
           </select>
         </Field>
       )}
+      <InterestDayField started={started || today} today={today} basis={basis} charged={basis !== 'none' && Number(rate) > 0} isNew />
       <More>
         <Field label="Who owes">
           <select name="loanDirection" value={direction} onChange={(event) => setDirection(event.target.value as LoanDirection)} className={selectClass}>
@@ -82,13 +85,10 @@ export function LoanForm({ people, currentUserId, today, prefill }: AddFormProps
             <input name="principal" inputMode="decimal" className={inputClass} />
           </Field>
           <Field label={words.started}>
-            <input type="date" name="purchaseDate" required max={today} defaultValue={prefill?.date ?? today} className={inputClass} />
+            <input type="date" name="purchaseDate" required max={today} value={started} onChange={(event) => setStarted(event.target.value)} className={inputClass} />
           </Field>
           <Field label="The balance is from" hint="A statement’s own date, if you copied it from one.">
             <input type="date" name="balanceAsOfDate" max={today} defaultValue={today} className={inputClass} />
-          </Field>
-          <Field label="Interest is added on day" hint="Of the month. Blank means the day it started.">
-            <input name="postingDay" type="number" min={1} max={31} step={1} className={inputClass} />
           </Field>
           <PersonField people={people} currentUserId={currentUserId} />
         </div>

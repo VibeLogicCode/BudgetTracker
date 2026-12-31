@@ -17,6 +17,7 @@ import {
 import type { WarrantyItemRow } from '@/lib/warranty/items';
 import { updateWarrantyAction } from '../item-actions';
 import { FormDialog } from '@/components/ui/Said';
+import { InterestDayField } from '../interest-day-field';
 import { TermField } from '../term-field';
 import { factWords } from '../words';
 
@@ -30,7 +31,6 @@ export function EditItemDialog({
   item,
   people,
   today,
-  anchorDate = null,
   hadRate = false,
   focusRate = false,
   onClose,
@@ -38,8 +38,6 @@ export function EditItemDialog({
   item: WarrantyItemRow;
   people: Person[];
   today: string;
-  /** The date the loan's balance is known for. */
-  anchorDate?: string | null;
   /** The loan was charged at some rate before, even if it has none now. */
   hadRate?: boolean;
   /** Opened to say how the rate is charged. */
@@ -47,6 +45,7 @@ export function EditItemDialog({
   onClose: () => void;
 }) {
   const [direction, setDirection] = useState<LoanDirection>(item.loanDirection);
+  const [started, setStarted] = useState(item.purchaseDate);
   const words = factWords(item.kind, direction);
   const isProduct = productFieldsAllowedForKind(item.kind);
   return (
@@ -67,7 +66,7 @@ export function EditItemDialog({
           <input name="vendor" maxLength={200} defaultValue={item.vendor ?? ''} className={inputClass} />
         </Field>
         <Field label={words.started}>
-          <input type="date" name="purchaseDate" required max={today} defaultValue={item.purchaseDate} className={inputClass} />
+          <input type="date" name="purchaseDate" required max={today} value={started} onChange={(event) => setStarted(event.target.value)} className={inputClass} />
         </Field>
         {/* A value another kind left behind stays on the form, or saving would erase it. */}
         {isProduct || item.priceCents !== null ? (
@@ -110,7 +109,7 @@ export function EditItemDialog({
             </select>
           </Field>
         ) : null}
-        {loanFieldsAllowedForKind(item.kind) ? <LoanFields item={item} today={today} anchorDate={anchorDate} hadRate={hadRate} focusRate={focusRate} /> : null}
+        {loanFieldsAllowedForKind(item.kind) ? <LoanFields item={item} today={today} started={started || item.purchaseDate} hadRate={hadRate} focusRate={focusRate} /> : null}
         <TermField words={words} months={item.warrantyMonths} isLifetime={item.isLifetime} className="sm:col-span-2" />
         <Field label="Person">
           <select name="ownerUserId" defaultValue={String(item.ownerUserId)} className={selectClass}>
@@ -137,13 +136,13 @@ export function EditItemDialog({
 function LoanFields({
   item,
   today,
-  anchorDate,
+  started,
   hadRate,
   focusRate,
 }: {
   item: WarrantyItemRow;
   today: string;
-  anchorDate: string | null;
+  started: string;
   hadRate: boolean;
   focusRate: boolean;
 }) {
@@ -166,6 +165,7 @@ function LoanFields({
     form is open, and a name-only edit must not put the old figure back.
   */
   const [balanceSeed] = useState(centsToInput(item.currentBalanceCents ?? undefined));
+  const [balance, setBalance] = useState(balanceSeed);
   const basisField = useRef<HTMLSelectElement>(null);
   useEffect(() => {
     if (focusRate) basisField.current?.focus();
@@ -174,12 +174,16 @@ function LoanFields({
   return (
     <>
       <Field label="Owing" hint="Payments you link take it down from here.">
-        <input name="currentBalance" inputMode="decimal" defaultValue={balanceSeed} className={inputClass} />
+        <input name="currentBalance" inputMode="decimal" value={balance} onChange={(event) => setBalance(event.target.value)} className={inputClass} />
       </Field>
       <input type="hidden" name="currentBalanceSeed" value={balanceSeed} />
-      <Field label="On this date" hint="The statement’s own date, not the day you typed it.">
-        <input type="date" name="balanceAsOfDate" max={today} defaultValue={anchorDate ?? today} className={inputClass} />
-      </Field>
+      {/* Today unless somebody says otherwise. It used to open on the last statement's date, and today's
+          figure on an old date counts everything linked since then a second time. */}
+      {balance.trim() === balanceSeed || balance.trim() === '' ? null : (
+        <Field label="The balance is from" hint="Today, or a statement’s own date if you copied it from one.">
+          <input type="date" name="balanceAsOfDate" max={today} defaultValue={today} className={inputClass} />
+        </Field>
+      )}
       <Field label="Original amount">
         <input name="principal" inputMode="decimal" defaultValue={centsToInput(item.principalCents ?? undefined)} className={inputClass} />
       </Field>
@@ -201,9 +205,14 @@ function LoanFields({
           <input type="date" name="rateEffectiveFrom" defaultValue={today} className={inputClass} />
         </Field>
       ) : null}
-      <Field label="Interest is added on day" hint="Of the month. Blank means the day the loan started.">
-        <input name="postingDay" type="number" min={1} max={31} step={1} defaultValue={item.postingDay ?? ''} className={inputClass} />
-      </Field>
+      <InterestDayField
+        started={started}
+        today={today}
+        basis={basis}
+        charged={!isFree && basis !== '' && Number(rate) > 0}
+        day={item.postingDay}
+        isNew={!isChange}
+      />
     </>
   );
 }

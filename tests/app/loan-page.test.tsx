@@ -196,7 +196,7 @@ describe('a loan page', () => {
     await open(mortgage());
     fireEvent.click(screen.getByRole('button', { name: 'Show every entry', hidden: true }));
     const table = within(dialog()).getByRole('table');
-    expect(within(table).getAllByRole('columnheader').map(textOf)).toEqual(['Date', 'What happened', 'Payment', 'Interest', 'Off the loan', 'Balance']);
+    expect(within(table).getAllByRole('columnheader').map(textOf)).toEqual(['Date', 'Amount', 'Balance']);
     fireEvent.click(within(table).getAllByRole('button', { name: 'Interest posted' })[0]!);
     expect(textOf(table)).toContain('5.00%. Yearly rate, one twelfth charged each month.');
   });
@@ -286,6 +286,34 @@ describe('editing a loan', () => {
     expect((within(dialog()).getByLabelText('New rate starts') as HTMLInputElement).value).toBe('2026-12-28');
   });
 
+  /** The form used to pair today's figure with the last statement's date, so retyping it counted everything since then twice. */
+  it('counts a new balance from today, and asks for a date only once the balance is changed', async () => {
+    const id = mortgage();
+    await open(id);
+    await record(id, '2145.00', '2026-11-03');
+    fireEvent.click(button('Edit'));
+    const from = () => within(dialog()).queryByLabelText('The balance is from') as HTMLInputElement | null;
+    const owing = within(dialog()).getByLabelText('Owing') as HTMLInputElement;
+    expect(from()).toBeNull();
+    fireEvent.change(owing, { target: { value: '299000.00' } });
+    expect(from()!.value).toBe('2026-12-28');
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Loan updated.');
+    expect(getWarrantyItem(id, user)!.currentBalanceCents).toBe(299_000_00);
+    expect(listLoanAnchors(id).at(-1)).toMatchObject({ asOfDate: '2026-12-28', balanceCents: 299_000_00 });
+  });
+
+  it('takes the statement’s own date for a balance copied from one', async () => {
+    const id = mortgage();
+    await open(id);
+    fireEvent.click(button('Edit'));
+    fireEvent.change(within(dialog()).getByLabelText('Owing'), { target: { value: '299500.00' } });
+    fireEvent.change(within(dialog()).getByLabelText('The balance is from'), { target: { value: '2026-12-15' } });
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Loan updated.');
+    expect(listLoanAnchors(id).at(-1)).toMatchObject({ asOfDate: '2026-12-15', balanceCents: 299_500_00 });
+  });
+
   it('keeps what was typed when the save is refused', async () => {
     await open(mortgage());
     fireEvent.click(button('Edit'));
@@ -305,6 +333,84 @@ describe('editing a loan', () => {
     fireEvent.click(items.at(-1)!);
     expect(textOf(dialog())).toContain('Its payments stay in Transactions. This cannot be undone.');
     expect(getWarrantyItem(id, user)).not.toBeNull();
+  });
+});
+
+describe('when interest is added', () => {
+  const list = () => within(dialog()).queryByLabelText('When interest is added') as HTMLSelectElement | null;
+  const options = () => [...list()!.options].map((option) => option.text);
+  const pick = (label: string, value: string) => fireEvent.change(within(dialog()).getByLabelText(label), { target: { value } });
+  const edit = async (over: Partial<WarrantyInput>) => {
+    const id = mortgage({ purchaseDate: '2026-09-10', ...over });
+    await reopen(id);
+    fireEvent.click(button('Edit'));
+    return id;
+  };
+  async function saved(id: number) {
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Loan updated.');
+    await reopen(id);
+    return getWarrantyItem(id, user)!.postingDay;
+  }
+
+  it('is a list that says the day it is now and the next date', async () => {
+    const id = await edit({});
+    expect(options()).toEqual(['1st of each month', '10th of each month, the day it started', 'Last day of each month', 'Another day…']);
+    expect(list()!.value).toBe('start');
+    expect(textOf(dialog())).toContain('Next added on Jan 10, 2027.');
+    pick('When interest is added', 'first');
+    expect(textOf(dialog())).toContain('Next added on Jan 1, 2027.');
+    expect(await saved(id)).toBe(1);
+    expect(textOf(fold('Interest details'))).toContain('Interest is added1st of each month');
+  });
+
+  it('takes the last day of the month, or any other', async () => {
+    const id = await edit({});
+    pick('When interest is added', 'last');
+    expect(textOf(dialog())).toContain('Next added on Dec 31.');
+    expect(await saved(id)).toBe(31);
+    fireEvent.click(button('Edit'));
+    expect(list()!.value).toBe('last');
+    pick('When interest is added', 'other');
+    pick('Day of the month', '17');
+    expect(textOf(dialog())).toContain('Next added on Jan 17, 2027.');
+    expect(await saved(id)).toBe(17);
+    fireEvent.click(button('Edit'));
+    expect(list()!.value).toBe('other');
+    expect((within(dialog()).getByLabelText('Day of the month') as HTMLInputElement).value).toBe('17');
+  });
+
+  it('follows the day the loan started, and never offers one day twice', async () => {
+    await edit({});
+    pick('Started', '2026-09-01');
+    expect(options()).toEqual(['1st of each month, the day it started', 'Last day of each month', 'Another day…']);
+    expect(textOf(dialog())).toContain('Next added on Jan 1, 2027.');
+  });
+
+  it('leaves a loan that is there already on its day, whatever else is saved', async () => {
+    const id = await edit({ interestRateBasis: 'apr_daily' });
+    expect(list()!.value).toBe('start');
+    expect(await saved(id)).toBeNull();
+    const other = await edit({ postingDay: 20 });
+    pick('Rate, %', '');
+    expect(list()).toBeNull();
+    expect(await saved(other)).toBe(20);
+  });
+
+  it('starts a line of credit on the 1st when it gets its first rate', async () => {
+    const id = await edit({ interestRateBps: null, interestRateBasis: null });
+    expect(list()).toBeNull();
+    pick('Rate, %', '8');
+    expect(list()!.value).toBe('start');
+    pick('How the rate is charged', 'apr_daily');
+    expect(list()!.value).toBe('first');
+    expect(await saved(id)).toBe(1);
+  });
+
+  it('is not asked where no interest is charged', async () => {
+    await edit({ interestRateBasis: 'none', interestRateBps: null });
+    expect(list()).toBeNull();
+    expect(textOf(fold('Interest details'))).not.toContain('Interest is added');
   });
 });
 
@@ -446,6 +552,19 @@ describe('interest that is not on the balance yet', () => {
     await reopen(id);
     expect(textOf(field())).toContain('$6.97');
     expect(screen.queryByText(/^Interest is only counted from/)).toBeNull();
+  });
+
+  it('offers it over the days as well, where the free ones are seen', async () => {
+    const id = lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' });
+    t.sqlite.prepare("update loan_rate_history set effective_from = '2026-12-24' where item_id = ?").run(id);
+    await open(id);
+    fireEvent.click(screen.getByRole('button', { name: 'Show every entry', hidden: true }));
+    expect(within(dialog()).queryByRole('button', { name: /^Count it from/ })).toBeNull();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'By day' }));
+    expect(textOf(dialog())).toContain('Interest is only counted from Dec 24.');
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Count it from Dec 10' }));
+    await screen.findByText('Interest is counted from Dec 10 now.');
+    expect(listRateHistory(id)[0].effectiveFrom).toBe('2026-12-10');
   });
 
   it('shows each day in the entries', async () => {

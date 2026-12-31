@@ -18,7 +18,6 @@ export function ItemHead({
   item,
   people,
   today,
-  anchorDate,
   hadRate,
   documents,
   actions,
@@ -27,7 +26,6 @@ export function ItemHead({
   item: WarrantyItemRow;
   people: Person[];
   today: string;
-  anchorDate?: string | null;
   hadRate?: boolean;
   /** How many documents go with it when it is deleted. */
   documents: number;
@@ -46,7 +44,7 @@ export function ItemHead({
         <h1 className="mr-auto min-w-0 text-2xl font-semibold tracking-tight break-words text-ink sm:text-display">{item.name}</h1>
         <div className="flex flex-wrap items-center gap-2">
           {actions}
-          <DialogButton dialog={(done) => <EditItemDialog item={item} people={people} today={today} anchorDate={anchorDate} hadRate={hadRate} onClose={done} />}>
+          <DialogButton dialog={(done) => <EditItemDialog item={item} people={people} today={today} hadRate={hadRate} onClose={done} />}>
             Edit
           </DialogButton>
           <ActionMenu

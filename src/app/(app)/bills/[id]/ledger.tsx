@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { buttonClass } from '@/components/ui/Button';
 import { DisclosureButton } from '@/components/ui/Disclosure';
 import { RowDialog } from '@/components/ui/RowDialog';
@@ -10,6 +10,7 @@ import { BASIS_LABELS, INTEREST_WORDING, LEDGER_ROW_WORDS } from '@/lib/loans/ba
 import type { Ledger, LedgerDay, LedgerRow } from '@/lib/loans/ledger';
 import { formatCents, formatRateBps } from '@/lib/money';
 import type { LoanDirection } from '@/lib/warranty/constants';
+import { CountFrom } from './count-from';
 import { Fact, Facts, Part } from './section';
 
 /** A posting period, or a single entry: a period also says the day it started. */
@@ -27,12 +28,17 @@ export const LoanLedger = memo(function LoanLedger({
   ledger,
   direction,
   interestFree,
+  lateFrom,
+  start,
   today,
 }: {
   itemId: number;
   ledger: Ledger;
   direction: LoanDirection;
   interestFree: boolean;
+  /** The day interest is counted from, when that is after `start`, the day it could be. */
+  lateFrom?: string;
+  start?: string;
   today: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -58,29 +64,11 @@ export const LoanLedger = memo(function LoanLedger({
         <Fact label={words.paidOff}>{formatCents(ledger.principalPaidToDateCents)}</Fact>
       </Facts>
       {shown.length === 0 ? null : (
-        <TableWrap bare>
-          <thead>
-            <tr>
-              <th scope="col">Month</th>
-              <th scope="col" className="text-right">
-                Payment
-              </th>
-              <th scope="col" className="text-right">
-                Interest
-              </th>
-              <th scope="col" className="text-right">
-                Balance
-              </th>
-            </tr>
-          </thead>
+        <TableWrap bare className={NARROW}>
+          <Headings names={COLUMNS.month} />
           <tbody>
             {shown.map((line, index) => (
-              <tr key={`${line.date}-${index}`}>
-                <td data-label="Month">{line.kind === 'accrued' ? 'So far' : dates(line, today)}</td>
-                <AmountCell>{money(line.paymentCents)}</AmountCell>
-                <AmountCell>{money(line.interestCents)}</AmountCell>
-                <AmountCell>{money(line.balanceCents)}</AmountCell>
-              </tr>
+              <MonthRow key={`${line.date}-${index}`} line={line} direction={direction} today={today} />
             ))}
           </tbody>
         </TableWrap>
@@ -93,7 +81,17 @@ export const LoanLedger = memo(function LoanLedger({
           Download as a spreadsheet
         </a>
       </div>
-      {open ? <EveryEntry rows={ledger.rows} periods={months} days={ledger.days} direction={direction} today={today} onClose={() => setOpen(false)} /> : null}
+      {open ? (
+        <EveryEntry
+          rows={ledger.rows}
+          periods={months}
+          days={ledger.days}
+          direction={direction}
+          today={today}
+          daysNote={lateFrom === undefined || start === undefined ? null : <CountFrom itemId={itemId} counted={lateFrom} start={start} today={today} />}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
     </Part>
   );
 });
@@ -104,8 +102,27 @@ const GROUPINGS: readonly { value: Grouping; label: string }[] = [
   { value: 'day', label: 'By day' },
   { value: 'month', label: 'By month' },
 ];
-const ENTRY_COLUMNS = ['Payment', 'Interest', 'Off the loan', 'Balance'];
-const DAY_COLUMNS = ['Interest', 'Unposted', 'Balance'];
+/** Few enough to stay one short line each on a phone, so what happened goes under the date. */
+const COLUMNS: Record<Grouping, readonly string[]> = {
+  entry: ['Date', 'Amount', 'Balance'],
+  day: ['Date', 'Interest', 'Unposted', 'Balance'],
+  month: ['Month', 'Payment', 'Interest', 'Balance'],
+};
+const NARROW = 'max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5';
+
+function Headings({ names }: { names: readonly string[] }) {
+  return (
+    <thead>
+      <tr>
+        {names.map((name, index) => (
+          <th key={name} scope="col" className={index === 0 ? undefined : 'text-right'}>
+            {name}
+          </th>
+        ))}
+      </tr>
+    </thead>
+  );
+}
 
 function EveryEntry({
   rows,
@@ -113,19 +130,21 @@ function EveryEntry({
   days,
   direction,
   today,
+  daysNote,
   onClose,
 }: {
-  rows: Line[];
+  rows: LedgerRow[];
   periods: Line[];
   days: LedgerDay[];
   direction: LoanDirection;
   today: string;
+  /** Said over the days, where a run of 0.00 would be read as a mistake. */
+  daysNote: ReactNode;
   onClose: () => void;
 }) {
   const [grouping, setGrouping] = useState<Grouping>('entry');
   const byDay = grouping === 'day';
-  const lines = grouping === 'month' ? periods : rows;
-  const count = byDay ? days.length : lines.length;
+  const count = { entry: rows, day: days, month: periods }[grouping].length;
   const pageCount = Math.max(1, Math.ceil(count / PAGE_SIZE));
   // Oldest first, opened at the end: what happened lately is what somebody came to read.
   const [page, setPage] = useState(pageCount);
@@ -147,7 +166,7 @@ function EveryEntry({
       description={
         byDay ? 'What each day of the last year cost, oldest first. Today is counted once it is over.' : 'Since the last statement, oldest first.'
       }
-      maxWidthClassName="max-w-5xl"
+      maxWidthClassName="max-w-2xl"
       onClose={onClose}
     >
       <div role="group" aria-label="Group the entries" className="flex flex-wrap items-center gap-1">
@@ -163,24 +182,17 @@ function EveryEntry({
           </button>
         ))}
       </div>
-      <TableWrap bare {...(byDay ? { className: 'max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5' } : { responsive: true, minWidth: '52rem' })}>
-        <thead>
-          <tr>
-            <th scope="col">Date</th>
-            {byDay ? null : <th scope="col">What happened</th>}
-            {(byDay ? DAY_COLUMNS : ENTRY_COLUMNS).map((heading) => (
-              <th key={heading} scope="col" className="text-right">
-                {heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
+      {byDay ? daysNote : null}
+      <TableWrap bare className={NARROW}>
+        <Headings names={COLUMNS[grouping]} />
         <tbody>
-          {byDay
-            ? onPage(days).map((day) => <DayRow key={day.date} day={day} direction={direction} today={today} />)
-            : onPage(lines).map((row, index) => (
-                <Row key={`${row.kind}-${row.date}-${index}`} row={row} direction={direction} today={today} />
-              ))}
+          {grouping === 'day' ? onPage(days).map((day) => <DayRow key={day.date} day={day} direction={direction} today={today} />) : null}
+          {grouping === 'month'
+            ? onPage(periods).map((line, index) => <MonthRow key={`${line.date}-${index}`} line={line} direction={direction} today={today} />)
+            : null}
+          {grouping === 'entry'
+            ? onPage(rows).map((row, index) => <EntryRow key={`${row.kind}-${row.date}-${index}`} row={row} direction={direction} today={today} />)
+            : null}
         </tbody>
       </TableWrap>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -207,7 +219,9 @@ function EveryEntry({
   );
 }
 
-/** Four narrow columns at every width: a year of days cannot be a card each on a phone. */
+/** What happened, small, under the date it happened on. */
+const Under = ({ children }: { children: ReactNode }) => <span className="block text-sm text-muted">{children}</span>;
+
 function DayRow({ day, direction, today }: { day: LedgerDay; direction: LoanDirection; today: string }) {
   const words = LEDGER_ROW_WORDS[direction];
   const happened: string[] = [];
@@ -216,48 +230,76 @@ function DayRow({ day, direction, today }: { day: LedgerDay; direction: LoanDire
   if (day.paymentCents !== null) happened.push(`${words.payment} ${formatCents(day.paymentCents)}`);
   return (
     <tr>
-      <td data-label="Date">
+      <td>
         {dayLabel(day.date, today)}
-        {happened.length === 0 ? null : <span className="block text-sm text-muted">{happened.join(', ')}</span>}
+        {happened.length === 0 ? null : <Under>{happened.join(', ')}</Under>}
       </td>
-      <AmountCell data-label="Interest">{money(day.interestCents)}</AmountCell>
-      <AmountCell data-label="Unposted">{money(day.unpostedCents)}</AmountCell>
-      <AmountCell data-label="Balance">{money(day.balanceCents)}</AmountCell>
+      <AmountCell>{money(day.interestCents)}</AmountCell>
+      <AmountCell>{money(day.unpostedCents)}</AmountCell>
+      <AmountCell>{money(day.balanceCents)}</AmountCell>
     </tr>
   );
 }
 
-function Row({ row, direction, today }: { row: Line; direction: LoanDirection; today: string }) {
+function MonthRow({ line, direction, today }: { line: Line; direction: LoanDirection; today: string }) {
+  return (
+    <tr>
+      <td>
+        {line.kind === 'accrued' ? 'So far' : dates(line, today)}
+        {/* Without it the balance jumps and no column says why. */}
+        {line.principalCents === null ? null : (
+          <Under>
+            {LEDGER_ROW_WORDS[direction].advance} {formatCents(line.principalCents)}
+          </Under>
+        )}
+      </td>
+      <AmountCell>{money(line.paymentCents)}</AmountCell>
+      <AmountCell>{money(line.interestCents)}</AmountCell>
+      <AmountCell>{money(line.balanceCents)}</AmountCell>
+    </tr>
+  );
+}
+
+function EntryRow({ row, direction, today }: { row: LedgerRow; direction: LoanDirection; today: string }) {
   const [open, setOpen] = useState(false);
   const working = workingOf(row, today);
   // A lookup on the kind, never a rewrite of the sentence the engine wrote.
-  const what = LEDGER_ROW_WORDS[direction][row.kind] ?? row.description;
+  const name = LEDGER_ROW_WORDS[direction][row.kind] ?? row.description;
+  const covered = row.detail?.paidToInterestCents ?? 0;
+  const what = covered === 0 ? name : `${name}, ${formatCents(covered)} of it interest`;
   return (
     <>
-      <tr className={row.kind === 'accrued' ? 'text-muted italic' : undefined}>
-        <td data-label="Date">{dates(row, today)}</td>
-        <td data-label="What happened">
+      <tr>
+        <td>
+          {dayLabel(row.date, today)}
           {working === null ? (
-            what
+            <Under>{what}</Under>
           ) : (
-            <DisclosureButton open={open} onToggle={() => setOpen(!open)}>
+            <DisclosureButton open={open} onToggle={() => setOpen(!open)} className="text-sm">
               {what}
             </DisclosureButton>
           )}
         </td>
-        <AmountCell data-label="Payment">{money(row.paymentCents)}</AmountCell>
-        <AmountCell data-label="Interest">{money(row.interestCents)}</AmountCell>
-        <AmountCell data-label="Off the loan">{money(row.principalCents)}</AmountCell>
-        <AmountCell data-label="Balance">{money(row.balanceCents)}</AmountCell>
+        <AmountCell>{signed(changeOf(row))}</AmountCell>
+        <AmountCell>{money(row.balanceCents)}</AmountCell>
       </tr>
       {working === null || !open ? null : (
         <tr className="text-sm text-muted">
-          <td colSpan={6} data-label="Working">{working}</td>
+          <td colSpan={COLUMNS.entry.length}>{working}</td>
         </tr>
       )}
     </>
   );
 }
+
+/** What an entry did to the balance, or null for the balance it opened with. */
+function changeOf(row: LedgerRow): number | null {
+  if (row.kind === 'opening') return null;
+  if (row.kind === 'payment') return -(row.paymentCents ?? 0);
+  return row.kind === 'advance' ? row.principalCents : row.interestCents;
+}
+
+const signed = (cents: number | null) => (cents !== null && cents > 0 ? `+${money(cents)}` : money(cents));
 
 const money = (cents: number | null) => (cents === null ? '' : formatCents(cents, { currency: false }).replace('-', '−'));
 

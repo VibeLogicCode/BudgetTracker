@@ -209,6 +209,19 @@ describe('adding a loan', () => {
     });
   });
 
+  it('says when interest is added as soon as there is a rate, the 1st for a line of credit', async () => {
+    await open({ kind: 'loan' });
+    expect(screen.queryByLabelText('When interest is added')).toBeNull();
+    type('Name', 'Line of credit');
+    type('Owing today', '3000');
+    type('Rate, %', '7.5');
+    expect(field('When interest is added').value).toBe('start');
+    type('How the rate is charged', 'apr_daily');
+    expect(field('When interest is added').value).toBe('first');
+    expect(screen.getByText('Next added on Jan 1, 2027.')).toBeTruthy();
+    expect(await save('Add loan')).toMatchObject({ postingDay: 1, interestRateBasis: 'apr_daily' });
+  });
+
   it('needs neither a payment nor a rate', async () => {
     await open({ kind: 'loan' });
     type('Name', 'From Riley');

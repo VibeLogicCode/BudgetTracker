@@ -7,16 +7,17 @@ import { dayLabel } from '@/lib/dates';
 import { ownTypeName } from '@/lib/item-links';
 import type { LoanDetail, LoanRule } from '@/lib/loans';
 import { BASIS_LABELS } from '@/lib/loans/basis-labels';
-import type { RateInForce } from '@/lib/loans/ledger';
+import { postingDayFor, type RateInForce } from '@/lib/loans/ledger';
 import type { LoanPaymentLine } from '@/lib/loans/payment-split';
 import { formatCents, wholeDollars } from '@/lib/money';
 import type { WarrantyItemRow, WarrantyReceiptRow } from '@/lib/warranty/items';
 import { DialogButton } from '@/components/ui/DialogButton';
-import { countInterestFromAction, recomputeLoanBalanceAction } from '../item-actions';
+import { recomputeLoanBalanceAction } from '../item-actions';
 import type { PayFrom } from '../mark-paid';
 import { ActionButton, useSay } from '@/components/ui/Said';
-import { factWords, loanWords, ordinal, rateWords } from '../words';
+import { addedOn, factWords, loanWords, rateWords } from '../words';
 import { Balances, Rates } from './balances';
+import { CountFrom } from './count-from';
 import { Documents } from './documents';
 import { EditItemDialog, type Person } from './edit-item';
 import { ItemHead } from './item-head';
@@ -62,7 +63,8 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
   const unposted = ledger === null || paidOff || (!charges && ledger.accruedCents === 0) ? null : ledger;
   // The figures start at the newest balance, or where the loan itself does.
   const countedFrom = anchorDate !== null && anchorDate > item.purchaseDate ? anchorDate : item.purchaseDate;
-  const firstRate = rates[0]?.effectiveFrom ?? countedFrom;
+  const firstRate = rates[0]?.effectiveFrom;
+  const lateFrom = unposted !== null && firstRate !== undefined && firstRate > countedFrom ? firstRate : undefined;
 
   return (
     <div className="flex min-w-0 flex-col gap-9">
@@ -70,7 +72,7 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
         item={item}
         people={people}
         today={today}
-        anchorDate={anchorDate}
+       
         hadRate={rates.length > 0}
         documents={documents.length}
         actions={
@@ -130,18 +132,7 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
             </Fact>
           </dl>
         )}
-        {unposted !== null && firstRate > countedFrom ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-md text-muted">
-            <p>Interest is only counted from {dayLabel(firstRate, today)}.</p>
-            <ActionButton
-              action={countInterestFromAction}
-              fields={{ itemId: item.id, day: countedFrom }}
-              undo={({ from }) => (from === undefined ? undefined : { action: countInterestFromAction, fields: { itemId: item.id, day: from } })}
-            >
-              Count it from {dayLabel(countedFrom, today)}
-            </ActionButton>
-          </div>
-        ) : null}
+        {lateFrom === undefined ? null : <CountFrom itemId={item.id} counted={lateFrom} start={countedFrom} today={today} />}
         {loan?.reconciliation?.stale && newest !== null && !paidOff ? (
           <p className="text-md text-muted">The last statement here is from {dayLabel(newest.asOfDate, today)}. Update the balance to keep this right.</p>
         ) : null}
@@ -153,7 +144,7 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
             <DialogButton
               size="sm"
               className="mt-1 self-start"
-              dialog={(close) => <EditItemDialog item={item} people={people} today={today} anchorDate={anchorDate} hadRate={rates.length > 0} focusRate onClose={close} />}
+              dialog={(close) => <EditItemDialog item={item} people={people} today={today} hadRate={rates.length > 0} focusRate onClose={close} />}
             >
               Choose how it is charged
             </DialogButton>
@@ -190,7 +181,7 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
                 : `${formatCents(item.billingAmountCents)} a ${item.billingCycle === 'monthly' ? 'month' : 'year'}`}
             </Fact>
             <Fact label="How the rate is charged">{item.interestRateBasis === null ? null : BASIS_LABELS[item.interestRateBasis]}</Fact>
-            <Fact label="Interest is added">{item.postingDay == null ? null : `On the ${ordinal(item.postingDay)}`}</Fact>
+            <Fact label="Interest is added">{charges ? addedOn(postingDayFor(item.purchaseDate, item.postingDay ?? null)) : null}</Fact>
             <Fact label={words.started}>{dayLabel(item.purchaseDate, today)}</Fact>
             <Fact label={words.ends}>{item.expiryDate === null ? null : dayLabel(item.expiryDate, today)}</Fact>
             <Fact label="Person">{item.ownerName}</Fact>
@@ -199,7 +190,7 @@ export function LoanPage({ item, detail, payments, rates, rules, documents, peop
             <Fact label="Notes">{item.notes}</Fact>
           </Facts>
           {ledger === null ? null : (
-            <LoanLedger itemId={item.id} ledger={ledger} direction={item.loanDirection} interestFree={item.interestRateBasis === 'none'} today={today} />
+            <LoanLedger itemId={item.id} ledger={ledger} direction={item.loanDirection} interestFree={item.interestRateBasis === 'none'} lateFrom={lateFrom} start={countedFrom} today={today} />
           )}
           <Balances itemId={item.id} balances={balances} today={today} />
           <Rates rates={rates} today={today} />

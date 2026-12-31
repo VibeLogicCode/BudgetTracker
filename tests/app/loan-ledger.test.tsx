@@ -25,7 +25,7 @@ const ROWS: LedgerRow[] = [
     date: '2026-08-01',
     interestCents: 6_048,
     balanceCents: 506_048,
-    detail: { rateBps: 1000, basis: 'apr_monthly', averageDailyBalanceCents: 725_806, daysCounted: 31, cycleDays: 31, paidToInterestCents: 6_048 },
+    detail: { rateBps: 1000, basis: 'apr_monthly', averageDailyBalanceCents: 725_806, daysCounted: 31, cycleDays: 31 },
   }),
   entry({ kind: 'accrued', date: '2026-08-18', interestCents: 2_312, balanceCents: 508_360 }),
 ];
@@ -75,6 +75,8 @@ const textOf = (element: Element | null | undefined) => (element?.textContent ??
 const dialog = () => screen.getByRole('dialog');
 const rows = (inside: HTMLElement) => within(within(inside).getByRole('table')).getAllByRole('row').slice(1);
 const openAll = () => fireEvent.click(screen.getByRole('button', { name: 'Show every entry' }));
+const headings = () => within(dialog()).getAllByRole('columnheader').map(textOf);
+const cells = () => rows(dialog()).map((row) => [...row.querySelectorAll('td')].map(textOf));
 const press = (name: string) => fireEvent.click(within(dialog()).getByRole('button', { name }));
 
 describe('how the balance was worked out', () => {
@@ -102,20 +104,47 @@ describe('how the balance was worked out', () => {
 });
 
 describe('every entry', () => {
-  it('opens in a dialog, one table, with a name on every figure for a phone', () => {
+  it('opens in a dialog with one short line for each entry', () => {
     show();
     openAll();
-    expect(rows(dialog())).toHaveLength(4);
-    expect([...rows(dialog())[1]!.querySelectorAll('td')].map((cell) => cell.dataset.label)).toEqual([
-      'Date',
-      'What happened',
-      'Payment',
-      'Interest',
-      'Off the loan',
-      'Balance',
+    expect(headings()).toEqual(['Date', 'Amount', 'Balance']);
+    expect(cells()).toEqual([
+      ['Jul 1Opening balance', '', '10,000.00'],
+      ['Jul 15Payment', '−5,000.00', '5,000.00'],
+      ['Aug 1Interest posted', '+60.48', '5,060.48'],
+      ['Aug 18Unposted interest', '+23.12', '5,083.60'],
     ]);
     expect(textOf(dialog())).toContain('4 entries');
     expect(within(dialog()).queryByRole('button', { name: 'Next page' })).toBeNull();
+  });
+
+  it('adds money lent out to the loan, and says what a payment covered', () => {
+    show(
+      ledger([
+        entry({ kind: 'opening', date: '2026-07-01' }),
+        entry({ kind: 'advance', date: '2026-07-02', principalCents: 240_000, balanceCents: 240_000 }),
+        entry({ kind: 'payment', date: '2026-08-05', paymentCents: 100_000, balanceCents: 142_400, detail: { paidToInterestCents: 2_400 } }),
+        entry({ kind: 'adjustment', date: '2026-08-06', interestCents: -50, balanceCents: 142_350 }),
+      ]),
+      { direction: 'lent' },
+    );
+    openAll();
+    expect(cells().slice(1)).toEqual([
+      ['Jul 2Lent out', '+2,400.00', '2,400.00'],
+      ['Aug 5They paid, $24.00 of it interest', '−1,000.00', '1,424.00'],
+      ['Aug 6Correction', '−0.50', '1,423.50'],
+    ]);
+  });
+
+  it('has a line for each month too, with what was lent in it', () => {
+    show(ledger([ROWS[0]!, entry({ kind: 'advance', date: '2026-07-10', principalCents: 20_000, balanceCents: 1_020_000 }), ...ROWS.slice(1)]), { direction: 'lent' });
+    openAll();
+    press('By month');
+    expect(headings()).toEqual(['Month', 'Payment', 'Interest', 'Balance']);
+    expect(cells()).toEqual([
+      ['Jul 1 to Aug 1Lent out $200.00', '5,000.00', '60.48', '5,060.48'],
+      ['So far', '', '23.12', '5,083.60'],
+    ]);
   });
 
   it('opens on the newest page, and keeps both page buttons', () => {
@@ -151,15 +180,13 @@ describe('every entry', () => {
     openAll();
     press('By day');
     expect(within(dialog()).getByRole('button', { name: 'By day' }).getAttribute('aria-pressed')).toBe('true');
-    expect(within(dialog()).getAllByRole('columnheader').map(textOf)).toEqual(['Date', 'Interest', 'Unposted', 'Balance']);
-    expect(rows(dialog()).map((row) => [...row.querySelectorAll('td')].map(textOf))).toEqual([
+    expect(headings()).toEqual(['Date', 'Interest', 'Unposted', 'Balance']);
+    expect(cells()).toEqual([
       ['Aug 1Interest added $60.48', '1.36', '1.36', '5,060.48'],
       ['Aug 2Advance $200.00', '1.41', '2.77', '5,260.48'],
       ['Aug 3Payment $200.00', '1.36', '4.13', '5,060.48'],
       ['Aug 4', '', '4.13', '5,060.48'],
     ]);
-    // A year of days has to stay one line each on a phone, not a card each.
-    expect(within(dialog()).getByRole('table').className).not.toContain('data-table--stack');
     expect(textOf(dialog())).toContain('4 days');
     expect(textOf(dialog())).toContain('Today is counted once it is over.');
     press('One by one');

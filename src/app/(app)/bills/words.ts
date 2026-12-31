@@ -51,6 +51,12 @@ export function ordinal(day: number): string {
   return `${day}${last === 1 ? 'st' : last === 2 ? 'nd' : last === 3 ? 'rd' : 'th'}`;
 }
 
+/** "10th of each month, the day it started": when a loan's interest is added. */
+export function addedOn(day: number, isStart = false): string {
+  if (day === 31 && !isStart) return 'Last day of each month';
+  return `${ordinal(day)} of each month${isStart ? ', the day it started' : ''}`;
+}
+
 /** The names of the facts that every kind of item has, in that kind's own words. */
 export interface FactWords {
   payee: string;
