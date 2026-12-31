@@ -350,9 +350,9 @@ export interface LedgerRow {
   principalCents: number | null;
   balanceCents: number;
   /**
-   * On an interest row: enough to check the charge by hand (U8). On a payment row: what had built
-   * up by the day the money moved, which is NOT additive with the Interest column and therefore
-   * does not live in it.
+   * On an interest row: enough to check the charge by hand (U8). On a payment row: how much of it
+   * covered interest, and what had built up by the day the money moved. Neither is additive with the
+   * Interest column, so neither lives in it.
    */
   detail?: {
     rateBps?: number;
@@ -763,14 +763,23 @@ export function buildLedger(input: LedgerInput, options: { days?: boolean } = {}
   let unpaidInterest = 0;
   let running = input.startBalanceCents;
 
+  /*
+    A payment covers the interest that was on the loan when it was made, arrears included, and the
+    rest comes off the loan. Interest still building up is not on the loan yet: until 2.2.1 it was
+    taken out of payments made before it existed, a little more every day.
+  */
   const movementRow = (movement: Movement, period: { start: string; accruedByDay: number[] }): LedgerRow => {
     const applied = movement.amountCents < 0 ? Math.min(-movement.amountCents, running) : 0;
     running = movement.amountCents < 0 ? running - applied : running + movement.amountCents;
+    const toInterest = Math.min(applied, Math.max(0, unpaidInterest));
+    unpaidInterest -= toInterest;
+    interestPaidToDateCents += toInterest;
+    principalPaidToDateCents += applied - toInterest;
     return movement.amountCents < 0
       ? {
           kind: 'payment',
           date: movement.date,
-          description: 'Payment',
+          description: toInterest === 0 ? 'Payment' : 'Payment. ' + money(toInterest) + ' covered interest.',
           paymentCents: applied,
           /*
             NULL, deliberately. v1.48.0 put the accrued-to-day figure here, which is a SUBSET of the
@@ -781,7 +790,7 @@ export function buildLedger(input: LedgerInput, options: { days?: boolean } = {}
           interestCents: null,
           principalCents: null,
           balanceCents: running,
-          detail: { accruedToDayCents: accruedBefore(period, movement.date) },
+          detail: { accruedToDayCents: accruedBefore(period, movement.date), paidToInterestCents: toInterest },
         }
       : {
           kind: 'advance',
@@ -797,41 +806,27 @@ export function buildLedger(input: LedgerInput, options: { days?: boolean } = {}
   for (const period of shown.closed) {
     for (const movement of period.inside) rows.push(movementRow(movement, period));
 
-    // I1: a payment covers the interest OUTSTANDING, which includes anything an earlier period left
-    // unpaid -- not just this period's own charge. Capping per period reported arrears as principal.
-    const due = unpaidInterest + period.interestCents;
-    const paidToInterestCents = Math.min(period.appliedCents, due);
-    unpaidInterest = due - paidToInterestCents;
-    interestPaidToDateCents += paidToInterestCents;
-    principalPaidToDateCents += period.appliedCents - paidToInterestCents;
+    unpaidInterest += period.interestCents;
     interestPostedSinceStartCents += period.interestCents;
 
     running = Math.max(0, running + period.interestCents);
     rows.push({
       kind: 'interest',
       date: period.end,
-      description:
-        period.appliedCents > 0
-          ? 'Interest posted. Of ' +
-            money(period.appliedCents) +
-            ' paid this period, ' +
-            money(paidToInterestCents) +
-            ' covered interest.'
-          : 'Interest posted',
+      description: 'Interest posted',
       paymentCents: null,
       interestCents: period.interestCents,
       principalCents: null,
       balanceCents: running,
       detail:
         period.rate === null
-          ? { paidToInterestCents }
+          ? {}
           : {
               rateBps: period.rate.rateBps,
               basis: period.rate.basis,
               averageDailyBalanceCents: period.charge.averageDailyBalanceCents,
               daysCounted: daysBetweenIso(period.start, period.end),
               cycleDays: period.cycleDays,
-              paidToInterestCents,
               ...(period.rate.effectiveFrom > period.start ? { rateFrom: period.rate.effectiveFrom } : {}),
             },
     });
@@ -840,6 +835,7 @@ export function buildLedger(input: LedgerInput, options: { days?: boolean } = {}
     if (correction !== undefined) {
       for (const adjustment of storedAdjustments.filter((row) => landingFor(row) === period.end)) {
         running = Math.max(0, running + adjustment.interestCents);
+        unpaidInterest += adjustment.interestCents;
         interestPostedSinceStartCents += adjustment.interestCents;
         rows.push({
           kind: 'adjustment',
@@ -867,12 +863,6 @@ export function buildLedger(input: LedgerInput, options: { days?: boolean } = {}
     movements: openMovements,
     rate: input.rateHistory,
   });
-
-  // The open period's payments split the same way, against what is outstanding including arrears.
-  const openDue = unpaidInterest + accrued.interestCents;
-  const openToInterest = Math.min(shown.open.appliedCents, openDue);
-  interestPaidToDateCents += openToInterest;
-  principalPaidToDateCents += shown.open.appliedCents - openToInterest;
 
   const owingCents = postedBalanceCents + accrued.interestCents;
   rows.push({

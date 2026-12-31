@@ -82,14 +82,28 @@ describe('buildLedger: payments', () => {
     expect(payment.detail?.accruedToDayCents).toBe(3_763); // fourteen days of the full balance
   });
 
-  /** U3: the split is stated on the posting row, because that is the period it belongs to. */
-  it('states how much of the period’s payments went on interest', () => {
+  /** 2.2.1: interest is on the loan from the day it is added, so an earlier payment cannot have paid it. */
+  it('is all off the loan when nothing had been added yet', () => {
     const ledger = buildLedger(paid);
-    const posting = ledger.rows.find((row) => row.kind === 'interest')!;
-    expect(posting.detail?.paidToInterestCents).toBe(6_048);
-    expect(posting.description).toContain('covered interest');
-    expect(ledger.interestPaidToDateCents).toBe(6_048);
-    expect(ledger.principalPaidToDateCents).toBe(493_952);
+    expect(ledger.rows.find((row) => row.kind === 'payment')!.detail?.paidToInterestCents).toBe(0);
+    expect(ledger.interestPaidToDateCents).toBe(0);
+    expect(ledger.principalPaidToDateCents).toBe(500_000);
+  });
+
+  it('covers the interest already added, from the very day it is', () => {
+    const later = (date: string) => buildLedger({ ...paid, today: '2026-08-20', movements: [...paid.movements, { date, amountCents: -20_000 }] });
+    for (const date of ['2026-08-01', '2026-08-19']) {
+      const ledger = later(date);
+      expect(ledger.rows.filter((row) => row.kind === 'payment').map((row) => row.detail?.paidToInterestCents)).toEqual([0, 6_048]);
+      expect(ledger.interestPaidToDateCents).toBe(6_048);
+      expect(ledger.principalPaidToDateCents).toBe(513_952);
+    }
+  });
+
+  it('says on the payment what it covered, and nothing about payments on the interest', () => {
+    const ledger = buildLedger({ ...paid, today: '2026-08-20', movements: [...paid.movements, { date: '2026-08-05', amountCents: -20_000 }] });
+    expect(ledger.rows.filter((row) => row.kind === 'payment').map((row) => row.description)).toEqual(['Payment', 'Payment. 60.48 covered interest.']);
+    expect(ledger.rows.find((row) => row.kind === 'interest')!.description).toBe('Interest posted');
   });
 
   it('shows an advance as its own row and adds it to the balance', () => {
@@ -245,16 +259,40 @@ describe('paid to date carries arrears and counts the open period (B3, B4)', () 
   };
 
   /**
-   * June goes unpaid ($100.00 charged), July pays $500 on the 31st. That payment clears June's
-   * arrears AND July's charge before any of it touches the loan, so $200.84 went on interest --
-   * not the $100.84 a per-period cap reports.
+   * June's $100.00 is added on Jul 1 and nobody pays it. $500 on Jul 31 clears that, and July's
+   * $100.84 is not on the loan until the next day.
    */
-  it('a payment clears arrears before it is called principal', () => {
+  it('a payment clears what was added before it is called principal', () => {
     const ledger = buildLedger({ ...base, movements: [{ date: '2026-07-31', amountCents: -50_000 }] });
-    expect(ledger.interestPaidToDateCents).toBe(20_084);
-    expect(ledger.principalPaidToDateCents).toBe(29_916);
-    // And the two agree with the balance the card shows beside them.
-    expect(ledger.interestPaidToDateCents + ledger.principalPaidToDateCents).toBe(50_000);
+    expect(ledger.interestPaidToDateCents).toBe(10_000);
+    expect(ledger.principalPaidToDateCents).toBe(40_000);
+    expect(ledger.interestPostedSinceStartCents - ledger.interestPaidToDateCents).toBe(10_084);
+  });
+
+  it('carries what a small payment left unpaid to the next one', () => {
+    const ledger = buildLedger({
+      ...base,
+      movements: [
+        { date: '2026-07-02', amountCents: -4_000 },
+        { date: '2026-07-20', amountCents: -30_000 },
+      ],
+    });
+    expect(ledger.rows.filter((row) => row.kind === 'payment').map((row) => row.detail?.paidToInterestCents)).toEqual([4_000, 6_000]);
+  });
+
+  /** Interest that builds up after a payment used to be taken out of it, a little more every day. */
+  it('never changes what a payment covered as the days go by', () => {
+    const on = (today: string) =>
+      buildLedger({ ...base, today, movements: [{ date: '2026-07-20', amountCents: -50_000 }] }).rows.find((row) => row.kind === 'payment')!.detail
+        ?.paidToInterestCents;
+    expect(['2026-07-20', '2026-07-31', '2026-08-01', '2026-08-15'].map(on)).toEqual([10_000, 10_000, 10_000, 10_000]);
+  });
+
+  it('counts a correction as interest that was added', () => {
+    const stored = buildLedger({ ...base, today: '2026-07-10' }).duePostings;
+    const correction = { ...stored[0]!, kind: 'adjustment' as const, periodEnd: '2026-07-10', interestCents: -4_000, paymentsCents: 0, advancesCents: 0, note: 'A change' };
+    const ledger = buildLedger({ ...base, today: '2026-07-20', stored: [...stored, correction], movements: [{ date: '2026-07-15', amountCents: -50_000 }] });
+    expect(ledger.interestPaidToDateCents).toBe(6_000);
   });
 
   it('counts a payment made in the open period', () => {

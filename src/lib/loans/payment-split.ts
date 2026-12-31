@@ -9,37 +9,15 @@ export interface PaymentSplit {
   principalCents: number;
 }
 
-/**
- * How much of each payment went to interest. The ledger only says it per period, so a period's
- * interest is taken from its payments in the order they were made, the way a lender does.
- *
- * The running period is measured against what it will add when it closes, not the days so far:
- * otherwise the same payment would read differently every morning until then.
- */
+/** How much of each payment went to interest, as the ledger says it: what was on the loan that day. */
 export function paymentSplits(ledger: Ledger): PaymentSplit[] {
-  const splits: PaymentSplit[] = [];
-  let waiting: { date: string; paymentCents: number }[] = [];
-  let unpaidInterest = 0;
-
-  const settle = (toInterest: number) => {
-    let left = toInterest;
-    for (const payment of waiting) {
-      const interestCents = Math.min(left, payment.paymentCents);
-      left -= interestCents;
-      splits.push({ ...payment, interestCents, principalCents: payment.paymentCents - interestCents });
-    }
-    waiting = [];
-  };
-
-  for (const row of ledger.rows) {
-    if (row.kind === 'payment') waiting.push({ date: row.date, paymentCents: row.paymentCents ?? 0 });
-    if (row.kind !== 'interest') continue;
-    const paid = row.detail?.paidToInterestCents ?? 0;
-    unpaidInterest += (row.interestCents ?? 0) - paid;
-    settle(paid);
-  }
-  settle(unpaidInterest + ledger.expectedPostingCents);
-  return splits;
+  return ledger.rows
+    .filter((row) => row.kind === 'payment')
+    .map((row) => {
+      const paymentCents = row.paymentCents ?? 0;
+      const interestCents = row.detail?.paidToInterestCents ?? 0;
+      return { date: row.date, paymentCents, interestCents, principalCents: paymentCents - interestCents };
+    });
 }
 
 /** A linked payment with its split, or with nulls where the loan's interest was not being worked out. */
