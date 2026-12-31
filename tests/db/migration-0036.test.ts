@@ -44,7 +44,7 @@ describe('0036: the parts of an existing household', () => {
     const { before, sqlite } = upgraded();
     expect(before.splits.length).toBeGreaterThan(5);
     expect(sqlite.prepare('select * from transaction_splits order by id').all()).toEqual(before.splits.map((part) => ({ ...part, loan_item_id: null })));
-    expect(sqlite.prepare('select * from loan_payments order by id').all()).toEqual(before.payments);
+    expect(sqlite.prepare('select * from loan_payments order by id').all()).toEqual(before.payments.map((row) => ({ ...row, after_balance: 0 })));
     expect(sqlite.prepare('select * from warranty_items order by id').all()).toEqual(before.items);
   });
 
@@ -101,7 +101,8 @@ describe('0036: names the app gave a purchase on a loan', () => {
     ]);
     const after = sqlite.prepare('select * from transactions order by id').all() as Record<string, unknown>[];
     expect(names(after)).toEqual([
-      'Loan from Family loan', 'Loan from Line of credit', 'Loan to Bike money', 'Loan to Lent to Riley', 'Loan to Work expenses',
+      // 0036 says "Loan from", and 0037 then says "Borrowed from".
+      'Borrowed from Family loan', 'Borrowed from Line of credit', 'Loan to Bike money', 'Loan to Lent to Riley', 'Loan to Work expenses',
       'Payment to Car loan', 'Payment to Line of credit', 'Payment to Tool loan', 'Repayment from Lent to Riley', 'Repayment from Work expenses',
     ]);
     expect(after.map((row) => ({ ...row, display_description: null }))).toEqual(before.rows.map((row) => ({ ...row, display_description: null })));

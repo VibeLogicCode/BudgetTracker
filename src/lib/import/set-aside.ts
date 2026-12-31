@@ -22,7 +22,6 @@ import { UNDO_EXPIRED_ERROR, UNDO_NOTHING_ERROR, UNDO_STALE_ERROR } from '@/lib/
 import { nowIso } from '@/lib/clock';
 import {
   applyPaymentMatchers,
-  catchUpLoans,
   reverseInstallmentLinksForTransactions,
   reverseLoanLinksForTransactions,
 } from '@/lib/loans';
@@ -538,7 +537,6 @@ export function undoReleaseSetAsideRow(input: { id: number; viewer: Viewer; at?:
 
   const { transactionId, held } = kept;
   const { tokenize, untrain } = getImportHooks();
-  const touchedLoans: number[] = [];
   const done = getDb().transaction((tx) => {
     const row = tx.select().from(transactions).where(eq(transactions.id, transactionId)).get();
     if (row === undefined || fingerprint(transactionId) !== kept.left) return false;
@@ -546,7 +544,7 @@ export function undoReleaseSetAsideRow(input: { id: number; viewer: Viewer; at?:
     // The reversals of any delete, in its order: a cascade restores no balance and no paid mark.
     reopenSetAsideFor([transactionId]);
     if (row.trainedCategoryId !== null) untrain(tokenize(row.normalizedMerchant), row.trainedCategoryId);
-    touchedLoans.push(...reverseLoanLinksForTransactions([transactionId]).itemIds);
+    reverseLoanLinksForTransactions([transactionId], now);
     reverseInstallmentLinksForTransactions([transactionId]);
     tx.delete(transactions).where(eq(transactions.id, transactionId)).run();
     if (held.importId !== null) {
@@ -569,7 +567,6 @@ export function undoReleaseSetAsideRow(input: { id: number; viewer: Viewer; at?:
     return true;
   });
   if (!done) return { error: UNDO_STALE_ERROR };
-  catchUpLoans(touchedLoans, now);
   return { ok: true };
 }
 

@@ -8,7 +8,7 @@ import {
   createLoanFromTransaction,
   itemLedger,
   loanLinksForTransactions,
-  recomputeLoanBalance,
+  postAllDueInterest,
   restoreLoanDescription,
   saveLoanRule,
   setLoanAnchor,
@@ -251,11 +251,12 @@ describe('in full or by its parts, never both', () => {
 describe('what a loan starts from', () => {
   it('a statement newer than the deposit already has the part in it', () => {
     const work = loan('Work expenses', 'lent');
-    setLoanAnchor({ itemId: work, asOfDate: '2026-03-20', balanceCents: 30_000, source: 'reconcile', actorUserId: h.alex.id });
+    setLoanAnchor({ itemId: work, asOfDate: '2026-03-20', balanceCents: 30_000, source: 'reconcile', actorUserId: h.alex.id, at: new Date('2026-03-20T14:00:00.000Z') });
     const txn = pay();
-    put(txn, work, 12_000);
+    put(txn, work, 12_000, new Date('2026-03-25T14:00:00.000Z'));
     expect(balance(work)).toBe(30_000);
-    expect(payments(txn)).toEqual([{ loan: work, cents: 12_000, applied: 0, source: 'manual' }]);
+    // It still did its part on its own day, which the newer balance holds.
+    expect(payments(txn)).toEqual([{ loan: work, cents: 12_000, applied: 12_000, source: 'manual' }]);
     unlinkItemTransaction(work, txn, h.alex);
     expect(balance(work)).toBe(30_000);
   });
@@ -274,10 +275,9 @@ describe('what a loan starts from', () => {
     expect(balance(tools)).toBe(4_000);
     put(repaid, tools, 9_000);
     expect(balance(tools)).toBe(9_000);
-    for (const itemId of [hotel, tools]) {
-      const now = balance(itemId);
-      expect(recomputeLoanBalance(itemId)).toEqual({ balanceCents: now });
-    }
+    // A sweep walks them again and finds the same figures.
+    postAllDueInterest('2026-03-10', AT);
+    expect([balance(hotel), balance(tools)]).toEqual([20_000, 9_000]);
   });
 
   it('a loan with no statement of its own finds the same balance again', () => {
@@ -287,7 +287,8 @@ describe('what a loan starts from', () => {
     put(txn, work, 12_000);
     put(txn, work, 15_000);
     expect(balance(work)).toBe(35_000);
-    expect(recomputeLoanBalance(work)).toEqual({ balanceCents: 35_000 });
+    postAllDueInterest('2026-03-10', AT);
+    expect(balance(work)).toBe(35_000);
     split(txn, []);
     expect(balance(work)).toBe(50_000);
   });

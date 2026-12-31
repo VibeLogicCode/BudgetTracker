@@ -255,9 +255,7 @@ describe('createLoanFromTransaction — rollback (ruling A4)', () => {
 });
 
 /**
- * v1.63.0 fix round. getTransaction read a self viewer's own row at their SHARE, so a loan opened
- * from a payment half set to someone else was seeded from half the charge while
- * assignTransactionToLoan applied all of it: the loan opened at $0.
+ * A self viewer sees their own row at their share. The loan still opens at the whole charge.
  */
 describe('createLoanFromTransaction — a split payment with a part set to someone else (v1.63.0)', () => {
   it("a self viewer's owed loan opens at the whole payment, not at zero", () => {
@@ -275,7 +273,8 @@ describe('createLoanFromTransaction — a split payment with a part set to someo
     });
     const selfViewer: Viewer = { id: userId, role: 'member', visibility: 'self' };
     const result = createLoanFromTransaction({ txnId, name: 'Car loan', direction: 'owed' }, selfViewer);
-    expect(result.appliedCents).toBe(50_000);
+    // The purchase is inside the opening balance, so it moves nothing itself.
+    expect(result.appliedCents).toBe(0);
     expect(result.balanceAfterCents).toBe(50_000);
     expect(loanItems(db)[0]!.balance).toBe(50_000);
   });

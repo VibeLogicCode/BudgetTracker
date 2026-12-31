@@ -3,7 +3,7 @@ import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } fr
 import { listItemTypes } from '@/lib/warranty/types';
 import { createWarrantyItem } from '@/lib/warranty/items';
 import { createManualTransaction } from '@/lib/transactions';
-import { assignTransactionToLoan, listLoanSummaries, loanLedger, postDueInterest, setLoanAnchor } from '@/lib/loans';
+import { assignTransactionToLoan, listLoanAnchors, listLoanSummaries, loanHistory, loanLedger, postDueInterest, setLoanAnchor } from '@/lib/loans';
 import { HOUSEHOLD_VIEWER } from '@/lib/auth/viewer';
 
 let current: TestDb | null = null;
@@ -32,10 +32,8 @@ function mortgage(over: Record<string, unknown> = {}): { itemId: number; user: n
     typeId: loanTypeId(),
     notes: null,
     /*
-      v1.48.0, D1: a rate cannot be SAVED without a basis any more, so the fixture supplies one and
-      the tests below move it with setBasis. The scenarios are unchanged -- an existing install
-      still holds loans whose basis is null, and setBasis(itemId, null) is how this file reproduces
-      one of those rather than pretending the form can still create it.
+      A rate cannot be saved without saying how it is charged, so the fixture supplies that and then
+      clears it with setBasis: an older install still holds loans like that.
     */
     interestRateBps: 500, interestRateBasis: 'apr_monthly',
     ...over,
@@ -50,18 +48,19 @@ const setBasis = (itemId: number, basis: string | null): void => {
 
 const loanOf = (itemId: number, today = '2026-02-28') =>
   listLoanSummaries(today, HOUSEHOLD_VIEWER).find((loan) => loan.itemId === itemId)!;
+const historyOf = (itemId: number, today = '2026-02-28') => loanHistory(itemId, today, HOUSEHOLD_VIEWER)!;
 
 /**
- * Ruling I5, and the promise this release has to keep to every existing install: a loan whose basis
- * nobody has set computes NOTHING. Every rate in the database was typed when the form said the app
- * did no interest maths, so guessing a period now would silently understate a monthly-quoted rate
- * twelve-fold.
+ * A loan whose rate was typed before the app asked how it is charged works out NOTHING. Guessing a
+ * period would understate a monthly-quoted rate twelve-fold.
  */
 describe('listLoanSummaries: a loan with no basis is untouched', () => {
   it('reports no interest at all', () => {
     const { itemId, user } = mortgage();
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'form', actorUserId: user });
-    expect(loanOf(itemId).interest).toBeNull();
+    expect(loanOf(itemId).accruedCents).toBe(0);
+    expect(historyOf(itemId).interestPostedSinceStartCents).toBe(0);
+    expect(loanOf(itemId).owingTodayCents).toBe(30_000_000);
   });
 
   it('still reports its balance exactly as before', () => {
@@ -72,7 +71,7 @@ describe('listLoanSummaries: a loan with no basis is untouched', () => {
 });
 
 describe('listLoanSummaries: interest once a basis is set', () => {
-  it('estimates what is owed now, from the confirmed figure forward', () => {
+  it('works out what is owed now, from the checked figure forward', () => {
     const { itemId, user, accountId } = mortgage();
     setBasis(itemId, 'apr_monthly');
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
@@ -89,32 +88,10 @@ describe('listLoanSummaries: interest once a basis is set', () => {
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId });
 
     /*
-      v1.48.0. This figure MOVED, and the move is the release.
-
-      v1.47.0 charged a full month on the opening balance: 30,000,000 x 5%/12 = 125,000, giving
-      29,945,000. Interest now accrues on what was actually owed each day, so the 180,000 paid on
-      the 15th lowers the second half of the month -- and the 31st is not over, so thirty days are
-      counted rather than thirty-one. Both pull the same way, and the estimate comes out lower.
-
-      Lower is not the point; being checkable is. This is the figure a household can reproduce from
-      the ledger's own posting row, which carries the rate, the average balance and the day count.
+      Fourteen days at 30,000,000 and sixteen at 29,820,000 (today is not over) average 29,904,000.
+      A twelfth of 5% on that, for 30 of 31 days, is 120,581.
     */
-    /*
-      v1.49.0 re-pins this by hand. The v1.48.0 figure (29,934,841) came out of a row walk that
-      clamped differently from the period walk beside it, and was 5,740 low; the review's finding B5
-      is that exact disagreement. Worked out on paper:
-
-        fourteen days at 30,000,000 and sixteen at 29,820,000  = 897,120,000
-        average daily balance                                   = 29,904,000
-        5% a year, one twelfth a month, thirty of thirty-one days = 120,581
-        29,820,000 + 120,581                                    = 29,940,581
-
-      Still below the old calendar-month answer of 29,945,000, for the reason v1.48.0 gave: the
-      payment on the 15th lowers the second half of the month, and the 31st is not over.
-    */
-    const interest = loanOf(itemId, '2026-01-31').interest!;
-    expect(interest.owingCents).toBe(29_940_581);
-    expect(interest.owingCents).toBeLessThan(29_945_000);
+    expect(loanOf(itemId, '2026-01-31').owingTodayCents).toBe(29_940_581);
   });
 
   /** The figure a household checks against its statement. */
@@ -122,9 +99,9 @@ describe('listLoanSummaries: interest once a basis is set', () => {
     const { itemId, user } = mortgage();
     setBasis(itemId, 'apr_monthly');
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    const interest = loanOf(itemId, '2026-01-31').interest!;
-    expect(interest.thisMonthChargeCents).toBe(125_000);
-    expect(interest.yearAtCurrentBalanceCents).toBe(125_000 * 12);
+    const history = historyOf(itemId, '2026-01-31');
+    expect(history.interestThisPeriodCents).toBe(125_000);
+    expect(history.yearAtThisBalanceCents).toBe(125_000 * 12);
   });
 
   /** The Canadian convention, about 1% a month below rate/12 -- the reason it is its own basis. */
@@ -132,7 +109,7 @@ describe('listLoanSummaries: interest once a basis is set', () => {
     const { itemId, user } = mortgage();
     setBasis(itemId, 'apr_semiannual');
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    const charge = loanOf(itemId, '2026-01-31').interest!.thisMonthChargeCents;
+    const charge = historyOf(itemId, '2026-01-31').interestThisPeriodCents;
     expect(charge).toBeGreaterThan(123_000);
     expect(charge).toBeLessThan(125_000);
   });
@@ -141,26 +118,22 @@ describe('listLoanSummaries: interest once a basis is set', () => {
     const { itemId, user } = mortgage({ interestRateBps: 0 });
     setBasis(itemId, 'none');
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    const interest = loanOf(itemId).interest!;
-    expect(interest.basis).toBe('none');
-    expect(interest.thisMonthChargeCents).toBe(0);
-    expect(interest.owingCents).toBe(30_000_000);
+    const history = historyOf(itemId);
+    expect(history.interestThisPeriodCents).toBe(0);
+    expect(history.owingCents).toBe(30_000_000);
+    expect(loanOf(itemId).accruedCents).toBe(0);
   });
 
-  /** Nothing to estimate from: no confirmed figure means no starting point. */
-  it('reports nothing for a loan with a basis but no anchor', () => {
+  /** No checked figure means no starting point. */
+  it('reports nothing for a loan with a basis but no balance', () => {
     const { itemId } = mortgage();
     setBasis(itemId, 'apr_monthly');
-    expect(loanOf(itemId).interest).toBeNull();
+    expect(loanHistory(itemId, '2026-02-28', HOUSEHOLD_VIEWER)).toBeNull();
+    expect(loanOf(itemId).owingTodayCents).toBeNull();
+    expect(loanOf(itemId).accruedCents).toBe(0);
   });
 
-  /**
-   * v1.48.0. The "how it grew" view moved OFF this summary and onto the ledger, which shows it
-   * per posting rather than per calendar month -- LoanLedgerCard and tests/lib/loans/postings own
-   * it now. What the summary still has to guarantee is that it agrees with that ledger, because a
-   * dashboard and a loan page printing different balances is the failure this consolidation
-   * exists to prevent.
-   */
+  /** A dashboard and a loan page printing different balances is what one walk exists to prevent. */
   it('agrees with the loan ledger, figure for figure', () => {
     const { itemId, user } = mortgage();
     setBasis(itemId, 'apr_monthly');
@@ -171,10 +144,10 @@ describe('listLoanSummaries: interest once a basis is set', () => {
          values (?, '2026-01-01', 500, 'apr_monthly', '2026-01-01T00:00:00.000Z')`,
       )
       .run(itemId);
-    const summary = loanOf(itemId, '2026-03-31').interest!;
+    const summary = loanOf(itemId, '2026-03-31');
     const ledger = loanLedger(itemId, '2026-03-31', HOUSEHOLD_VIEWER)!;
-    expect(summary.owingCents).toBe(ledger.owingCents);
-    expect(summary.yearAtCurrentBalanceCents).toBe(ledger.yearAtThisBalanceCents);
+    expect(summary.owingTodayCents).toBe(ledger.owingCents);
+    expect(historyOf(itemId, '2026-03-31').yearAtThisBalanceCents).toBe(ledger.yearAtThisBalanceCents);
   });
 
   it('is read only by a viewer who can open the loan (v1.64.1)', () => {
@@ -188,70 +161,34 @@ describe('listLoanSummaries: interest once a basis is set', () => {
   });
 });
 
-/**
- * Rulings R9 and R10: what the screen may claim depends on whether anybody has ever checked the
- * estimate against a statement, and how long ago.
- */
-describe('listLoanSummaries: the reconciliation state', () => {
-  it('knows a loan has never been checked against a statement', () => {
+/** What a screen may say about checking: the day of the newest balance, and whether it is old. */
+describe('listLoanSummaries: the checked balance', () => {
+  it('says which day the newest balance is for', () => {
     const { itemId, user } = mortgage();
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'form', actorUserId: user });
-    const state = loanOf(itemId).reconciliation!;
-    expect(state.everReconciled).toBe(false);
-  });
-
-  it('knows when one has', () => {
-    const { itemId, user } = mortgage();
-    setLoanAnchor({ itemId, asOfDate: '2026-02-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    expect(loanOf(itemId, '2026-02-28').reconciliation!.everReconciled).toBe(true);
+    expect(loanOf(itemId).checkedOn).toBe('2026-01-01');
+    setLoanAnchor({ itemId, asOfDate: '2026-02-01', balanceCents: 29_900_000, source: 'reconcile', actorUserId: user });
+    expect(loanOf(itemId).checkedOn).toBe('2026-02-01');
   });
 
   /** Two missed statements. One rule for every loan and every basis. */
-  it('calls a loan stale after two months without a statement', () => {
+  it('calls a balance old after two months', () => {
     const { itemId, user } = mortgage();
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    expect(loanOf(itemId, '2026-02-15').reconciliation!.stale).toBe(false);
-    expect(loanOf(itemId, '2026-04-15').reconciliation!.stale).toBe(true);
+    expect(loanOf(itemId, '2026-02-15').checkIsOld).toBe(false);
+    expect(loanOf(itemId, '2026-04-15').checkIsOld).toBe(true);
   });
 
-  /**
-   * The figure that needs no caveat at all: what the statements themselves printed. Summed, with
-   * the count, because a total over three statements out of six means something different.
-   */
-  it('totals the interest the statements printed, and counts them', () => {
-    const { itemId, user } = mortgage();
-    setBasis(itemId, 'apr_monthly');
-    setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    setLoanAnchor({
-      itemId,
-      asOfDate: '2026-02-01',
-      balanceCents: 29_950_000,
-      source: 'reconcile',
-      actorUserId: user,
-      statedInterestCents: 125_104,
-    });
-    const state = loanOf(itemId, '2026-02-28').reconciliation!;
-    expect(state.statedInterestTotalCents).toBe(125_104);
-    expect(state.statedInterestCount).toBe(1);
-  });
-
-  it('reports no stated total when no statement carried one', () => {
+  it('keeps the interest a statement printed with its own balance', () => {
     const { itemId, user } = mortgage();
     setLoanAnchor({ itemId, asOfDate: '2026-01-01', balanceCents: 30_000_000, source: 'reconcile', actorUserId: user });
-    expect(loanOf(itemId).reconciliation!.statedInterestTotalCents).toBeNull();
+    setLoanAnchor({ itemId, asOfDate: '2026-02-01', balanceCents: 29_950_000, source: 'reconcile', actorUserId: user, statedInterestCents: 125_104 });
+    expect(listLoanAnchors(itemId).map((row) => row.statedInterestCents)).toEqual([null, 125_104]);
   });
 });
 
-/**
- * Review B2. potCents read `owing - posted + accrued`, and owing IS posted + accrued, so the figure
- * was exactly twice this cycle's accrual -- it ignored every period already written down and
- * counted the open one twice. interestSinceAnchorCents added what had been PAID to what had been
- * charged, so making a payment appeared to increase the interest charged.
- *
- * Both now come off the ledger's own totals, which is the only way the loan page and the dashboard
- * can agree about one loan.
- */
-describe('listLoanSummaries: the interest figures come off the ledger', () => {
+/** Interest charged is counted once, and paying some of it does not make the charge larger. */
+describe('the interest figures and what is owed add up', () => {
   function charged(): { itemId: number; user: number; accountId: number } {
     const made = mortgage();
     setLoanAnchor({
@@ -267,12 +204,11 @@ describe('listLoanSummaries: the interest figures come off the ledger', () => {
 
   it('counts interest charged and unpaid once, not twice', () => {
     const { itemId } = charged();
-    const ledger = loanLedger(itemId, '2026-04-20', HOUSEHOLD_VIEWER)!;
-    // Periods have closed since the statement and nothing has been paid against any of them.
-    expect(ledger.interestPostedSinceStartCents).toBeGreaterThan(0);
-    expect(loanOf(itemId, '2026-04-20').interest!.potCents).toBe(
-      ledger.interestPostedSinceStartCents + ledger.accruedCents,
-    );
+    const history = historyOf(itemId, '2026-04-20');
+    // Months have closed since the statement and nothing has been paid against any of them.
+    expect(history.interestPostedSinceStartCents).toBeGreaterThan(0);
+    expect(history.accruedCents).toBeGreaterThan(0);
+    expect(loanOf(itemId, '2026-04-20').owingTodayCents).toBe(30_000_000 + history.interestPostedSinceStartCents + history.accruedCents);
   });
 
   it('reports everything charged since the statement, paid or not', () => {
@@ -289,15 +225,10 @@ describe('listLoanSummaries: the interest figures come off the ledger', () => {
     });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId });
 
-    const ledger = loanLedger(itemId, '2026-04-20', HOUSEHOLD_VIEWER)!;
-    const interest = loanOf(itemId, '2026-04-20').interest!;
-    expect(ledger.interestPaidToDateCents).toBeGreaterThan(0);
-    expect(interest.interestSinceAnchorCents).toBe(ledger.interestPostedSinceStartCents + ledger.accruedCents);
-    // A payment pays interest first, so the pot is smaller than the total charged -- never larger.
-    expect(interest.potCents).toBeLessThan(interest.interestSinceAnchorCents);
-    expect(interest.potCents).toBe(
-      Math.max(0, ledger.interestPostedSinceStartCents - ledger.interestPaidToDateCents) + ledger.accruedCents,
-    );
+    const history = historyOf(itemId, '2026-04-20');
+    expect(history.interestPaidToDateCents).toBeGreaterThan(0);
+    expect(history.interestPaidToDateCents).toBeLessThan(history.interestPostedSinceStartCents);
+    expect(history.owingCents).toBe(30_000_000 - 200_000 + history.interestPostedSinceStartCents + history.accruedCents);
   });
 });
 
@@ -322,7 +253,8 @@ describe('a rate that is missing, not zero', () => {
   it('shows no ledger rather than claiming nothing is owed in interest', () => {
     const { itemId } = rateless();
     expect(loanLedger(itemId, '2026-04-20', HOUSEHOLD_VIEWER)).toBeNull();
-    expect(loanOf(itemId, '2026-04-20').interest).toBeNull();
+    expect(loanOf(itemId, '2026-04-20').accruedCents).toBe(0);
+    expect(loanOf(itemId, '2026-04-20').owingTodayCents).toBe(30_000_000);
   });
 
   it('posts nothing into the history', () => {

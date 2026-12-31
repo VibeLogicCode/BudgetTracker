@@ -148,8 +148,8 @@ describe('payoffProjection: disbursements never count toward the payoff pace', (
     // `at` controls loan_payments.created_at (what the pace query groups by) -- without it,
     // assignTransactionToLoan defaults to the real wall-clock "now", which would land outside
     // the 2026-02..2026-07 pace window entirely and mask the very bug this test reproduces.
-    const draw = assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, itemId, txnId: drawTxnId, at: new Date('2026-07-20T00:00:00.000Z') });
-    expect(draw).toEqual({ linked: true, appliedCents: 590_000 });
+    const draw = assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, itemId, txnId: drawTxnId, at: new Date('2026-07-20T17:00:00.000Z') });
+    expect(draw).toMatchObject({ linked: true, appliedCents: 590_000 });
     expect(ctx.balanceOf(itemId)).toBe(600_000); // 10,000 + 590,000 draw = $6,000
 
     // A real $100/month payment, one per month, across the whole 6-month pace window.

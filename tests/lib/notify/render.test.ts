@@ -673,12 +673,12 @@ const SAMPLES_BY_EVENT: Record<string, RenderInput[]> = {
     { event: 'savings_target_pace', month: '2026-08', dayOfMonth: 10, netCents: 40000, targetCents: 310000, proRatedTargetCents: 100000 },
   ],
   loan_interest_posted: [
-    { event: 'loan_interest_posted', loans: [{ name: 'Car loan', interestCents: 8403, balanceCents: 1016736, adjusted: false }], more: 0 },
+    { event: 'loan_interest_posted', loans: [{ name: 'Car loan', interestCents: 8403, balanceCents: 1016736 }], more: 0 },
     {
       event: 'loan_interest_posted',
       loans: [
-        { name: 'Car loan', interestCents: 8403, balanceCents: 1016736, adjusted: false },
-        { name: 'Mortgage', interestCents: 123712, balanceCents: 29900000, adjusted: true },
+        { name: 'Car loan', interestCents: 8403, balanceCents: 1016736 },
+        { name: 'Mortgage', interestCents: 123712, balanceCents: 29900000 },
       ],
       more: 2,
     },

@@ -4,9 +4,10 @@ import { createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } fr
 import {
   applyPaymentMatchers,
   assignTransactionToLoan,
-  recomputeLoanBalance,
+  postAllDueInterest,
   restoreLoanDescription,
   saveLoanRule,
+  setLoanAnchor,
   unassignTransactionFromLoan,
 } from '@/lib/loans';
 import { applyRenameRules, setTransactionDisplayName, upsertRenameRule } from '@/lib/categorize/engine';
@@ -24,8 +25,7 @@ afterEach(() => {
 
 /**
  * A bill item with one unpaid installment and a matcher rule, a loan item with a balance, and one
- * transaction that the bill rule matches (item T / MON-2, ruling P4). Also a second loan item (for
- * MUST-11.16) and one unrelated transaction the bill rule does not touch.
+ * transaction that the bill rule matches (item T / MON-2, ruling P4). Also a second loan item and one unrelated transaction the bill rule does not touch.
  */
 function setup() {
   current = createSeededTestDb();
@@ -97,10 +97,13 @@ describe('a transaction cannot pay a bill and a loan (item T / MON-2, ruling P4)
     expect(result.linked).toBe(true);
   });
 
-  it('still allows a SECOND loan on one transaction — MUST-11.16, a combined payment is legitimate', () => {
-    const { unrelatedTxnId, loanItemId, secondLoanItemId } = setup();
+  it('moves a transaction to the second loan it is put on', () => {
+    const { unrelatedTxnId, loanItemId, secondLoanItemId, db } = setup();
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: unrelatedTxnId, itemId: loanItemId });
     expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: unrelatedTxnId, itemId: secondLoanItemId }).linked).toBe(true);
+    expect(db.all(sql`select item_id as itemId from loan_payments where txn_id = ${unrelatedTxnId}`)).toEqual([{ itemId: secondLoanItemId }]);
+    const balance = (id: number) => db.get<{ b: number }>(sql`select current_balance_cents as b from warranty_items where id = ${id}`).b;
+    expect([balance(loanItemId), balance(secondLoanItemId)]).toEqual([1_800_000, 2_495_000]);
   });
 });
 
@@ -113,41 +116,25 @@ describe('assignTransactionToLoan on a lent loan (spec BU)', () => {
     const { itemId } = ctx.seedLoan({ name: 'Loan to a friend', balanceCents: 0, direction: 'lent' });
 
     const advance = ctx.spend('E TRANSFER', -50_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: advance, itemId })).toEqual({ linked: true, appliedCents: 50_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: advance, itemId })).toMatchObject({ linked: true, appliedCents: 50_000 });
     expect(ctx.balanceOf(itemId)).toBe(50_000);
 
     const repayment = ctx.spend('E TRANSFER', 20_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId })).toEqual({ linked: true, appliedCents: 20_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId })).toMatchObject({ linked: true, appliedCents: 20_000 });
     expect(ctx.balanceOf(itemId)).toBe(30_000);
   });
 
-  /**
-   * Item 6 (v1.21.0 backlog): still exactly correct, and left UNCHANGED by the backlog's fix --
-   * this is a single, isolated repayment against a KNOWN outstanding balance, with nothing else
-   * on record for the loan. That is a genuinely ordinary clamp (the loan owes less than the
-   * repayment covers), not the insertion-order defect item 6 traced: link() has nothing to
-   * replay here except this one row, so recomputeBalance's chronological replay degenerates to
-   * exactly this same arithmetic. See the test right below for the shape that DID change.
-   */
   it('a repayment larger than the outstanding balance clamps at zero, never below', () => {
     ctx = setupLoanTest();
     const { itemId } = ctx.seedLoan({ balanceCents: 30_000, direction: 'lent' });
     const repayment = ctx.spend('E TRANSFER', 50_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId })).toEqual({ linked: true, appliedCents: 30_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId })).toMatchObject({ linked: true, appliedCents: 30_000 });
     expect(ctx.balanceOf(itemId)).toBe(0);
   });
 
   /**
-   * Item 6 (v1.21.0 backlog): the exact defect a read-only trace confirmed. The OLD link()
-   * clamped a repayment against whatever current_balance_cents held AT THE MOMENT it was linked
-   * -- which depended on which payment a person happened to link FIRST, not on when either
-   * transaction actually happened. This reproduces the reported shape (a "lent" loan: $4,500 out,
-   * $4,500 back, and a further $8.64 charge) LINKED IN THE WRONG ORDER -- chronologically last
-   * first, chronologically first last -- and shows the balance lands on the correct $8.64
-   * regardless, because link() now replays every payment in the order its TRANSACTION happened
-   * (recomputeBalance), not the order it was linked. Before this fix, this exact sequence
-   * displayed $4,500.00 -- the household's actual reported bug -- with $4,491.36 silently and
-   * permanently unrecoverable.
+   * Payments count in the order their TRANSACTIONS happened, not the order they were linked: $4,500
+   * lent, $4,500 repaid and then $8.64 more leaves $8.64, even when linked last first.
    */
   it('item 6: linking a repayment before the growth that justifies it no longer loses the excess', () => {
     ctx = setupLoanTest();
@@ -161,19 +148,15 @@ describe('assignTransactionToLoan on a lent loan (spec BU)', () => {
     const repayment = ctx.spend('E TRANSFER', 450_000, { date: '2026-08-02' });
     const disbursement = ctx.spend('E TRANSFER', -450_000, { date: '2026-08-01' });
 
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: smallCharge, itemId })).toEqual({ linked: true, appliedCents: 864 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: smallCharge, itemId })).toMatchObject({ linked: true, appliedCents: 864 });
     expect(ctx.balanceOf(itemId)).toBe(864);
 
-    // Linked before its own growth exists on record: clamps to 0, exactly as the old code would
-    // have too -- the fix is not that THIS call sees more room, it is that the LATER link below
-    // fixes this row up without anyone having to notice or ask.
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId })).toEqual({ linked: true, appliedCents: 0 });
+    // Linked before the money it repays is on record, so it takes nothing yet.
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId })).toMatchObject({ linked: true, appliedCents: 0 });
     expect(ctx.balanceOf(itemId)).toBe(864);
 
-    // The disbursement arrives LAST in link order but is dated FIRST -- replaying chronologically
-    // now gives the repayment $450,000 of room to consume, correcting its own stored applied_cents
-    // from 0 up to 450,000 in the same call, with no unlink/re-link step required.
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: disbursement, itemId })).toEqual({ linked: true, appliedCents: 450_000 });
+    // Linked last but dated first: the repayment now has something to take.
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: disbursement, itemId })).toMatchObject({ linked: true, appliedCents: 450_000 });
     expect(ctx.balanceOf(itemId)).toBe(864);
   });
 
@@ -181,7 +164,7 @@ describe('assignTransactionToLoan on a lent loan (spec BU)', () => {
     ctx = setupLoanTest();
     const { itemId } = ctx.seedLoan({ balanceCents: null, direction: 'lent' });
     const advance = ctx.spend('E TRANSFER', -50_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: advance, itemId })).toEqual({ linked: true, appliedCents: 0 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: advance, itemId })).toMatchObject({ linked: true, appliedCents: 0 });
     expect(ctx.balanceOf(itemId)).toBeNull();
   });
 
@@ -189,27 +172,20 @@ describe('assignTransactionToLoan on a lent loan (spec BU)', () => {
     ctx = setupLoanTest();
     const { itemId } = ctx.seedLoan({ balanceCents: 200_000 });
     const payment = ctx.spend('CAR LOAN', -50_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: payment, itemId })).toEqual({ linked: true, appliedCents: 50_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: payment, itemId })).toMatchObject({ linked: true, appliedCents: 50_000 });
     expect(ctx.balanceOf(itemId)).toBe(150_000);
   });
 });
 
-describe('recomputeLoanBalance (item 6, v1.21.0 backlog: the repair action)', () => {
+describe('a stored balance that is wrong, or a payment taken off', () => {
   let ctx: ReturnType<typeof setupLoanTest>;
   afterEach(() => ctx?.t.cleanup());
 
-  /**
-   * Fixes a loan already corrupted BEFORE this fix shipped -- the household's own reported case,
-   * seeded directly (not through assignTransactionToLoan) so the test does not rely on link()'s
-   * own self-healing to prove the SEPARATE, on-demand repair action also works. The three
-   * loan_payments rows and the anchor below are exactly the backlog's own worked example:
-   * a $8.64 growth linked first (clamps nothing), a $4,500 repayment linked second (wrongly
-   * clamped to the $8.64 that existed at that moment), a $4,500 growth linked third (unclamped) --
-   * landing on a displayed balance of $4,500.00 when the true figure is $8.64.
-   */
-  it('recovers the true balance from a loan that had no reason to get a new link soon', () => {
+  /** Rows written straight in, the way an older version left them: the figure says $4,500.00, the truth is $8.64. */
+  it('the sweep puts right a loan nobody has a reason to touch', () => {
     ctx = setupLoanTest();
-    const { itemId } = ctx.seedLoan({ balanceCents: 450_000, direction: 'lent' });
+    const { itemId } = ctx.seedLoan({ balanceCents: null, direction: 'lent' });
+    setLoanAnchor({ itemId, asOfDate: '2026-07-31', balanceCents: 0, source: 'form', actorUserId: ctx.userId, at: new Date('2026-07-31T12:00:00.000Z') });
 
     const bigGrowth = ctx.spend('E TRANSFER', -450_000, { date: '2026-08-01' });
     const repayment = ctx.spend('E TRANSFER', 450_000, { date: '2026-08-02' });
@@ -227,28 +203,14 @@ describe('recomputeLoanBalance (item 6, v1.21.0 backlog: the repair action)', ()
         )
         .run(txnId, itemId, amountCents, appliedCents, '2026-08-18T12:00:00.000Z');
     }
-    expect(ctx.balanceOf(itemId)).toBe(450_000); // the corrupted, displayed figure
+    ctx.t.sqlite.prepare('update warranty_items set current_balance_cents = 450000 where id = ?').run(itemId);
 
-    expect(recomputeLoanBalance(itemId)).toEqual({ balanceCents: 864 });
+    postAllDueInterest('2026-08-18', new Date('2026-08-18T12:00:00.000Z'));
     expect(ctx.balanceOf(itemId)).toBe(864);
+    expect(ctx.t.sqlite.prepare('select applied_cents as a from loan_payments where txn_id = ?').get(repayment)).toEqual({ a: 450_000 });
   });
 
-  it('refuses a loan with no balance being tracked -- there is nothing to recompute', () => {
-    ctx = setupLoanTest();
-    const { itemId } = ctx.seedLoan({ balanceCents: null });
-    expect(() => recomputeLoanBalance(itemId)).toThrow(/no balance being tracked/);
-  });
-
-  it('refuses an item that no longer exists', () => {
-    ctx = setupLoanTest();
-    expect(() => recomputeLoanBalance(999_999)).toThrow(/no longer exists/);
-  });
-
-  it('unassign stays simple: it does not itself trigger a replay (Task 10 carry (a) is untouched)', () => {
-    // Documents the deliberate asymmetry recomputeBalance's own docblock argues: unassign still
-    // clamps its own single-row restore, exactly as before this fix, and is pinned by
-    // tests/lib/loans/debt-over-time.test.ts's "Task 10 carry (a)" documented drift test -- this
-    // is not that test, just confirmation that unassigning does not silently start replaying.
+  it('unassigning walks the loan without the payment', () => {
     ctx = setupLoanTest();
     const { itemId } = ctx.seedLoan({ balanceCents: 0, direction: 'lent' });
     const advance = ctx.spend('E TRANSFER', -50_000);
@@ -275,11 +237,11 @@ describe('item 13 (v1.21.0 backlog): the row is labelled for what it is', () => 
 
     const advance = ctx.spend('E TRANSFER', -50_000);
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: advance, itemId });
-    expect(displaySourceOf(advance)).toEqual({ displayDescription: 'Loan to Loan to a friend', displaySource: 'loan' });
+    expect(displaySourceOf(advance)).toEqual({ displayDescription: 'Loan to a friend', displaySource: 'loan' });
 
     const repayment = ctx.spend('E TRANSFER', 20_000);
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId });
-    expect(displaySourceOf(repayment)).toEqual({ displayDescription: 'Repayment from Loan to a friend', displaySource: 'loan' });
+    expect(displaySourceOf(repayment)).toEqual({ displayDescription: 'Repayment from a friend', displaySource: 'loan' });
   });
 
   it('never overwrites a row a person renamed by hand (display_source = manual)', () => {
@@ -408,17 +370,16 @@ describe('B-1: clearing a hand-typed name hands the row down the precedence orde
     expect(restoreLoanDescription(txnId, new Date(NOW))).toBe(false);
   });
 
-  it('restores the NEWEST manual link, which is the label the row was showing', () => {
+  it('restores the name of the loan it moved to', () => {
     ctx = setupLoanTest();
     const first = ctx.seedLoan({ name: 'Car Loan', balanceCents: 2_000_000 });
     const second = ctx.seedLoan({ name: 'Boat Loan', balanceCents: 500_000 });
-    // MUST-11.16: a combined payment may legitimately be assigned to two loans.
     const txnId = ctx.spend('CHEQUE 118', -50_000);
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: first.itemId });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: second.itemId });
     expect(labelOf(txnId)).toEqual({ text: 'Payment to Boat Loan', source: 'loan' });
 
-    setTransactionDisplayName({ transactionId: txnId, displayDescription: 'Two loans at once', userId: ctx.userId });
+    setTransactionDisplayName({ transactionId: txnId, displayDescription: 'A cheque', userId: ctx.userId });
     setTransactionDisplayName({ transactionId: txnId, displayDescription: null, userId: ctx.userId });
     expect(labelOf(txnId)).toEqual({ text: 'Payment to Boat Loan', source: 'loan' });
   });

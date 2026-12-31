@@ -22,7 +22,7 @@ import {
   isLoanRepayment,
   LOAN_LENT_FIRST_ENTRY_ERROR,
   LOAN_ALREADY_LINKED_ERROR,
-  loanAssignedMessage,
+  loanSavedWords,
 } from '@/lib/warranty/constants';
 
 describe('item kinds (v1.2.2 — Contracts & Coverage)', () => {
@@ -163,7 +163,10 @@ describe('the five kinds against the five applicability gates', () => {
   it('names both refusals and both matching blurbs in one place (MUST-19.11)', () => {
     expect(MATCHING_KIND_ERROR).toBe('Payment matching only applies to loans and bills.');
     expect(INSTALLMENT_KIND_ERROR).toBe('A due-date schedule only applies to bills.');
-    expect(matchingBlurbForKind('loan')).toContain('takes it off the balance');
+    expect(matchingBlurbForKind('loan')).toContain('counts as a payment on this loan');
+    // Only money that goes out is found by name, and on money we lent that is lending more.
+    expect(matchingBlurbForKind('loan', 'lent')).toContain('is added to this loan');
+    expect(matchingBlurbForKind('loan', 'lent')).toContain('Link what they pay back in Transactions');
     expect(matchingBlurbForKind('bill')).toContain('next unpaid installment');
     expect(matchingBlurbForKind('bill')).not.toContain('balance');
     // Both blurbs must keep the budget promise MUST-14.6 requires above the rules table.
@@ -192,8 +195,8 @@ describe('loanSignedDelta (spec BU, ruling P4)', () => {
     expect(isLoanRepayment('lent', 50_000)).toBe(true);
   });
 
-  it('labels are written in the household’s voice and cover every value', () => {
-    expect(LOAN_DIRECTIONS.map((d) => LOAN_DIRECTION_LABELS[d])).toEqual(['Borrowed, we owe them', 'Lent out, they owe us']);
+  it('labels answer “Who owes” and cover every value', () => {
+    expect(LOAN_DIRECTIONS.map((d) => LOAN_DIRECTION_LABELS[d])).toEqual(['We owe', 'They owe us']);
     expect(isLoanDirection('owed')).toBe(true);
     expect(isLoanDirection('lent')).toBe(true);
     expect(isLoanDirection('given')).toBe(false);
@@ -207,43 +210,34 @@ describe('Addendum A refusal wording (rulings A2, A7)', () => {
   });
 });
 
-describe('loanAssignedMessage (Addendum A, ruling A8)', () => {
-  it('says what came off a loan the household owes', () => {
-    expect(
-      loanAssignedMessage({ direction: 'owed', isRepayment: true, appliedCents: 50_000, balanceAfterCents: 150_000 }),
-    ).toBe('Saved. $500.00 came off the balance.');
-  });
+describe('loanSavedWords (v2.3.0)', () => {
+  /** $500.00 paid back on a loan the household owes, which leaves something owing. */
+  const say = (over: Partial<Parameters<typeof loanSavedWords>[0]> = {}) =>
+    loanSavedWords({
+      direction: 'owed',
+      isRepayment: true,
+      amountCents: 50_000,
+      appliedCents: 50_000,
+      owingCents: 150_000,
+      insideBalanceOf: null,
+      day: 'Mar 9',
+      isAhead: false,
+      ...over,
+    });
 
-  it('names the zero when an owed balance lands on it', () => {
-    expect(
-      loanAssignedMessage({ direction: 'owed', isRepayment: true, appliedCents: 50_000, balanceAfterCents: 0 }),
-    ).toBe('Saved. $500.00 came off; the balance is now $0.00.');
-  });
-
-  it('speaks in the other frame for a loan lent out (a repayment coming in)', () => {
-    expect(
-      loanAssignedMessage({ direction: 'lent', isRepayment: true, appliedCents: 50_000, balanceAfterCents: 50_000 }),
-    ).toBe('Saved. $500.00 came off what they owe.');
-  });
-
-  it('reports the balance going up when money went out on an owed loan (a disbursement)', () => {
-    expect(
-      loanAssignedMessage({ direction: 'owed', isRepayment: false, appliedCents: 50_000, balanceAfterCents: 150_000 }),
-    ).toBe('Saved. The balance went up $500.00 (money in).');
-  });
-
-  it('reports what a lent loan grows by when money goes out to them', () => {
-    expect(
-      loanAssignedMessage({ direction: 'lent', isRepayment: false, appliedCents: 50_000, balanceAfterCents: 50_000 }),
-    ).toBe('Saved. $500.00 added to what they owe.');
-  });
-
-  it('is honest when nothing moved', () => {
-    expect(
-      loanAssignedMessage({ direction: 'owed', isRepayment: false, appliedCents: 0, balanceAfterCents: null }),
-    ).toBe('Saved. The balance was unknown, so it did not move.');
-    expect(
-      loanAssignedMessage({ direction: 'owed', isRepayment: true, appliedCents: 0, balanceAfterCents: 0 }),
-    ).toBe('Saved. The balance was already $0.00, so nothing came off.');
+  it.each([
+    ['paid back', {}, 'Saved. $500.00 came off what you owe.'],
+    ['paid back to us', { direction: 'lent' }, 'Saved. $500.00 came off what they owe.'],
+    ['borrowed', { isRepayment: false }, 'Saved. $500.00 was added to what you owe.'],
+    ['lent', { direction: 'lent', isRepayment: false }, 'Saved. $500.00 was added to what they owe.'],
+    ['the last of it', { owingCents: 0 }, 'Saved. $500.00 came off, and the loan is paid off.'],
+    ['more than was owed', { appliedCents: 20_000, owingCents: 0 }, 'Saved. $200.00 of the $500.00 came off, because that was all that was owed. The loan is paid off.'],
+    ['more than was owed then, and more lent since', { appliedCents: 20_000 }, 'Saved. $200.00 of the $500.00 came off, because that was all that was owed.'],
+    ['nothing owed that day', { appliedCents: 0, owingCents: 0 }, 'Saved. Nothing was owed on Mar 9, so nothing came off.'],
+    ['in the balance already', { appliedCents: 0, insideBalanceOf: 'Mar 10' }, 'Saved. It is already in the balance of Mar 10, so what is owed stays the same.'],
+    ['a day to come', { appliedCents: 0, day: 'Apr 2', isAhead: true }, 'Saved. It counts from Apr 2.'],
+    ['no balance', { appliedCents: 0, owingCents: null }, 'Saved. This loan has no balance yet, so nothing moved.'],
+  ] as const)('%s', (_when, over, words) => {
+    expect(say(over)).toBe(words);
   });
 });

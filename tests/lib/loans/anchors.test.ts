@@ -58,6 +58,8 @@ function pay(accountId: number, user: number, date: string, amountCents: number)
 const balanceOf = (itemId: number): number =>
   (current!.sqlite.prepare('select current_balance_cents as b from warranty_items where id = ?').get(itemId) as { b: number }).b;
 
+const noon = (day: string) => new Date(`${day}T17:00:00.000Z`);
+
 const appliedFor = (txnId: number): number =>
   (current!.sqlite.prepare('select applied_cents as a from loan_payments where txn_id = ?').get(txnId) as { a: number }).a;
 
@@ -127,10 +129,8 @@ describe('setLoanAnchor: the one writer', () => {
 });
 
 /**
- * THE WALL, ruling R5. A statement figure already contains every movement up to its date, so a
- * payment dated on or before it must not move the balance a second time. It is recorded with
- * applied_cents = 0 -- the existing "recorded, not moved" convention -- which also makes reversing
- * or deleting it a no-op, so the undo paths needed no change at all.
+ * A balance already holds every movement up to its date, so such a payment does not move what is owed
+ * a second time. applied_cents is 0 only when it is on or before the loan's FIRST balance.
  */
 describe('the wall: movements already inside the confirmed figure', () => {
   it('records a payment dated before the statement without moving the balance', () => {
@@ -161,11 +161,6 @@ describe('the wall: movements already inside the confirmed figure', () => {
     expect(balanceOf(itemId)).toBe(19_900_000);
   });
 
-  /**
-   * This is what the wall buys, and why MUST-13.16 needed no change: removing a walled payment
-   * restores 0, which is a no-op. It retires the old hint that removing an old payment could push
-   * the balance above the statement figure.
-   */
   it('unassigning a walled payment leaves the balance exactly where it was', () => {
     const { itemId, user, accountId } = makeLoan();
     setLoanAnchor({ itemId, asOfDate: '2026-09-01', balanceCents: 20_000_000, source: 'reconcile', actorUserId: user });
@@ -175,38 +170,43 @@ describe('the wall: movements already inside the confirmed figure', () => {
     expect(balanceOf(itemId)).toBe(20_000_000);
   });
 
-  /** A later statement moves the wall forward, so what was live becomes history. */
-  it('moves the wall when a newer statement is confirmed', () => {
+  it('a newer statement holds the payment, which still says what it did on its day', () => {
     const { itemId, user, accountId } = makeLoan();
-    setLoanAnchor({ itemId, asOfDate: '2026-08-01', balanceCents: 20_000_000, source: 'reconcile', actorUserId: user });
+    setLoanAnchor({ itemId, asOfDate: '2026-08-01', balanceCents: 20_000_000, source: 'reconcile', actorUserId: user, at: noon('2026-08-01') });
     const txnId = pay(accountId, user, '2026-08-20', -100_000);
-    assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId });
+    assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId, at: noon('2026-08-20') });
     expect(appliedFor(txnId)).toBe(100_000);
 
-    setLoanAnchor({ itemId, asOfDate: '2026-09-01', balanceCents: 19_900_000, source: 'reconcile', actorUserId: user });
-    expect(appliedFor(txnId)).toBe(0);
+    setLoanAnchor({ itemId, asOfDate: '2026-09-01', balanceCents: 19_900_000, source: 'reconcile', actorUserId: user, at: noon('2026-09-01') });
+    expect(appliedFor(txnId)).toBe(100_000);
     expect(balanceOf(itemId)).toBe(19_900_000);
   });
 });
 
 /**
- * Review A3. A statement typed with the wrong year used to be unrecoverable through the app: the
- * newest as_of_date governs, the table is append-only, and the correct statement is older, so
- * entering it afterwards never wins.
+ * A statement typed with the wrong date can be taken back, and the one before it governs again. The
+ * newest date governs, so entering the right, older statement afterwards would never win.
  */
 describe('withdrawing a statement', () => {
   function withTypo(): { itemId: number; user: number; typoId: number } {
     const { itemId, user } = makeLoan();
-    setLoanAnchor({ itemId, asOfDate: '2026-07-01', balanceCents: 20_000_000, source: 'form', actorUserId: user });
-    setLoanAnchor({ itemId, asOfDate: '2027-06-01', balanceCents: 50_000_000, source: 'reconcile', actorUserId: user });
-    const typoId = listLoanAnchors(itemId).find((row) => row.asOfDate === '2027-06-01')!.id;
+    setLoanAnchor({ itemId, asOfDate: '2026-07-01', balanceCents: 20_000_000, source: 'form', actorUserId: user, at: noon('2026-07-01') });
+    setLoanAnchor({ itemId, asOfDate: '2026-08-01', balanceCents: 50_000_000, source: 'reconcile', actorUserId: user, at: noon('2026-08-02') });
+    const typoId = listLoanAnchors(itemId).find((row) => row.asOfDate === '2026-08-01')!.id;
     return { itemId, user, typoId };
   }
+
+  it('a balance dated ahead does not count until its day', () => {
+    const { itemId, user } = makeLoan();
+    setLoanAnchor({ itemId, asOfDate: '2026-07-01', balanceCents: 20_000_000, source: 'form', actorUserId: user, at: noon('2026-07-01') });
+    setLoanAnchor({ itemId, asOfDate: '2027-06-01', balanceCents: 50_000_000, source: 'reconcile', actorUserId: user, at: noon('2026-07-02') });
+    expect(balanceOf(itemId)).toBe(20_000_000);
+  });
 
   it('puts the balance back to the statement before it', () => {
     const { itemId, user, typoId } = withTypo();
     expect(balanceOf(itemId)).toBe(50_000_000);
-    expect(retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user })).toBe(true);
+    expect(retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user, at: noon('2026-08-02') })).toBe('done');
     expect(balanceOf(itemId)).toBe(20_000_000);
   });
 
@@ -220,31 +220,31 @@ describe('withdrawing a statement', () => {
     expect(anchors.find((row) => row.asOfDate === '2026-07-01')!.retractedAt).toBeNull();
   });
 
-  /** Payments linked after the statement that now governs are replayed over it again. */
+  /** Payments linked after the statement that now governs are counted over it again. */
   it('replays the movements the withdrawn statement had walled off', () => {
     const { itemId, user, accountId } = makeLoan();
-    setLoanAnchor({ itemId, asOfDate: '2026-07-01', balanceCents: 20_000_000, source: 'form', actorUserId: user });
+    setLoanAnchor({ itemId, asOfDate: '2026-07-01', balanceCents: 20_000_000, source: 'form', actorUserId: user, at: noon('2026-07-01') });
     const txnId = pay(accountId, user, '2026-08-15', -100_000);
-    assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId });
+    assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId, at: noon('2026-08-15') });
     expect(balanceOf(itemId)).toBe(19_900_000);
 
-    setLoanAnchor({ itemId, asOfDate: '2027-06-01', balanceCents: 50_000_000, source: 'reconcile', actorUserId: user });
-    const typoId = listLoanAnchors(itemId).find((row) => row.asOfDate === '2027-06-01')!.id;
+    setLoanAnchor({ itemId, asOfDate: '2026-09-01', balanceCents: 50_000_000, source: 'reconcile', actorUserId: user, at: noon('2026-09-01') });
+    const typoId = listLoanAnchors(itemId).find((row) => row.asOfDate === '2026-09-01')!.id;
     expect(balanceOf(itemId)).toBe(50_000_000);
 
-    retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user });
+    retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user, at: noon('2026-09-02') });
     expect(balanceOf(itemId)).toBe(19_900_000);
   });
 
   it('refuses to withdraw the same statement twice', () => {
     const { itemId, user, typoId } = withTypo();
-    expect(retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user })).toBe(true);
-    expect(retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user })).toBe(false);
+    expect(retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user })).toBe('done');
+    expect(retractLoanAnchor({ anchorId: typoId, itemId, actorUserId: user })).toBe('gone');
   });
 
-  it('is false for a statement that does not exist', () => {
+  it('says a statement that does not exist is gone', () => {
     const { itemId } = makeLoan();
-    expect(retractLoanAnchor({ anchorId: 9_999, itemId, actorUserId: null })).toBe(false);
+    expect(retractLoanAnchor({ anchorId: 9_999, itemId, actorUserId: null })).toBe('gone');
   });
 
   // v1.58.1: the anchor must belong to the item the caller is acting on.
@@ -257,7 +257,7 @@ describe('withdrawing a statement', () => {
     const before = balanceOf(itemId);
     const postingsBefore = current!.sqlite.prepare('select count(*) as c from loan_postings where item_id = ?').get(itemId);
 
-    expect(retractLoanAnchor({ anchorId: typoId, itemId: otherItem, actorUserId: user })).toBe(false);
+    expect(retractLoanAnchor({ anchorId: typoId, itemId: otherItem, actorUserId: user })).toBe('gone');
 
     expect(listLoanAnchors(itemId).find((row) => row.id === typoId)!.retractedAt).toBeNull();
     expect(balanceOf(itemId)).toBe(before);

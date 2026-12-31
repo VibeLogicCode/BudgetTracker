@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { applyPaymentMatchers, assignTransactionToLoan, listLoanSummaries, payoffProjection, saveLoanRule, setLoanAnchor } from '@/lib/loans';
+import { applyPaymentMatchers, assignTransactionToLoan, listLoanSummaries, loanHistory, payoffProjection, saveLoanRule, setLoanAnchor } from '@/lib/loans';
 import type { Viewer } from '@/lib/auth/viewer';
 import { todayIso } from '@/lib/dates';
 import { setupLoanTest, type LoanTestContext } from './fixtures';
@@ -187,7 +187,7 @@ describe('owingTodayCents: the one "what we owe" quantity', () => {
     expect(total).toBe(1_500_00);
   });
 
-  it('is owing-today, interest included, once a loan has an estimate', () => {
+  it('is owing-today, interest so far included, on a loan that charges it', () => {
     const itemId = seedLoanFull({ name: 'Mortgage', balanceCents: 30_000_00 });
     ctx.t.sqlite
       .prepare("update warranty_items set interest_rate_bps = 500, interest_rate_basis = 'apr_monthly' where id = ?")
@@ -202,9 +202,9 @@ describe('owingTodayCents: the one "what we owe" quantity', () => {
     });
 
     const row = listLoanSummaries('2026-08-27', HOUSEHOLD_VIEWER).find((loan) => loan.name === 'Mortgage')!;
-    expect(row.interest).not.toBeNull();
-    expect(row.owingTodayCents).toBe(row.interest!.owingCents);
-    expect(row.owingTodayCents!).toBeGreaterThan(30_000_00);
+    expect(row.accruedCents).toBeGreaterThan(0);
+    expect(row.owingTodayCents).toBe(loanHistory(itemId, '2026-08-27', HOUSEHOLD_VIEWER)!.owingCents);
+    expect(row.owingTodayCents! - row.accruedCents).toBeGreaterThan(30_000_00);
   });
 });
 

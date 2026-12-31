@@ -11,10 +11,12 @@ import { readEnv } from '@/lib/env';
 import { quietAccounts } from '@/lib/import/quiet-accounts';
 import { householdInsights } from '@/lib/insights';
 import { loanBalanceChecks } from '@/lib/loan-balance-checks';
+import { loanHistory } from '@/lib/loans';
 import { formatCents } from '@/lib/money';
 import { getUserSettings } from '@/lib/notify/config';
 import { onboardingSteps } from '@/lib/onboarding';
 import { PLACES } from '@/lib/places';
+import { lenderKeepsFigures } from '@/lib/warranty/constants';
 
 /** One thing that needs a person, with the button that deals with it. */
 export interface TodoLine {
@@ -65,7 +67,7 @@ export function homeTodo(input: {
     ...billLines(bills, today),
     ...importLine(viewer, now, tz, today),
     ...findingLines(bills, viewer, today),
-    ...loanLines(today, tz),
+    ...loanLines(viewer, today),
     ...(admin ? backupLine(now, tz, today) : []),
     ...setupLines(admin, now),
   ].slice(0, MOST_LINES);
@@ -166,7 +168,8 @@ function findingLines(bills: BillsRead, viewer: Viewer, today: string): TodoLine
   return [...prices, ...odd].slice(0, MOST_FINDINGS);
 }
 
-function loanLines(today: string, tz: string): TodoLine[] {
+/** Loans whose lender has a figure to check against (ruling R10). Money the household lent has none. */
+function loanLines(viewer: Viewer, today: string): TodoLine[] {
   const since = addMonthsClamped(today, -LOAN_BALANCE_MONTHS);
   const checks = loanBalanceChecks();
   return getDb()
@@ -175,14 +178,17 @@ function loanLines(today: string, tz: string): TodoLine[] {
       name: warrantyItems.name,
       typedAt: warrantyItems.balanceUpdatedAt,
       balanceCents: warrantyItems.currentBalanceCents,
+      direction: warrantyItems.loanDirection,
     })
     .from(warrantyItems)
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
     .where(and(eq(warrantyItemTypes.kind, 'loan'), gt(warrantyItems.currentBalanceCents, 0), lt(warrantyItems.balanceUpdatedAt, today)))
     .orderBy(warrantyItems.balanceUpdatedAt, warrantyItems.id)
     .all()
+    .filter((row) => lenderKeepsFigures(row.direction))
     .map((row) => {
-      const typedOn = localDateOf(row.typedAt as string, tz);
+      // A day, stored as its midnight in UTC: read as a moment it is the day before, west of there.
+      const typedOn = (row.typedAt as string).slice(0, 10);
       const checkedOn = checks.get(row.id) ?? '';
       return { ...row, on: checkedOn > typedOn ? checkedOn : typedOn, verb: checkedOn > typedOn ? 'checked' : 'updated' };
     })
@@ -191,9 +197,9 @@ function loanLines(today: string, tz: string): TodoLine[] {
       id: `loan:${row.id}`,
       kind: 'loan-balance' as const,
       text: `Check the balance of ${row.name}`,
-      sub: `${formatCents(row.balanceCents as number)}, last ${row.verb} ${dayLabel(row.on, today)}`,
+      sub: `${formatCents(loanHistory(row.id, today, viewer)?.owingCents ?? (row.balanceCents as number))}, last ${row.verb} ${dayLabel(row.on, today)}`,
       action: { label: 'Still right', act: 'balance-checked' as const, key: String(row.id) },
-      link: { label: 'Update', href: `${PLACES.bills.href}/${row.id}` },
+      link: { label: 'Check the balance', href: `${PLACES.bills.href}/${row.id}` },
     }));
 }
 

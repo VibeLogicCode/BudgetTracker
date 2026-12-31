@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from '@/lib/zod';
 import { getDb } from '@/db/client';
-import { addRateChange, listRateHistory, rateStartRefusal, setLoanAnchor } from '@/lib/loans';
+import { addRateChange, listRateHistory, moveLoanStart, postDueInterest, rateStartRefusal, setLoanAnchor } from '@/lib/loans';
 import type { InterestBasis } from '@/lib/loans/interest';
 import {
-  billInstallments, users, warrantyItemTypes, warrantyItems, warrantyReceipts } from '@/db/schema';
+  billInstallments, loanPayments, users, warrantyItemTypes, warrantyItems, warrantyReceipts } from '@/db/schema';
 import { ownerScope, type Viewer } from '@/lib/auth/viewer';
 import { nowIso } from '@/lib/clock';
 import { todayIso, isIsoDate } from '@/lib/dates';
@@ -43,7 +43,7 @@ export const MIN_PURCHASE_DATE = '1970-01-01';
 
 export const LIFETIME_WITH_TERM_ERROR =
   'A lifetime warranty has no length. Clear the months or untick Lifetime.';
-export const FUTURE_PURCHASE_DATE_ERROR = 'Purchase date cannot be in the future.';
+export const FUTURE_PURCHASE_DATE_ERROR = 'That date is after today.';
 /** v1.3.0 review fix: billing cycle and amount must be set together, or not at all. */
 export const BILLING_PAIR_ERROR = 'Enter both a billing cycle and an amount, or neither.';
 
@@ -255,9 +255,9 @@ export function warrantyInputSchema(today: string) {
       serial: optionalText(MAX_TEXT_CHARS),
       purchaseDate: z
         .string()
-        .refine(isIsoDate, 'Purchase date must be YYYY-MM-DD')
+        .refine(isIsoDate, 'That is not a day on the calendar.')
         .refine((value) => value <= today, FUTURE_PURCHASE_DATE_ERROR)
-        .refine((value) => value >= MIN_PURCHASE_DATE, 'Purchase date is before 1970-01-01'),
+        .refine((value) => value >= MIN_PURCHASE_DATE, 'That date is too long ago.'),
       // v1.2.2: kind-agnostic wording -- same reasoning as readMonths() in actions.ts. Old
       // text was 'Warranty length must be at least one month.' -- wrong once a
       // Contract/Loan's form legend says 'Term (months)'.
@@ -312,13 +312,13 @@ export function warrantyInputSchema(today: string) {
       // malformed with a message a person can act on, and the writers hold the cross-field rules.
       balanceAsOfDate: z
         .string()
-        .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the as-of date as YYYY-MM-DD.')
+        .refine(isIsoDate, 'That is not a day on the calendar.')
         .nullable()
         .optional(),
-      postingDay: z.number().int().min(1).max(31, 'The posting day must be a day of the month.').nullable().optional(),
+      postingDay: z.number().int().min(1).max(31, 'Interest is added on a day from 1 to 31.').nullable().optional(),
       rateEffectiveFrom: z
         .string()
-        .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the effective-from date as YYYY-MM-DD.')
+        .refine(isIsoDate, 'That is not a day on the calendar.')
         .nullable()
         .optional(),
       statementCsvColumns: z.string().nullable().optional(),
@@ -592,6 +592,7 @@ export function createWarrantyItem(
   assertBalanceAnchorPairing(currentBalanceCents, balanceUpdatedAt);
   assertLoanDirectionMatchesKind(input.typeId, loanDirection);
   assertInterestBasisIsUsable({ interestRateBasis, interestRateBps, principalCents });
+  if (currentBalanceCents !== null) assertBalanceDay(input, at);
   // Checked BEFORE the transaction, like every other kind assertion above: a mismatch writes nothing.
   if (options.firstInstallment !== undefined) {
     if (!installmentsAllowedForKind(kindForTypeId(input.typeId))) throw new Error(INSTALLMENT_KIND_ERROR);
@@ -674,13 +675,36 @@ export function createWarrantyItem(
   }
 }
 
+/**
+ * A balance is for a day the loan was running. Until 2.3.0 this was asked after the item was saved, so
+ * a refusal left a loan behind and saving again made a second one.
+ *
+ * "Today" is the later of two readings, the household's day and the day the caller's own stamp names: one
+ * that stamps midnight UTC is on the previous local day west of Greenwich, and its own date is not wrong.
+ */
+function assertBalanceDay(input: WarrantyInput, at: string): void {
+  const day = input.balanceAsOfDate ?? input.purchaseDate;
+  if (day > [todayIso(new Date(at)), at.slice(0, 10)].sort().at(-1)!) throw new Error('The day of the balance has not come yet.');
+  // A loan made from the money that started it is counted from nothing the day before, so that the money is its first line.
+  if (day < input.purchaseDate && input.balanceAnchorSource !== 'first-entry') throw new Error('The balance is from before the loan started.');
+}
+
 /** What a loan is charged, or null when nobody has said. Interest-free is an answer, whatever the rate box holds. */
 function rateTerms(rateBps: number | null, basis: InterestBasis | null): { rateBps: number; basis: InterestBasis } | null {
   if (basis === 'none') return { rateBps: 0, basis };
   return basis === null || rateBps === null ? null : { rateBps, basis };
 }
 
-/** MUST-3.6: any write that touches purchase_date, months or lifetime recomputes expiry. */
+/** v2.3.0. Turned round under a payment, every repayment on the loan would become borrowing. */
+export const LOAN_DIRECTION_LOCKED_ERROR = 'Who owes cannot change once there are payments on the loan.';
+
+/**
+ * MUST-3.6: any write that touches purchase_date, months or lifetime recomputes expiry.
+ *
+ * v2.3.0. A loan's balance is not one of the things this changes: setLoanAnchor is the only way in for
+ * one, so a form left open can never put an old figure back. Everything else a loan's interest hangs on
+ * is changed here, so the loan is walked again at the end, and nothing is saved when any part refuses.
+ */
 export function updateWarrantyItem(id: number, input: WarrantyInput, at: string = nowIso()): boolean {
   // v1.3.0: same kind check as createWarrantyItem, run before the write.
   const billingCycle = input.billingCycle ?? null;
@@ -688,126 +712,78 @@ export function updateWarrantyItem(id: number, input: WarrantyInput, at: string 
   const principalCents = input.principalCents ?? null;
   const interestRateBps = input.interestRateBps ?? null;
   const postingDay = input.postingDay ?? null;
-  const currentBalanceCents = input.currentBalanceCents ?? null;
-  /*
-    v1.48.0, D3/D5. A balance now arrives with an AS-OF DATE rather than a timestamp, so the
-    MUST-11.8 anchor stamp is derived from it when the caller did not supply one. It keeps its old
-    meaning -- "when did a person last tell us the truth about this balance" -- but it is no longer
-    the moment the form was submitted, which is what made an evening save in one timezone print
-    tomorrow's date on the loan page.
-  */
-  const balanceUpdatedAt =
-    input.balanceUpdatedAt !== undefined
-      ? input.balanceUpdatedAt
-      : currentBalanceCents === null
-        ? null
-        : `${input.balanceAsOfDate ?? input.purchaseDate}T00:00:00.000Z`;
   const interestRateBasis = input.interestRateBasis ?? null;
   const loanDirection = input.loanDirection ?? 'owed';
   assertBillingMatchesKind(input.typeId, billingCycle, billingAmountCents);
-  assertLoanFieldsMatchKind(input.typeId, { principalCents, interestRateBps, currentBalanceCents, balanceUpdatedAt, interestRateBasis });
-  assertBalanceAnchorPairing(currentBalanceCents, balanceUpdatedAt);
+  assertLoanFieldsMatchKind(input.typeId, { principalCents, interestRateBps, currentBalanceCents: null, balanceUpdatedAt: null, interestRateBasis });
   assertLoanDirectionMatchesKind(input.typeId, loanDirection);
   assertInterestBasisIsUsable({ interestRateBasis, interestRateBps, principalCents });
 
-  /*
-    D4, REVERSED from the ledger spec, and the tests are why.
-
-    The spec said the balance field should go read-only once a loan has a statement, so that
-    Reconcile became the only way to move it. That would have removed something the app already
-    documents and pins: editing a loan and typing a new balance writes a fresh anchor, and fix-wave
-    item 4 went to some trouble to make "untouched" mean untouched. The reason given for the clamp
-    was "two paths to one number is how they disagree" -- but the edit path is not an uncontrolled
-    second path once it writes an anchor of its own, which is what it does below.
-
-    So the field stays editable, and a balance typed here becomes a statement like any other.
-  */
-  const existing = getDb()
-    .select({
-      balance: warrantyItems.currentBalanceCents,
-      balanceUpdatedAt: warrantyItems.balanceUpdatedAt,
-      rateBps: warrantyItems.interestRateBps,
-      basis: warrantyItems.interestRateBasis,
-    })
-    .from(warrantyItems)
-    .where(eq(warrantyItems.id, id))
-    .get();
-  const oldRate = existing === undefined ? null : rateTerms(existing.rateBps, existing.basis);
-  const nowRate = rateTerms(interestRateBps, interestRateBasis);
-  const newRate = nowRate !== null && (nowRate.rateBps !== oldRate?.rateBps || nowRate.basis !== oldRate.basis) ? nowRate : null;
-  const rateStart = input.rateEffectiveFrom ?? null;
-  // Before the write below, so a day that is refused leaves the rest of the form unsaved too.
-  const refusal = newRate === null || rateStart === null ? null : rateStartRefusal(id, rateStart);
-  if (refusal !== null) throw new Error(refusal);
-  const result = getDb()
-    .update(warrantyItems)
-    .set({
-      ...input,
-      billingCycle,
-      billingAmountCents,
-      principalCents,
-      interestRateBps,
-      interestRateBasis,
-      currentBalanceCents,
-      balanceUpdatedAt,
-      loanDirection,
-      postingDay,
-      expiryDate: computeExpiryDate(input),
-      updatedAt: at,
-    })
-    .where(eq(warrantyItems.id, id))
-    .run();
-
-  /*
-    R2. A rate that MOVED gets a history row, dated from when it started applying: today unless the
-    form said otherwise. A closed period keeps the rate it was charged at, so correcting a typo in
-    September never restates July, and a variable-rate mortgage is representable without a second
-    table.
-
-    A loan's FIRST rate starts with the loan. One made from a transaction has no rate until somebody
-    adds it, and it was not free until then. What it was charged before, interest-free included, is
-    written down first where nothing did, so the days before a change stay as they were.
-  */
-  /*
-    A6. THE STATEMENT FIRST, then the rate.
-
-    addRateChange ends by posting every closed period, so running it before the anchor existed
-    posted them against the OLD statement at the NEW rate -- and the correction that followed then
-    had to undo work that should never have happened. Writing the balance's statement first means
-    the rate change posts against the figure a person just confirmed.
-  */
-  if (
-    result.changes > 0 &&
-    currentBalanceCents !== null &&
-    existing !== undefined &&
-    existing.balance !== currentBalanceCents
-  ) {
-    try {
-      setLoanAnchor({
-        itemId: id,
-        asOfDate: input.balanceAsOfDate ?? todayIso(new Date(at)),
-        balanceCents: currentBalanceCents,
-        source: 'form',
-        actorUserId: null,
-        at: new Date(at),
-      });
-    } catch (error) {
-      console.error('[loans] could not record the edited balance as a statement for item ' + id, error);
+  return getDb().transaction((tx) => {
+    const existing = tx
+      .select({
+        balance: warrantyItems.currentBalanceCents,
+        rateBps: warrantyItems.interestRateBps,
+        basis: warrantyItems.interestRateBasis,
+        direction: warrantyItems.loanDirection,
+        startedOn: warrantyItems.purchaseDate,
+      })
+      .from(warrantyItems)
+      .where(eq(warrantyItems.id, id))
+      .get();
+    if (existing === undefined) return false;
+    if (existing.direction !== loanDirection && tx.select({ id: loanPayments.id }).from(loanPayments).where(eq(loanPayments.itemId, id)).get() !== undefined) {
+      throw new Error(LOAN_DIRECTION_LOCKED_ERROR);
     }
-  }
+    const oldRate = rateTerms(existing.rateBps, existing.basis);
+    const nowRate = rateTerms(interestRateBps, interestRateBasis);
+    const newRate = nowRate !== null && (nowRate.rateBps !== oldRate?.rateBps || nowRate.basis !== oldRate.basis) ? nowRate : null;
+    const rateStart = input.rateEffectiveFrom ?? null;
+    if (existing.balance !== null) moveLoanStart({ itemId: id, from: existing.startedOn, to: input.purchaseDate });
+    const refusal = newRate === null || rateStart === null ? null : rateStartRefusal(id, rateStart);
+    if (refusal !== null) throw new Error(refusal);
+    tx.update(warrantyItems)
+      .set({
+        ...input,
+        billingCycle,
+        billingAmountCents,
+        principalCents,
+        interestRateBps,
+        interestRateBasis,
+        currentBalanceCents: undefined,
+        balanceUpdatedAt: undefined,
+        loanDirection,
+        postingDay,
+        expiryDate: computeExpiryDate(input),
+        updatedAt: at,
+      })
+      .where(eq(warrantyItems.id, id))
+      .run();
 
-  if (result.changes > 0 && newRate !== null && existing !== undefined) {
+    /*
+      R2. A rate that MOVED gets a history row, dated from when it started applying: today unless the
+      form said otherwise. A closed period keeps the rate it was charged at, so correcting a typo in
+      September never restates July, and a variable-rate mortgage is representable without a second
+      table.
+
+      A loan's FIRST rate starts with the loan unless the form says otherwise. What it was charged
+      before, interest-free included, is written down first where nothing did, so the days before a
+      change stay as they were.
+    */
     const by = { itemId: id, actorUserId: null, at: new Date(at) };
-    const hasHistory = listRateHistory(id).length > 0;
-    // A rate typed as 0% was an answer too, though nothing says how it is charged.
-    const unwritten = hasHistory ? null : (oldRate ?? (existing.rateBps === 0 ? rateTerms(0, 'none') : null));
-    const isFirst = !hasHistory && unwritten === null;
-    const start = rateStart ?? (isFirst ? input.purchaseDate : todayIso(by.at));
-    if (unwritten !== null && start > input.purchaseDate) addRateChange({ ...by, ...unwritten, effectiveFrom: input.purchaseDate });
-    addRateChange({ ...by, ...newRate, effectiveFrom: start });
-  }
-
-  return result.changes > 0;
+    if (newRate !== null) {
+      const hasHistory = listRateHistory(id).length > 0;
+      // A rate typed as 0% was an answer too, though nothing says how it is charged.
+      const unwritten = hasHistory ? null : (oldRate ?? (existing.rateBps === 0 ? rateTerms(0, 'none') : null));
+      const isFirst = !hasHistory && unwritten === null;
+      const start = rateStart ?? (isFirst ? input.purchaseDate : todayIso(by.at));
+      if (unwritten !== null && start > input.purchaseDate) addRateChange({ ...by, ...unwritten, effectiveFrom: input.purchaseDate });
+      addRateChange({ ...by, ...newRate, effectiveFrom: start });
+    } else if (existing.balance !== null) {
+      postDueInterest(id, todayIso(by.at), { at: by.at });
+    }
+    return true;
+  });
 }
 
 /**
@@ -832,18 +808,6 @@ function seedLoanLedger(
   // The borrowed date whenever the balance is simply the amount borrowed, which is the usual case
   // on a new loan; an as-of date when a household is entering a loan part-way through.
   const asOfDate = input.balanceAsOfDate ?? input.purchaseDate;
-  /*
-    Same bound as the reconcile form: a balance cannot be true as of a day that has not happened.
-
-    The later of the two readings of "today" -- the household's local day, and the day the caller's
-    own timestamp names. A caller that stamps midnight UTC is on the previous local day west of
-    Greenwich, and refusing its own date would be an off-by-one about timezones rather than the
-    mistyped year this exists to catch.
-  */
-  const latestAllowed = [todayIso(new Date(at)), at.slice(0, 10)].sort().at(-1)!;
-  if (asOfDate > latestAllowed) {
-    throw new Error('The date a balance is true as of cannot be after today.');
-  }
   try {
     /*
       THE RATE FIRST, then the statement. Both of them post what is due, and the anchor is what

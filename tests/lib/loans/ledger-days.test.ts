@@ -74,15 +74,12 @@ describe('a rate counts from its own day, wherever in the month that is', () => 
   });
 
   /** The interest that was missed while a month closed at the wrong rate. */
-  it('settles a closed month with one correction that does not blame the payments', () => {
+  it('works a closed month out again, with no line for the difference', () => {
     const wrong = { ...base, today: '2026-04-02', rateHistory: [rateFrom('2026-03-20')] };
-    const stored = buildLedger(wrong).duePostings;
-    const put = buildLedger({ ...wrong, stored, rateHistory: [rateFrom('2026-03-06')] });
-    expect(put.dueAdjustment).toMatchObject({ kind: 'adjustment', interestCents: 1_135 - 465 });
-    expect(put.dueAdjustment!.note).toBe('A change recorded after the 2026-04-01 posting. Interest +6.70.');
-    const settled = buildLedger({ ...wrong, stored: [...stored, put.dueAdjustment!], rateHistory: [rateFrom('2026-03-06')] });
-    expect(settled.dueAdjustment).toBeNull();
-    expect(settled.postedBalanceCents).toBe(121_135);
+    const put = buildLedger({ ...wrong, stored: buildLedger(wrong).duePostings, rateHistory: [rateFrom('2026-03-06')] });
+    expect(put.recutFromPeriodStart).toBe('2026-03-05');
+    expect(put.rows.filter((row) => row.kind === 'interest').map((row) => row.interestCents)).toEqual([1_135]);
+    expect(put.postedBalanceCents).toBe(121_135);
   });
 });
 
@@ -96,8 +93,8 @@ describe('the interest of each day', () => {
 
   it('has a line a day from the first money to today, and leaves today open', () => {
     const list = days();
-    expect(list[0]).toEqual({ date: '2026-03-06', paymentCents: null, advanceCents: 200_000, addedCents: null, interestCents: 65, unpostedCents: 65, balanceCents: 200_000 });
-    expect(list.at(-1)).toEqual({ date: '2026-03-21', paymentCents: null, advanceCents: null, addedCents: null, interestCents: null, unpostedCents: 710, balanceCents: 120_000 });
+    expect(list[0]).toEqual({ date: '2026-03-06', paymentCents: null, advanceCents: 200_000, addedCents: null, checkedCents: null, interestCents: 65, unpostedCents: 65, balanceCents: 200_000 });
+    expect(list.at(-1)).toEqual({ date: '2026-03-21', paymentCents: null, advanceCents: null, addedCents: null, checkedCents: null, interestCents: null, unpostedCents: 710, balanceCents: 120_000 });
     expect(list).toHaveLength(16);
     expect(list.find((day) => day.date === '2026-03-11')).toMatchObject({ paymentCents: 80_000, balanceCents: 120_000 });
   });
@@ -120,15 +117,6 @@ describe('the interest of each day', () => {
     expect(days({ today: '2026-04-01' }).at(-1)).toMatchObject({ date: '2026-04-01', addedCents: 1_135, interestCents: null, unpostedCents: 0, balanceCents: 121_135 });
   });
 
-  /** The correction is one line in the entries; the days say which of them it was for. */
-  it('puts what a correction settled on the days it was for', () => {
-    const wrong = { ...base, today: '2026-04-02', rateHistory: [rateFrom('2026-03-20')] };
-    const right = { ...wrong, rateHistory: [rateFrom('2026-03-06')] };
-    const list = days(settled(right, buildLedger(wrong).duePostings));
-    expect(list.find((day) => day.date === '2026-04-01')).toMatchObject({ addedCents: 1_135, balanceCents: 121_135 });
-    expect(list.filter((day) => day.date < '2026-04-01').reduce((sum, day) => sum + (day.interestCents ?? 0), 0)).toBe(1_135);
-  });
-
   it('stops where a loan is paid off, and goes back a year at most', () => {
     const paidOff = days({ movements: [{ date: '2026-03-06', amountCents: 200_000 }, { date: '2026-03-06', amountCents: -200_000 }] });
     expect(paidOff.map((day) => day.date)).toEqual(['2026-03-06']);
@@ -136,9 +124,9 @@ describe('the interest of each day', () => {
     expect(long[0]!.date).toBe('2027-03-01');
   });
 
-  it('never takes off more than is owed', () => {
+  it('never takes off more than is owed that day, interest so far included', () => {
     const list = days({ movements: [{ date: '2026-03-06', amountCents: 200_000 }, { date: '2026-03-11', amountCents: -900_000 }] });
-    expect(list.find((day) => day.date === '2026-03-11')).toMatchObject({ paymentCents: 200_000, balanceCents: 0 });
+    expect(list.find((day) => day.date === '2026-03-11')).toMatchObject({ paymentCents: 200_323, addedCents: 323, unpostedCents: 0, balanceCents: 0 });
   });
 
   it('knows the day the interest is added next', () => {
@@ -147,53 +135,37 @@ describe('the interest of each day', () => {
   });
 });
 
-/** What the nightly posting does: whatever is due is written down, and then it looks again. */
-function settled(input: LedgerInput, stored = input.stored): LedgerInput {
-  const { duePostings, dueAdjustment } = buildLedger({ ...input, stored });
-  return { ...input, stored: [...stored, ...duePostings, ...(dueAdjustment === null ? [] : [dueAdjustment])] };
-}
-
 /** The first rate was dated late, two months closed without interest, and then the day was put right. */
-describe('a correction is settled once', () => {
+describe('a rate dated late and put right', () => {
   const lent = (over: Partial<LedgerInput> = {}): LedgerInput => ({
     ...base,
     startDate: '2026-03-01',
     startBalanceCents: 200_000,
     movements: [{ date: '2026-05-11', amountCents: -80_000 }],
+    today: '2026-05-20',
     ...over,
   });
-  const late = settled(lent({ today: '2026-05-20', rateHistory: [rateFrom('2026-05-12')] }));
+  const late = lent({ rateHistory: [rateFrom('2026-05-12')] });
   const rateHistory = [rateFrom('2026-03-01')];
 
-  it('and every posting after it is what the balance costs, with nothing to put right', () => {
-    let now = settled({ ...late, rateHistory });
-    expect(now.stored.map((row) => [row.kind, row.interestCents])).toEqual([['posting', 0], ['posting', 0], ['adjustment', 4_020]]);
-    for (const today of ['2026-06-01', '2026-06-02', '2026-07-01', '2026-07-02', '2026-08-01']) {
-      const ledger = buildLedger({ ...now, today });
-      expect(ledger.dueAdjustment, today).toBeNull();
-      now = settled({ ...now, today });
-    }
-    const never = settled(lent({ today: '2026-08-01', rateHistory }));
-    expect(buildLedger(now).postedBalanceCents).toBe(buildLedger(never).postedBalanceCents);
-    expect(now.stored.filter((row) => row.periodEnd >= '2026-06-01').map((row) => row.interestCents)).toEqual(never.stored.slice(2).map((row) => row.interestCents));
+  it('gives the same loan as if it had been right all along', () => {
+    const put = buildLedger(lent({ stored: buildLedger(late).duePostings, rateHistory }));
+    expect(put.recutFromPeriodStart).toBe('2026-03-01');
+    expect(put.rows).toEqual(buildLedger(lent({ rateHistory })).rows);
   });
 
-  it('and the page says beforehand what will be posted, on the balance it is worked out from', () => {
-    const now = settled({ ...late, rateHistory });
-    const expected = buildLedger(now).expectedPostingCents;
-    const closed = buildLedger(settled({ ...now, today: '2026-06-01' }));
+  it('says beforehand what will be posted, on the balance it is worked out from', () => {
+    const expected = buildLedger(lent({ rateHistory })).expectedPostingCents;
+    const closed = buildLedger(lent({ rateHistory, today: '2026-06-01' }));
     const posted = closed.rows.filter((row) => row.kind === 'interest').at(-1)!;
     expect(posted.interestCents).toBe(expected);
-    expect(closed.rows.map((row) => row.kind)).toEqual(['opening', 'interest', 'interest', 'adjustment', 'payment', 'interest', 'accrued']);
     // $2,040.20 for ten days of May and $1,240.20 for the rest.
     expect(posted.detail!.averageDailyBalanceCents).toBe(149_826);
   });
 
-  it('and the days add up to what was added', () => {
-    const now = settled({ ...settled({ ...late, rateHistory }), today: '2026-06-01' });
-    const ledger = buildLedger(now, { days: true });
-    const added = now.stored.reduce((sum, row) => sum + row.interestCents, 0);
-    expect(ledger.days.reduce((sum, day) => sum + (day.interestCents ?? 0), 0)).toBe(added);
+  it('has days that add up to what was added', () => {
+    const ledger = buildLedger(lent({ rateHistory, today: '2026-06-01' }), { days: true });
+    expect(ledger.days.reduce((sum, day) => sum + (day.interestCents ?? 0), 0)).toBe(ledger.interestPostedSinceStartCents);
     expect(ledger.days.at(-1)!.balanceCents).toBe(ledger.postedBalanceCents);
   });
 });

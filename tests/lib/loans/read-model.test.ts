@@ -92,14 +92,15 @@ describe('C2: the loan page reads its facts once', () => {
     expect(one * 5).toBeLessThan(all);
   });
 
-  it('returns the ledger and the summary from the same facts', () => {
+  it('returns the history and the summary from the same walk', () => {
     const itemId = interestBearing('Civic');
     const detail = loanDetail(itemId, TODAY, HOUSEHOLD_VIEWER)!;
-    expect(detail.ledger).not.toBeNull();
-    expect(detail.summary.interest!.owingCents).toBe(detail.ledger!.owingCents);
+    expect(detail.history).not.toBeNull();
+    expect(detail.summary.owingTodayCents).toBe(detail.history!.owingCents);
+    expect(detail.summary.accruedCents).toBe(detail.history!.accruedCents);
     // And the same figure the dashboard's own read reports for that loan.
     const summary = listLoanSummaries(TODAY, HOUSEHOLD_VIEWER).find((loan) => loan.itemId === itemId)!;
-    expect(summary.interest!.owingCents).toBe(detail.ledger!.owingCents);
+    expect(summary.owingTodayCents).toBe(detail.history!.owingCents);
   });
 
   it('is null for an item that is not a loan, and for one the viewer cannot see', () => {

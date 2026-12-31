@@ -125,16 +125,17 @@ describe('MUST-13.14 / MUST-13.15: import undo', () => {
 });
 
 describe('MUST-13.11 / MUST-11.16: manual assign', () => {
-  it('allows a second loan on the same transaction and refuses a second link to the same loan', () => {
+  it('moves the transaction to a second loan and refuses a second link to the same loan', () => {
     const car = ctx.seedLoan({ name: 'Car', balanceCents: 2_000_000 });
     const boat = ctx.seedLoan({ name: 'Boat', balanceCents: 500_000 });
     const txnId = ctx.spend('COMBINED PAYMENT', -60_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: car.itemId })).toEqual({ linked: true, appliedCents: 60_000 });
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: car.itemId })).toEqual({ linked: false, appliedCents: 0 });
-    // F7: pin the conflict-skip branch itself, not just its return value — the second
-    // (refused) attempt must not have decremented the balance a second time.
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: car.itemId })).toMatchObject({ linked: true, appliedCents: 60_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: car.itemId })).toMatchObject({ linked: false, appliedCents: 0 });
+    // The refused second attempt must not have moved the balance again.
     expect(ctx.balanceOf(car.itemId)).toBe(1_940_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: boat.itemId })).toEqual({ linked: true, appliedCents: 60_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: boat.itemId })).toMatchObject({ linked: true, appliedCents: 60_000 });
+    expect([ctx.balanceOf(car.itemId), ctx.balanceOf(boat.itemId)]).toEqual([2_000_000, 440_000]);
+    expect(loanLinksForTransactions([txnId]).get(txnId)!.map((link) => link.itemId)).toEqual([boat.itemId]);
   });
 
   it('does not require a negative amount — a disbursement or an adjustment may be recorded', () => {
@@ -148,7 +149,7 @@ describe('F1: sign-aware apply — a disbursement/adjustment INCREMENTS the bala
   it('a positive transaction increments the balance by its full magnitude, with no clamp', () => {
     const { itemId } = ctx.seedLoan({ balanceCents: 20_000_00 });
     const txnId = ctx.spend('LOAN DISBURSEMENT', 600_00);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toEqual({ linked: true, appliedCents: 600_00 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toMatchObject({ linked: true, appliedCents: 600_00 });
     expect(ctx.balanceOf(itemId)).toBe(20_600_00);
   });
 
@@ -164,7 +165,7 @@ describe('F1: sign-aware apply — a disbursement/adjustment INCREMENTS the bala
   it('a clamped payment is unchanged by the sign-aware refactor', () => {
     const { itemId } = ctx.seedLoan({ balanceCents: 30_000 });
     const txnId = ctx.spend('HONDA FIN SVC', -45_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toEqual({ linked: true, appliedCents: 30_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toMatchObject({ linked: true, appliedCents: 30_000 });
     expect(ctx.balanceOf(itemId)).toBe(0);
     expect(unassignTransactionFromLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toBe(true);
     expect(ctx.balanceOf(itemId)).toBe(30_000);
@@ -213,25 +214,33 @@ describe('F2: reverse paths never fabricate a balance out of NULL', () => {
   });
 });
 
-describe('NEW-1 fix-round: reversal clamps at zero instead of crashing past it', () => {
-  it('the exact probe: 10,000 +60,000 disb -> 70,000; -70,000 payment -> 0 clamped; unassign disb does not crash and clamps at 0', () => {
-    const { itemId } = ctx.seedLoan({ balanceCents: 10_000 });
+describe('taking a disbursement off after a payment has spent it', () => {
+  /** A loan with a real first balance, dated before the money moves. */
+  function startedAt(balanceCents: number): number {
+    const { itemId } = ctx.seedLoan({ balanceCents: null });
+    setLoanAnchor({ itemId, asOfDate: '2026-07-31', balanceCents, source: 'form', actorUserId: ctx.userId, at: new Date('2026-07-31T12:00:00.000Z') });
+    return itemId;
+  }
+  const appliedFor = (txnId: number) =>
+    (ctx.t.sqlite.prepare('select applied_cents as a from loan_payments where txn_id = ?').get(txnId) as { a: number }).a;
+
+  it('10,000 +60,000 then -70,000: without the +60,000 the payment takes 10,000 and nothing is owed', () => {
+    const itemId = startedAt(10_000);
     const disbTxn = ctx.spend('HONDA FIN DISBURSEMENT', 60_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: disbTxn, itemId })).toEqual({ linked: true, appliedCents: 60_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: disbTxn, itemId })).toMatchObject({ linked: true, appliedCents: 60_000 });
     expect(ctx.balanceOf(itemId)).toBe(70_000);
 
     const paymentTxn = ctx.spend('HONDA FIN PAYMENT', -70_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: paymentTxn, itemId })).toEqual({ linked: true, appliedCents: 70_000 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: paymentTxn, itemId })).toMatchObject({ linked: true, appliedCents: 70_000 });
     expect(ctx.balanceOf(itemId)).toBe(0);
 
-    // Naively this asks for 0 - 60,000 = -60,000, which used to hit the warranty_items CHECK
-    // and throw a raw SqliteError. It must instead clamp at zero.
     expect(unassignTransactionFromLoan({ viewer: HOUSEHOLD_VIEWER, txnId: disbTxn, itemId })).toBe(true);
     expect(ctx.balanceOf(itemId)).toBe(0);
+    expect(appliedFor(paymentTxn)).toBe(10_000);
   });
 
   it('the same shape inside undoImport completes instead of aborting the whole undo', () => {
-    const { itemId } = ctx.seedLoan({ balanceCents: 10_000 });
+    const itemId = startedAt(10_000);
     saveLoanRule({ itemId, merchantContains: 'HONDA FIN', accountId: null, enabled: true });
 
     const disbRow: CandidateRow = {
@@ -264,15 +273,12 @@ describe('NEW-1 fix-round: reversal clamps at zero instead of crashing past it',
     applyPaymentMatchers(paymentCommit.insertedTransactionIds);
     expect(ctx.balanceOf(itemId)).toBe(0);
 
-    // Undoing the DISBURSEMENT's import: the naive reversal asks for a negative balance. It
-    // must clamp, not throw -- and critically, the undo must still complete and actually
-    // delete the sole disbursement transaction, rather than aborting mid-transaction (a
-    // thrown CHECK violation here would roll back the whole enclosing db.transaction,
-    // including the delete of the transaction itself).
+    // The sole disbursement row is deleted with its import.
     const result = undoImport(disbCommit.importId);
     expect(result.deleted).toBe(1);
     expect(result.loanLinksReversed).toBe(1);
     expect(ctx.balanceOf(itemId)).toBe(0);
+    expect(appliedFor(paymentCommit.insertedTransactionIds[0])).toBe(10_000);
     expect(
       ctx.t.sqlite.prepare('select count(*) as n from transactions where id = ?').get(disbCommit.insertedTransactionIds[0]) as { n: number },
     ).toEqual({ n: 0 });
@@ -286,7 +292,7 @@ describe('NEW-2 fix-round: an unknown balance cannot be moved in either directio
 
     const txnId = ctx.spend('LOAN DISBURSEMENT', 50_000);
     // Recorded (linked: true), but nothing was actually applied -- the balance is unknown.
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toEqual({ linked: true, appliedCents: 0 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toMatchObject({ linked: true, appliedCents: 0 });
     expect(ctx.balanceOf(itemId)).toBeNull();
 
     // A person later anchors the balance -- independent of the assign above.
@@ -303,7 +309,7 @@ describe('NEW-2 fix-round: an unknown balance cannot be moved in either directio
   it('a payment against an unknown balance also records applied_cents = 0', () => {
     const { itemId } = ctx.seedLoan({ balanceCents: null });
     const txnId = ctx.spend('HONDA FIN SVC', -45_000);
-    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toEqual({ linked: true, appliedCents: 0 });
+    expect(assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId })).toMatchObject({ linked: true, appliedCents: 0 });
     expect(ctx.balanceOf(itemId)).toBeNull();
   });
 });
@@ -337,7 +343,7 @@ describe('reversal on a lent loan (spec BU)', () => {
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: repayment, itemId });
     expect(ctx.balanceOf(itemId)).toBe(50_000);
 
-    expect(reverseLoanLinksForTransactions([advance, repayment]).reversed).toBe(2);
+    expect(reverseLoanLinksForTransactions([advance, repayment])).toBe(2);
     expect(ctx.balanceOf(itemId)).toBe(0);
   });
 
@@ -350,12 +356,7 @@ describe('reversal on a lent loan (spec BU)', () => {
   });
 });
 
-/**
- * Review A8. Both reversal paths moved the balance by arithmetic -- `current + restore` -- and
- * neither told the ledger. The postings kept counting a payment that no longer exists, so the
- * column and the ledger disagreed until the 02:00 sweep, which on a machine asleep at 02:00 is
- * never. They now replay the loan the way every other write does, and post afterwards.
- */
+/** A payment taken off or deleted walks the loan again, so the stored months agree at once. */
 describe('a reversal leaves the ledger settled', () => {
   const TODAY = '2026-09-18';
 
@@ -396,22 +397,29 @@ describe('a reversal leaves the ledger settled', () => {
     ).toEqual({ ok: true });
 
     const ledger = loanLedger(itemId, TODAY, HOUSEHOLD_VIEWER)!;
-    expect(ledger.dueAdjustment).toBeNull();
+    expect(ledger.recutFromPeriodStart).toBeNull();
+    expect(ledger.duePostings).toEqual([]);
     expect(ctx.balanceOf(itemId)).toBe(ledger.postedBalanceCents);
   });
 
-  it('names every loan an undo touched, so both get posted', () => {
+  it('walks every loan an undo touched', () => {
     const first = interestBearing();
     const second = interestBearing({ name: 'Truck', balanceCents: 3_000_000, rateBps: 900 });
+    const at = new Date(TODAY + 'T12:00:00.000Z');
 
     const firstTxn = ctx.spend('HONDA FIN SVC', -45_000, { date: '2026-07-15' });
     const secondTxn = ctx.spend('FORD CREDIT', -60_000, { date: '2026-07-20' });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: firstTxn, itemId: first, at: new Date('2026-07-15T12:00:00.000Z') });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId: secondTxn, itemId: second, at: new Date('2026-07-20T12:00:00.000Z') });
 
-    const reversed = reverseLoanLinksForTransactions([firstTxn, secondTxn]);
-    expect(reversed.reversed).toBe(2);
-    expect([...reversed.itemIds].sort((a, b) => a - b)).toEqual([first, second].sort((a, b) => a - b));
+    expect(reverseLoanLinksForTransactions([firstTxn, secondTxn], at)).toBe(2);
+    for (const itemId of [first, second]) {
+      const ledger = loanLedger(itemId, TODAY, HOUSEHOLD_VIEWER)!;
+      expect(ledger.recutFromPeriodStart).toBeNull();
+      expect(ledger.duePostings).toEqual([]);
+      expect(ledger.rows.filter((row) => row.kind === 'payment')).toEqual([]);
+      expect(ctx.balanceOf(itemId)).toBe(ledger.postedBalanceCents);
+    }
   });
 
   it('replays the loan instead of adding the payment back on', () => {
@@ -421,35 +429,34 @@ describe('a reversal leaves the ledger settled', () => {
 
     expect(unassignTransactionFromLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId, at: new Date(TODAY + 'T12:00:00.000Z') })).toBe(true);
     const ledger = loanLedger(itemId, TODAY, HOUSEHOLD_VIEWER)!;
-    expect(ledger.dueAdjustment).toBeNull();
+    expect(ledger.recutFromPeriodStart).toBeNull();
+    expect(ledger.duePostings).toEqual([]);
     expect(ctx.balanceOf(itemId)).toBe(ledger.postedBalanceCents);
   });
 });
 
 /**
- * Review C10. link() replays the whole loan on every row, so a rule matching K transactions replayed
- * K times over a ledger K rows long -- quadratic, on the path an import runs. The rows go in first
- * and the replay happens once.
+ * A rule that matches many transactions walks the loan once: the rows go in first. Walking once per
+ * row is quadratic, on the path an import runs.
  */
 describe('a batch of links replays the loan once', () => {
   /**
-   * How many times the whole ledger was read back while linking `count` transactions. The replay is
-   * the one query that joins loan_payments to transactions, and better-sqlite3 exposes no counter,
-   * so it is counted through the driver's own prepare -- the same hook debt-over-time.test.ts uses.
+   * How many times the loan's movements are read while linking `count` transactions. better-sqlite3
+   * exposes no counter, so it is counted through the driver's own prepare.
    */
-  function replays(count: number): number {
+  function reads(merchant: string, count: number): number {
     const { itemId } = ctx.seedLoan({ balanceCents: 50_000_000 });
-    saveLoanRule({ itemId, merchantContains: 'HONDA FIN', accountId: null, enabled: true });
+    saveLoanRule({ itemId, merchantContains: merchant, accountId: null, enabled: true });
     const txnIds: number[] = [];
     for (let index = 0; index < count; index += 1) {
       const day = String((index % 28) + 1).padStart(2, '0');
-      txnIds.push(ctx.spend('HONDA FIN SVC', -45_000, { date: `2026-08-${day}` }));
+      txnIds.push(ctx.spend(merchant, -45_000, { date: `2026-08-${day}` }));
     }
 
     let seen = 0;
     const original = ctx.t.sqlite.prepare.bind(ctx.t.sqlite);
     const spy = vi.spyOn(ctx.t.sqlite, 'prepare').mockImplementation(((text: string) => {
-      if (/select "loan_payments"\."id"[\s\S]*from "loan_payments" inner join "transactions"/.test(text)) seen += 1;
+      if (/"loan_payments"\."after_balance" from "loan_payments" inner join "transactions"/.test(text)) seen += 1;
       return original(text);
     }) as typeof ctx.t.sqlite.prepare);
     expect(applyPaymentMatchers(txnIds, new Date('2026-09-01T12:00:00.000Z'))).toBe(count);
@@ -457,7 +464,9 @@ describe('a batch of links replays the loan once', () => {
     return seen;
   }
 
-  it('reads the ledger back once for fifty rows, not fifty times', () => {
-    expect(replays(50)).toBe(1);
+  it('reads the movements as often for fifty rows as for one', () => {
+    const one = reads('ALPHA FINANCE', 1);
+    expect(one).toBeGreaterThan(0);
+    expect(reads('BRAVO FINANCE', 50)).toBe(one);
   });
 });

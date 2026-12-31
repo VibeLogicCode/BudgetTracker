@@ -236,9 +236,7 @@ export function runNightlyJob(at: Date = new Date()): NightlyJobResult {
     // gets its own catch-up at the next boot.
     if (!isRestorePending()) {
       const swept = postAllDueInterest(todayIso(at), at);
-      if (swept.posted > 0 || swept.adjusted > 0) {
-        console.log(`[loans] posted ${swept.posted} period(s) and ${swept.adjusted} adjustment(s) across ${swept.items} loan(s)`);
-      }
+      if (swept.posted > 0) console.log(`[loans] posted ${swept.posted} period(s) across ${swept.items} loan(s)`);
       if (swept.failed > 0) console.error(`[loans] ${swept.failed} loan(s) could not be posted; see the errors above`);
     }
   } catch (error) {

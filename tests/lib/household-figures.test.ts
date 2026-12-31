@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { recomputeLoanBalance } from '@/lib/loans';
-import { expectFiguresAsBefore, HOUSEHOLD_NOW, HOUSEHOLD_PEOPLE, openHousehold, type HouseholdWho, type OpenHousehold } from '../helpers/household-2-0-1';
+import { postAllDueInterest } from '@/lib/loans';
+import { expectFiguresAsBefore, HOUSEHOLD_NOW, HOUSEHOLD_TODAY, HOUSEHOLD_PEOPLE, openHousehold, type HouseholdWho, type OpenHousehold } from '../helpers/household-2-0-1';
 
 /**
  * A household that never puts part of a purchase on a loan reads the same figures as before,
@@ -28,10 +28,17 @@ describe('a household from 2.0.1, opened by this version', () => {
   it('works every loan out again to the balance it has', () => {
     const balances = () =>
       household.sqlite.prepare('select id, current_balance_cents as cents from warranty_items where current_balance_cents is not null order by id').all() as { id: number; cents: number }[];
-    const applied = () => household.sqlite.prepare('select txn_id, item_id, amount_cents, applied_cents from loan_payments order by id').all();
+    const applied = () =>
+      household.sqlite
+        .prepare('select p.txn_id, p.item_id, p.amount_cents, p.applied_cents, t.date from loan_payments p join transactions t on t.id = p.txn_id order by p.id')
+        .all() as { item_id: number; amount_cents: number; applied_cents: number; date: string }[];
     const before = { balances: balances(), applied: applied() };
     expect(before.balances).toHaveLength(7);
-    for (const { id } of before.balances) recomputeLoanBalance(id);
-    expect({ balances: balances(), applied: applied() }).toEqual(before);
+    postAllDueInterest(HOUSEHOLD_TODAY);
+    expect(balances()).toEqual(before.balances);
+    // The car loan's 2025 payments say what they did on their day, though the year-end balance holds them.
+    const hidden = (row: (typeof before.applied)[number]) => row.item_id === 1 && row.date < '2026-01-01';
+    expect(before.applied.filter(hidden).map((row) => row.applied_cents)).toEqual(Array(12).fill(0));
+    expect(applied()).toEqual(before.applied.map((row) => (hidden(row) ? { ...row, applied_cents: row.amount_cents } : row)));
   });
 });

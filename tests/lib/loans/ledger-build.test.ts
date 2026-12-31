@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildLedger, LedgerRangeError, type LedgerInput, type StoredPosting } from '@/lib/loans/ledger';
+import { buildLedger, LedgerRangeError, type LedgerInput } from '@/lib/loans/ledger';
 
 /**
  * The whole ledger, from facts (ledger spec §6–§7).
@@ -50,7 +50,7 @@ describe('buildLedger: the worked example (A8)', () => {
     const first = buildLedger(base);
     const second = buildLedger({ ...base, stored: first.duePostings });
     expect(second.duePostings).toEqual([]);
-    expect(second.dueAdjustment).toBeNull();
+    expect(second.recutFromPeriodStart).toBeNull();
     expect(second.postedBalanceCents).toBe(1_016_736);
     expect(second.owingCents).toBe(1_021_537);
     expect(second.rows.map((row) => row.kind)).toEqual(['opening', 'interest', 'interest', 'accrued']);
@@ -100,9 +100,9 @@ describe('buildLedger: payments', () => {
     }
   });
 
-  it('says on the payment what it covered, and nothing about payments on the interest', () => {
+  it('keeps what a payment covered off its name, and says nothing about payments on the interest', () => {
     const ledger = buildLedger({ ...paid, today: '2026-08-20', movements: [...paid.movements, { date: '2026-08-05', amountCents: -20_000 }] });
-    expect(ledger.rows.filter((row) => row.kind === 'payment').map((row) => row.description)).toEqual(['Payment', 'Payment. 60.48 covered interest.']);
+    expect(ledger.rows.filter((row) => row.kind === 'payment').map((row) => row.description)).toEqual(['Payment', 'Payment']);
     expect(ledger.rows.find((row) => row.kind === 'interest')!.description).toBe('Interest posted');
   });
 
@@ -128,66 +128,32 @@ describe('buildLedger: payments', () => {
   });
 });
 
-describe('buildLedger: corrections (K1–K3)', () => {
+/** Until 2.3.0 a payment found late could leave a correction line. The months it changed are worked out again instead. */
+describe('buildLedger: a payment recorded late', () => {
   const movements = [{ date: '2026-08-10', amountCents: -500_000 }];
+  const stored = buildLedger(base).duePostings;
 
-  function withLatePayment(): { stored: StoredPosting[]; late: ReturnType<typeof buildLedger> } {
-    const stored = buildLedger(base).duePostings;
-    return { stored, late: buildLedger({ ...base, stored, movements }) };
-  }
-
-  it('does not reopen a closed period', () => {
-    const { late } = withLatePayment();
-    expect(late.duePostings).toEqual([]);
+  it('names the month to redo from, and none before it', () => {
+    expect(buildLedger({ ...base, stored, movements }).recutFromPeriodStart).toBe('2026-08-01');
   });
 
-  it('proposes one adjustment, dated today, naming what was recorded late', () => {
-    const { late } = withLatePayment();
-    expect(late.dueAdjustment).not.toBeNull();
-    expect(late.dueAdjustment!.kind).toBe('adjustment');
-    expect(late.dueAdjustment!.periodEnd).toBe('2026-09-18');
-    expect(late.dueAdjustment!.note).toContain('2026-08-10');
-    expect(late.dueAdjustment!.note).toContain('2026-09-01');
-  });
-
-  /** The point of the adjustment: after it, the ledger equals a from-scratch recomputation. */
-  it('brings the balance back to what the facts alone say', () => {
-    const { stored, late } = withLatePayment();
-    const settled = buildLedger({ ...base, stored: [...stored, late.dueAdjustment!], movements });
+  it('shows the figures the facts give before anything is written down again', () => {
+    const late = buildLedger({ ...base, stored, movements });
     const truth = buildLedger({ ...base, movements });
-    expect(settled.dueAdjustment).toBeNull();
-    expect(settled.postedBalanceCents).toBe(truth.postedBalanceCents);
-    expect(settled.owingCents).toBe(truth.owingCents);
+    expect(late.rows).toEqual(truth.rows);
+    expect(late.owingCents).toBe(truth.owingCents);
   });
 
-  it('shows the adjustment as its own row once it is stored', () => {
-    const { stored, late } = withLatePayment();
-    const settled = buildLedger({ ...base, stored: [...stored, late.dueAdjustment!], movements });
-    const row = settled.rows.find((entry) => entry.kind === 'adjustment')!;
-    expect(row.date).toBe('2026-09-18');
-    expect(row.interestCents).toBe(late.dueAdjustment!.interestCents);
+  it('is undone the same way when the payment goes away', () => {
+    const withIt = buildLedger({ ...base, movements }).duePostings;
+    const undone = buildLedger({ ...base, stored: withIt });
+    expect(undone.recutFromPeriodStart).toBe('2026-08-01');
+    expect(undone.postedBalanceCents).toBe(buildLedger(base).postedBalanceCents);
   });
 
-  /** K3: undoing the late payment reverses the correction with another row, never a delete. */
-  it('proposes a reversing adjustment when the late movement goes away', () => {
-    const { stored, late } = withLatePayment();
-    const settled = [...stored, late.dueAdjustment!];
-    const undone = buildLedger({ ...base, stored: settled, movements: [] });
-    expect(undone.dueAdjustment).not.toBeNull();
-    expect(undone.dueAdjustment!.interestCents).toBe(-late.dueAdjustment!.interestCents);
-    const afterUndo = buildLedger({ ...base, stored: [...settled, undone.dueAdjustment!], movements: [] });
-    expect(afterUndo.dueAdjustment).toBeNull();
-    expect(afterUndo.postedBalanceCents).toBe(buildLedger(base).postedBalanceCents);
-  });
-
-  it('proposes nothing when the stored rows already agree', () => {
-    const stored = buildLedger(base).duePostings;
-    expect(buildLedger({ ...base, stored }).dueAdjustment).toBeNull();
-  });
-
-  /** Nothing stored yet means nothing to correct: the periods simply post for the first time. */
-  it('never proposes an adjustment before anything has been posted', () => {
-    expect(buildLedger({ ...base, movements }).dueAdjustment).toBeNull();
+  it('has nothing to redo when the stored rows already agree', () => {
+    expect(buildLedger({ ...base, stored }).recutFromPeriodStart).toBeNull();
+    expect(buildLedger({ ...base, movements }).recutFromPeriodStart).toBeNull();
   });
 });
 
@@ -286,13 +252,6 @@ describe('paid to date carries arrears and counts the open period (B3, B4)', () 
       buildLedger({ ...base, today, movements: [{ date: '2026-07-20', amountCents: -50_000 }] }).rows.find((row) => row.kind === 'payment')!.detail
         ?.paidToInterestCents;
     expect(['2026-07-20', '2026-07-31', '2026-08-01', '2026-08-15'].map(on)).toEqual([10_000, 10_000, 10_000, 10_000]);
-  });
-
-  it('counts a correction as interest that was added', () => {
-    const stored = buildLedger({ ...base, today: '2026-07-10' }).duePostings;
-    const correction = { ...stored[0]!, kind: 'adjustment' as const, periodEnd: '2026-07-10', interestCents: -4_000, paymentsCents: 0, advancesCents: 0, note: 'A change' };
-    const ledger = buildLedger({ ...base, today: '2026-07-20', stored: [...stored, correction], movements: [{ date: '2026-07-15', amountCents: -50_000 }] });
-    expect(ledger.interestPaidToDateCents).toBe(6_000);
   });
 
   it('counts a payment made in the open period', () => {

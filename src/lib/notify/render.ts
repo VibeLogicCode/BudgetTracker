@@ -99,7 +99,7 @@ export type RenderInput =
     }
   | {
       event: 'loan_interest_posted';
-      loans: { name: string; interestCents: number; balanceCents: number; adjusted: boolean }[];
+      loans: { name: string; interestCents: number; balanceCents: number }[];
       more: number;
     }
   | {
@@ -900,9 +900,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
     }
     case 'loan_interest_posted': {
       const lines = input.loans.map(
-        (loan) =>
-          `${truncateText(loan.name, NAME_MAX)}: ${loan.adjusted ? 'adjusted by ' : ''}${formatCents(loan.interestCents)}` +
-          ` (balance ${formatCents(loan.balanceCents)})`,
+        (loan) => `${truncateText(loan.name, NAME_MAX)}: ${formatCents(loan.interestCents)} (balance ${formatCents(loan.balanceCents)})`,
       );
       return {
         subject:
@@ -941,7 +939,7 @@ export function renderEvent(input: RenderInput): { subject: string; body: string
           ...lines,
           ...more(input.more),
           '',
-          'Open the loan and use Update balance. Until then its figures are an estimate on top of an old one.',
+          'Open the loan and choose Check the balance. Until then its figures are an estimate on top of an old one.',
         ].join('\n'),
       };
     }

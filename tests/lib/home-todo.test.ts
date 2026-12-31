@@ -8,6 +8,8 @@ import { nowIso } from '@/lib/clock';
 import { homeTodo, type TodoLine } from '@/lib/home-todo';
 import { dismissInsight } from '@/lib/insight-dismissals';
 import { setLoanBalanceCheck } from '@/lib/loan-balance-checks';
+import { addRateChange, loanDetail, setLoanAnchor } from '@/lib/loans';
+import { formatCents } from '@/lib/money';
 import { PLACES } from '@/lib/places';
 import { SETTING_BACKUP_LAST_FAILURE_AT, SETTING_BACKUP_LAST_FAILURE_REASON, setSetting } from '@/lib/settings';
 import { insertTestAccount } from '../helpers/db';
@@ -147,7 +149,7 @@ describe('the to-do list on Home', () => {
     s.item({ name: 'Home mortgage', kind: 'loan', balanceCents: 36_000_000, balanceAt: '2026-09-12T12:00:00.000Z' });
     s.item({ name: 'Paid off', kind: 'loan', balanceCents: 0, balanceAt: '2025-09-09T12:00:00.000Z' });
     expect(todo()).toEqual([
-      { id: `loan:${old}`, kind: 'loan-balance', text: 'Check the balance of Car loan', sub: '$9,000.00, last updated Sep 9', action: { label: 'Still right', act: 'balance-checked', key: String(old) }, link: { label: 'Update', href: `${PLACES.bills.href}/${old}` } },
+      { id: `loan:${old}`, kind: 'loan-balance', text: 'Check the balance of Car loan', sub: '$9,000.00, last updated Sep 9', action: { label: 'Still right', act: 'balance-checked', key: String(old) }, link: { label: 'Check the balance', href: `${PLACES.bills.href}/${old}` } },
     ]);
     const before = s.db.all(sql`select * from warranty_items`);
     expect(setLoanBalanceCheck({ itemId: old, on: '2026-12-10', checked: true })).toBe(true);
@@ -161,6 +163,25 @@ describe('the to-do list on Home', () => {
     expect(todo()).toMatchObject([{ id: `loan:${old}`, sub: '$9,000.00, last updated Sep 9' }]);
     // Nothing about the loan itself moved.
     expect(s.db.all(sql`select * from warranty_items`)).toEqual(before);
+  });
+
+  it('says the day of the balance itself, and does not ask about money we lent', () => {
+    settledHousehold();
+    // Stored at midnight UTC, which is still the day before in this household.
+    s.item({ name: 'Car loan', kind: 'loan', balanceCents: 900000, balanceAt: '2026-08-15T00:00:00.000Z' });
+    s.item({ name: 'Lent to Riley', kind: 'loan', direction: 'lent', balanceCents: 40000, balanceAt: '2026-08-15T00:00:00.000Z' });
+    expect(todo().map((line) => [line.text, line.sub])).toEqual([['Check the balance of Car loan', '$9,000.00, last updated Aug 15']]);
+  });
+
+  it('says what is owed today, as the loan page does', () => {
+    settledHousehold();
+    const id = s.item({ name: 'Car loan', kind: 'loan', balanceCents: 900000, balanceAt: '2026-08-15T00:00:00.000Z' });
+    s.db.run(sql`update warranty_items set purchase_date = '2026-08-01', interest_rate_bps = 1000, interest_rate_basis = 'apr_monthly' where id = ${id}`);
+    addRateChange({ itemId: id, effectiveFrom: '2026-08-15', rateBps: 1000, basis: 'apr_monthly', actorUserId: null, at: NOW });
+    setLoanAnchor({ itemId: id, asOfDate: '2026-08-15', balanceCents: 900000, source: 'form', actorUserId: null, at: NOW });
+    const owing = loanDetail(id, '2026-12-10', s.household)!.summary.owingTodayCents!;
+    expect(owing).toBeGreaterThan(900000);
+    expect(todo()).toMatchObject([{ id: `loan:${id}`, sub: `${formatCents(owing)}, last updated Aug 15` }]);
   });
 
   it('tells an admin, and only an admin, when backups fail or are a week old', () => {

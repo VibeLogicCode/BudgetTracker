@@ -116,24 +116,24 @@ export function loanMoneyIsSpending(direction: LoanDirection, amountCents: numbe
   return direction === 'owed' && amountCents < 0;
 }
 
+/** Has the other side figures of its own to check against? Money the household lent is followed here alone. */
+export const lenderKeepsFigures = (direction: LoanDirection): boolean => direction === 'owed';
+
+/** Who or what a loan is with, for a sentence: "Loan to Riley" and "Loan from Sam" are with Riley and Sam. */
+const otherSide = (loanName: string): string => /^loan (?:to|from) (.+)$/i.exec(loanName.trim())?.[1] ?? loanName;
+
 /** The name the app gives a transaction that is on a loan in full, told from the household's side. */
 export function loanTransactionName(direction: LoanDirection, loanName: string, amountCents: number): string {
   const repayment = isLoanRepayment(direction, amountCents);
-  if (direction === 'lent') return repayment ? `Repayment from ${loanName}` : `Loan to ${loanName}`;
-  return repayment ? `Payment to ${loanName}` : `Loan from ${loanName}`;
+  const other = otherSide(loanName);
+  if (direction === 'lent') return repayment ? `Repayment from ${other}` : `Loan to ${other}`;
+  return repayment ? `Payment to ${other}` : `Borrowed from ${other}`;
 }
 
-/**
- * Plain-language, in the voice of the household. Used by both item forms and the detail row.
- *
- * A ruling (2026-08-28): the words must make obvious, on their own, what was lent out and
- * what was borrowed -- 'We owe this' / 'Owed to us' read as a matched pair only when set side
- * by side, and out of that context ("Direction: Owed to us") neither one says which way the
- * money moves without the reader stopping to work it out.
- */
+/** The two answers to "Who owes", in the forms and in the transaction panel. */
 export const LOAN_DIRECTION_LABELS: Record<LoanDirection, string> = {
-  owed: 'Borrowed, we owe them',
-  lent: 'Lent out, they owe us',
+  owed: 'We owe',
+  lent: 'They owe us',
 };
 
 /**
@@ -282,57 +282,32 @@ export const LOAN_ALREADY_LINKED_ERROR = 'That transaction is already assigned t
 export const LOAN_TYPE_UNAVAILABLE_ERROR = 'Could not add that loan. Add it from Bills & loans instead.';
 
 /**
- * Addendum A, ruling A8. The wording 3efb23f wrote inline in assignToLoanAction, extracted so the
- * create-a-loan path says the same sentences instead of a second copy of them (MUST-19.11).
- *
- * `balanceAfterCents` is the balance to report AFTER the move: null means unknown (never
- * anchored), 0 means it is zero. The two callers arrive at it differently, which is exactly why
- * this stays a shared function rather than two copies of the same sentences --
- * assignToLoanAction READS IT BACK from the item post-move (falling back to 0 when the item
- * itself cannot be read back at all, not to null -- a missing item is not the same fact as an
- * unanchored balance), while createLoanFromTransaction COMPUTES it directly from the seed and
- * `appliedCents` it already holds, since the item it just created is not re-read.
- *
- * `isRepayment` is an explicit INPUT, not something this function re-derives: `appliedCents` is
- * unsigned (see `link()`'s docblock), so a verdict computed from it here would be a second,
- * weaker copy of the sign logic `isLoanRepayment` already owns -- exactly the drift ruling A8
- * exists to prevent. Both callers pass `isLoanRepayment(direction, txn.amountCents)`.
+ * What a transaction did to a loan, in one line, for every way of putting it there. `amountCents` is
+ * what of it is on the loan and `appliedCents` what that moved, both unsigned; `owingCents` is
+ * everything owed now, or null when nobody gave the loan a balance. The days are in words already.
  */
-export function loanAssignedMessage(input: {
+export function loanSavedWords(input: {
   direction: LoanDirection;
   isRepayment: boolean;
+  amountCents: number;
   appliedCents: number;
-  balanceAfterCents: number | null;
+  owingCents: number | null;
+  insideBalanceOf: string | null;
+  day: string;
+  isAhead: boolean;
 }): string {
-  if (input.appliedCents === 0) {
-    return input.balanceAfterCents === null
-      ? 'Saved. The balance was unknown, so it did not move.'
-      : 'Saved. The balance was already $0.00, so nothing came off.';
-  }
+  if (input.owingCents === null) return 'Saved. This loan has no balance yet, so nothing moved.';
+  if (input.isAhead) return `Saved. It counts from ${input.day}.`;
+  if (input.insideBalanceOf !== null) return `Saved. It is already in the balance of ${input.insideBalanceOf}, so what is owed stays the same.`;
+  const owed = input.direction === 'owed' ? 'what you owe' : 'what they owe';
   const amount = formatCents(input.appliedCents);
-  if (input.isRepayment) {
-    if (input.direction !== 'owed') return `Saved. ${amount} came off what they owe.`;
-    if (input.balanceAfterCents === 0) return `Saved. ${amount} came off; the balance is now $0.00.`;
-    return `Saved. ${amount} came off the balance.`;
+  if (!input.isRepayment) return `Saved. ${amount} was added to ${owed}.`;
+  if (input.appliedCents === 0) return `Saved. Nothing was owed on ${input.day}, so nothing came off.`;
+  const cleared = input.owingCents === 0;
+  if (input.appliedCents < input.amountCents) {
+    return `Saved. ${amount} of the ${formatCents(input.amountCents)} came off, because that was all that was owed.${cleared ? ' The loan is paid off.' : ''}`;
   }
-  if (input.direction !== 'owed') return `Saved. ${amount} added to what they owe.`;
-  return `Saved. The balance went up ${amount} (money in).`;
-}
-
-/**
- * Item 6 (v1.21.0 backlog): surfaced only when a repayment applied LESS than its own magnitude --
- * it was clamped against the outstanding balance at the moment it was linked. This does not mean
- * the loan is wrong: a payment that genuinely exceeds what's left (the loan is nearly paid off, or
- * this is a real overpayment) clamps for an entirely ordinary reason. It is shown because the
- * OTHER cause -- a repayment linked before the growth that justifies it -- looks identical from
- * this one assign alone. link() replays in true date order, so linking the missing growth
- * afterward fixes it.
- */
-export function loanClampWarning(magnitudeCents: number, appliedCents: number): string {
-  return (
-    `Only ${formatCents(appliedCents)} of this ${formatCents(magnitudeCents)} came off, because that was all the loan owed then. ` +
-    'If a charge that came first is missing from the loan, make it part of the loan too.'
-  );
+  return cleared ? `Saved. ${amount} came off, and the loan is paid off.` : `Saved. ${amount} came off ${owed}.`;
 }
 
 /**
@@ -344,15 +319,19 @@ export function loanClampWarning(magnitudeCents: number, appliedCents: number): 
  * the other three fall through to the loan sentence rather than inventing a fourth string for a
  * screen nobody can reach.
  */
-export function matchingBlurbForKind(kind: ItemKind): string {
+export function matchingBlurbForKind(kind: ItemKind, direction: LoanDirection = 'owed'): string {
   if (kind === 'bill') {
     return (
       "When a transaction's merchant contains this text, the app marks the next unpaid installment on this bill " +
       'as paid and records which transaction paid it. The payment still counts in your budget and in your reports.'
     );
   }
+  // Only money that goes out is found by name, and on money the household lent that is lending more.
+  if (!lenderKeepsFigures(direction)) {
+    return 'Money that goes out to a name containing this text is added to this loan. Link what they pay back in Transactions.';
+  }
   return (
-    "When a transaction's merchant contains this text, the app treats it as a payment on this loan and takes it " +
-    'off the balance. The payment still counts in your budget and in your reports.'
+    'Money that goes out to a name containing this text counts as a payment on this loan. It still counts in your ' +
+    'budget and in your reports.'
   );
 }

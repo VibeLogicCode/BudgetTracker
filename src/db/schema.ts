@@ -1048,6 +1048,11 @@ export const loanAnchors = sqliteTable(
      * through the app, because a later correction always has an earlier date and never wins.
      */
     retractedAt: text('retracted_at'),
+    /**
+     * v2.3.0, drizzle/0037_loan_history.sql. What a bank shows: without the interest since it was last
+     * added, which goes on building up. False means the figure is all that was owed that day.
+     */
+    leavesOutInterest: integer('leaves_out_interest', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [index('loan_anchors_item_idx').on(t.itemId, t.asOfDate, t.id)],
 );
@@ -1502,6 +1507,8 @@ export const loanPayments = sqliteTable(
     appliedCents: integer('applied_cents').notNull(),
     source: text('source', { enum: ['rule', 'manual'] }).notNull(),
     createdAt: text('created_at').notNull(),
+    /** v2.3.0, drizzle/0037_loan_history.sql. It came after the balance given for the same day, so it is not in it. */
+    afterBalance: integer('after_balance', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
     uniqueIndex('loan_payments_txn_item_uq').on(t.txnId, t.itemId),

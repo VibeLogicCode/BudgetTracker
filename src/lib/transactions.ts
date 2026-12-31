@@ -24,7 +24,6 @@ import {
   applyPaymentMatchers,
   assignTransactionToLoan,
   reverseInstallmentLinksForTransactions,
-  catchUpLoans,
   reverseLoanLinksForTransactions,
 } from '@/lib/loans';
 import { untrain } from '@/lib/categorize/bayes';
@@ -1249,8 +1248,7 @@ export function deleteTransaction(input: {
       : null;
   const timestamp = nowIso(input.at);
 
-  const touchedLoans: number[] = [];
-  const result = db.transaction(() => {
+  return db.transaction(() => {
     // D5, while candidate_txn_id still points here: the delete's ON DELETE SET NULL clears it next.
     reopenSetAsideFor([input.txnId]);
     // The tombstone. Keyed as commitImport keys the row; a row with neither key (none is written
@@ -1279,7 +1277,7 @@ export function deleteTransaction(input: {
       purchase from a store that asks taught nothing, and neither did being split into parts.
     */
     if (row.trainedCategoryId !== null) untrain(tokenize(row.normalizedMerchant), row.trainedCategoryId);
-    touchedLoans.push(...reverseLoanLinksForTransactions([input.txnId]).itemIds);
+    reverseLoanLinksForTransactions([input.txnId], input.at);
     reverseInstallmentLinksForTransactions([input.txnId]);
     db.delete(transactions).where(eq(transactions.id, input.txnId)).run();
     appendAudit({
@@ -1294,9 +1292,4 @@ export function deleteTransaction(input: {
     });
     return { ok: true } as const;
   });
-
-  // A8: after the commit, because the postings this delete invalidated describe a payment that is
-  // only now actually gone -- and a posting failure must not take the delete down with it.
-  catchUpLoans(touchedLoans, input.at ?? new Date());
-  return result;
 }

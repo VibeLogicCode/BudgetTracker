@@ -145,19 +145,8 @@ describe('postDueInterest: payments (P4)', () => {
   });
 
   /**
-   * K2, rewritten 2026-09-20 (THE RE-CUT). This used to assert the opposite: that a payment landing
-   * in a closed period left the period alone and wrote one dated correction, on the argument that a
-   * lender does not restate a statement it has already sent.
-   *
-   * That holds for a payment imported a few days late. It did not survive a household entering a
-   * year of payments by hand. Every posting after the first back-dated one had charged interest on
-   * a balance that was not reduced yet, so the ledger showed a charge no reader could reproduce
-   * from the balance printed beside it, with the whole difference swept into correction rows at the
-   * bottom -- and each correction re-listed every earlier payment while carrying only its own
-   * increment. The totals were right to the penny; the page was unreadable.
-   *
-   * Rows the app worked out itself are not a statement. They are re-cut. A confirmed statement is
-   * still untouchable, which is what the next test pins.
+   * A month the app worked out is redone when a payment lands in it, so the charge can be checked
+   * against the balance printed beside it. No correction row is written.
    */
   it('a payment linked into a closed period re-cuts that period instead of correcting it', () => {
     const itemId = seedInterestLoan();
@@ -173,7 +162,8 @@ describe('postDueInterest: payments (P4)', () => {
     expect(rows[1]!.interest_cents).toBeLessThan(rows[0]!.interest_cents);
 
     const ledger = loanLedger(itemId, '2026-09-18', HOUSEHOLD_VIEWER)!;
-    expect(ledger.dueAdjustment).toBeNull();
+    expect(ledger.recutFromPeriodStart).toBeNull();
+    expect(ledger.duePostings).toEqual([]);
     expect(c.balanceOf(itemId)).toBe(ledger.postedBalanceCents);
   });
 
@@ -200,11 +190,7 @@ describe('postDueInterest: payments (P4)', () => {
     expect(c.balanceOf(late)).toBe(c.balanceOf(timely));
   });
 
-  /**
-   * THE WALL. The re-cut is allowed to delete the app's own estimates and nothing else. A period a
-   * statement confirmed is behind the anchor, and the delete is bounded by the same anchor date the
-   * three readers filter on.
-   */
+  /** A month that ended by the newest balance is behind it, and redoing later months leaves it alone. */
   it('re-cutting never touches a period a statement already confirmed', () => {
     const itemId = seedInterestLoan();
     postDueInterest(itemId, '2026-09-18');
@@ -289,10 +275,10 @@ describe('P4: posting happens without anyone asking', () => {
 });
 
 describe('postAllDueInterest (P3)', () => {
-  it('covers every loan with a basis and leaves the others alone', () => {
+  it('posts for every loan with a basis and leaves the others’ balances alone', () => {
     const itemId = seedInterestLoan();
     const other = c.seedLoan({ name: 'No basis', balanceCents: 500_000 });
-    expect(postAllDueInterest('2026-09-18')).toEqual({ items: 1, posted: 2, adjusted: 0, failed: 0 });
+    expect(postAllDueInterest('2026-09-18')).toEqual({ items: 1, posted: 2, failed: 0 });
     expect(c.balanceOf(itemId)).toBe(1_016_736);
     expect(c.balanceOf(other.itemId)).toBe(500_000);
   });
@@ -300,7 +286,7 @@ describe('postAllDueInterest (P3)', () => {
   it('reports nothing to do on a second sweep', () => {
     seedInterestLoan();
     postAllDueInterest('2026-09-18');
-    expect(postAllDueInterest('2026-09-18')).toEqual({ items: 0, posted: 0, adjusted: 0, failed: 0 });
+    expect(postAllDueInterest('2026-09-18')).toEqual({ items: 0, posted: 0, failed: 0 });
   });
 });
 
@@ -355,18 +341,13 @@ describe('rate history (R1–R2)', () => {
 });
 
 /**
- * Review A1/A2/A4/A11. The wall, atomicity, and one bad loan not starving the rest.
+ * A balance stands over what began before it, a redone month does not leave a second row, and one bad
+ * loan does not stop the rest.
  */
 describe('the wall selects by the period a row belongs to (A1)', () => {
-  it('a statement supersedes a correction to a period that began before it', () => {
+  it('a statement stands over months redone for a rate that began earlier', () => {
     const itemId = seedInterestLoan();
     postDueInterest(itemId, '2026-09-18');
-    /*
-      A RATE corrected after the periods closed, not a back-dated payment: since 2026-09-20 a
-      payment re-cuts its period and leaves no correction behind, so it can no longer stand up the
-      row this test is about. A rate is the case the adjustment path still owns -- the movements
-      are right and only the charge was wrong, so there is nothing to re-cut.
-    */
     addRateChange({
       itemId,
       effectiveFrom: '2026-07-15',
@@ -375,8 +356,11 @@ describe('the wall selects by the period a row belongs to (A1)', () => {
       actorUserId: c.userId,
       at: new Date('2026-09-18T12:00:00.000Z'),
     });
-    postDueInterest(itemId, '2026-09-18');
-    expect(postings(itemId).some((row) => row.kind === 'adjustment')).toBe(true);
+    // July: 14 days at 10% and 17 at 16%, of 31. August: 1,011,075 at 16% / 12.
+    expect(postings(itemId).map((row) => [row.kind, row.interest_cents])).toEqual([
+      ['posting', 11_075],
+      ['posting', 13_481],
+    ]);
 
     setLoanAnchor({
       itemId,
@@ -387,12 +371,10 @@ describe('the wall selects by the period a row belongs to (A1)', () => {
       at: new Date('2026-09-18T13:00:00.000Z'),
     });
 
-    // Everything that began before 2026-09-01 is inside the statement now: both postings and the
-    // correction that fixed one of them. Nothing may be re-applied on top.
     expect(c.balanceOf(itemId)).toBe(510_000);
     const ledger = loanLedger(itemId, '2026-09-18', HOUSEHOLD_VIEWER)!;
     expect(ledger.postedBalanceCents).toBe(510_000);
-    expect(ledger.rows.filter((row) => row.kind === 'adjustment')).toHaveLength(0);
+    expect(ledger.rows.filter((row) => row.kind === 'interest')).toEqual([]);
   });
 });
 
@@ -428,7 +410,7 @@ describe('reconcile is atomic (A2)', () => {
 });
 
 describe('one bad loan does not starve the sweep (A4)', () => {
-  it('isolates a loan whose engine cannot walk its dates, and counts it', () => {
+  it('keeps the balance of a loan whose dates cannot be walked, and sweeps the others', () => {
     const good = seedInterestLoan();
     const bad = c.seedLoan({ name: 'Bad', balanceCents: 100, principalCents: 100 });
     c.t.sqlite
@@ -447,8 +429,9 @@ describe('one bad loan does not starve the sweep (A4)', () => {
       )
       .run(bad.itemId);
 
-    const result = postAllDueInterest('2026-09-18');
-    expect(result.failed).toBe(1);
+    // The bad one is caught inside its own walk, so it is not counted as a failure.
+    expect(postAllDueInterest('2026-09-18')).toEqual({ items: 1, posted: 2, failed: 0 });
     expect(c.balanceOf(good)).toBe(1_016_736);
+    expect(c.balanceOf(bad.itemId)).toBe(100);
   });
 });

@@ -325,10 +325,12 @@ describe('undoing payments and splits', () => {
     expect(balance(updated.loan)).toBe(32_000);
 
     const paid = begin('MAPLE AUTO FINANCE');
-    assignTransactionToLoan({ txnId: add('MAPLE AUTO FINANCE', -10_000), itemId: paid.loan, viewer: alex, at: minutes(1) });
+    // A day after the purchase: on the same day it would be inside the opening balance already.
+    assignTransactionToLoan({ txnId: add('MAPLE AUTO FINANCE', -10_000, { date: '2026-03-10' }), itemId: paid.loan, viewer: alex, at: minutes(1) });
     const before = balance(paid.loan);
     unlinkItemTransaction(paid.loan, paid.id, alex);
-    expect([before, balance(paid.loan)]).toEqual([40_000, 90_000]);
+    // The purchase is inside the balance the loan opened at, so taking it off moves nothing.
+    expect([before, balance(paid.loan)]).toEqual([40_000, 40_000]);
   });
 
   it('leaves the name the store has now on a purchase it takes off a loan', () => {

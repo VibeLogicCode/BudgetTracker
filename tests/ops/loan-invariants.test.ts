@@ -143,95 +143,71 @@ describe("MUST-13.1' G2: the engine stays pure", () => {
 
 describe("MUST-13.1' G3: interest never becomes a writer", () => {
   /**
-   * Nothing may write a balance from an ESTIMATE, and the list of things that write one at all is
-   * short enough to read: replayAndStore (every machine write -- linking, unlinking, undo, backfill),
-   * postDueInterest, retractLoanAnchor, recomputeLoanBalance, and setLoanAnchor, which writes the
-   * statement date alongside the figure and is the single HUMAN balance writer (ruling R2).
-   *
-   * postDueInterest is allowed for the reason the ledger release exists: what it adds has stopped
-   * being an estimate. It is a row in loan_postings, written once for a period that has closed, and
-   * the balance is recovered by replaying those rows rather than by re-deriving anything. The check
-   * below holds it to that -- it must recomputeBalance and write what came back.
-   *
-   * v1.49.0 (review C10): link, unassign and the undo path used to write the column themselves,
-   * three copies of the same two lines. They share replayAndStore now, which is why this count went
-   * DOWN. One more would mean something had gone back to storing a derived number.
+   * One walk (ledger.ts), and one place that stores what it said: refreshLoan in store.ts. Until 2.3.0 a
+   * second walk worked the balance out from the stored rows, and only some ways a payment could arrive
+   * brought the interest up to date, so one loan could owe two different amounts.
    */
-  it('the balance writers are replayAndStore, postDueInterest, retract, recompute and setLoanAnchor', () => {
-    const source = stripComments(read('src/lib/loans.ts'));
-    expect(source.split('.set({ currentBalanceCents').length - 1).toBe(4);
-    // The fifth writes balanceUpdatedAt in the same statement: the statement date IS the point.
-    expect(source).toContain('{ currentBalanceCents: balance, balanceUpdatedAt:');
-    expect(source).toContain('export function setLoanAnchor');
-    expect(source).toContain('export function postDueInterest');
+  const relative = (file: string) => path.relative(root, file).replace(/\\/g, '/');
+  const writing = (pattern: RegExp) =>
+    srcFiles()
+      .filter((file) => pattern.test(stripComments(fs.readFileSync(file, 'utf8'))))
+      .map(relative);
+  const STORE = ['src/lib/loans/store.ts'];
+
+  it('only store.ts writes the balance, what a payment took off, and the months', () => {
+    // `currentBalanceCents: undefined` is an edit of an item saying that it leaves the column alone.
+    expect(writing(/\.set\(\{[^}]*\bcurrentBalanceCents\b(?!:\s*undefined)/)).toEqual(STORE);
+    expect(writing(/\bset\s+current_balance_cents\b/i)).toEqual([]);
+    expect(writing(/\.set\(\{[^}]*\bappliedCents\b/)).toEqual(STORE);
+    expect(writing(/\.(insert|update|delete)\(loanPostings\)/)).toEqual(STORE);
   });
 
-  /** The paths that move a balance as a side effect of a link all go through the one replay. */
-  it('linking, unlinking and undo write the balance only through replayAndStore', () => {
-    const source = stripComments(read('src/lib/loans.ts'));
-    for (const fn of ['function link(', 'export function unassignTransactionFromLoan', 'export function reverseLoanLinksForTransactions']) {
-      const body = source.slice(source.indexOf(fn));
-      const ends = body.indexOf('\nexport ', 1) === -1 ? body.length : body.indexOf('\nexport ', 1);
-      expect({ fn, replays: body.slice(0, ends).includes('replayAndStore(') }).toEqual({ fn, replays: true });
+  /** Linking, unlinking, undo and every change to a balance end in that one walk, in the same transaction. */
+  it('every change to what is on a loan walks it again', () => {
+    const functions = stripComments(read('src/lib/loans.ts')).split(/\n(?=(?:export )?(?:async )?function )/);
+    const named = (name: string) => functions.find((body) => new RegExp(`^(export )?function ${name}\\(`).test(body)) ?? '';
+    expect(named('bringUpToDate')).toContain('refreshLoan(tx, itemId');
+
+    for (const name of ['takeOff', 'setLoanAnchor', 'retractLoanAnchor', 'restoreLoanAnchor', 'setAfterBalance', 'postDueInterest']) {
+      expect({ name, walks: named(name).includes('bringUpToDate(') }).toEqual({ name, walks: true });
     }
+    for (const name of ['unassignTransactionFromLoan', 'reverseLoanLinksForTransactions']) {
+      expect({ name, walks: named(name).includes('takeOff(') }).toEqual({ name, walks: true });
+    }
+    // Anything that makes a link or drops one, the ones written after this test too.
+    const linking = functions.filter((body) => /\blinkRow\(|\.delete\(loanPayments\)/.test(body) && !/^function linkRow\(/.test(body));
+    expect(linking.length).toBeGreaterThanOrEqual(3);
+    expect(linking.filter((body) => !/\bbringUpToDate\(|\btakeOff\(/.test(body)).map((body) => body.split('\n')[0])).toEqual([]);
   });
 
-  /** The posting path stores what the replay returned, never a figure it worked out itself. */
-  it('postDueInterest writes only what recomputeBalance handed back', () => {
-    const source = stripComments(read('src/lib/loans.ts'));
-    const body = source.slice(source.indexOf('export function postDueInterest'));
-    const fn = body.slice(0, body.indexOf('\nexport '));
-    expect(fn).toContain('recomputeBalance(tx, itemId');
-    expect(fn).toContain('.set({ currentBalanceCents: balance })');
-    // No arithmetic on the way into the column.
-    expect(/currentBalanceCents:\s*[^b]/.test(fn.replace('currentBalanceCents: balance', ''))).toBe(false);
-  });
-
-  /**
-   * Review A1/A5, v1.49.0. THE PERIOD-START WALL, in both readers.
-   *
-   * A statement supersedes every period that BEGAN before it -- including a correction, whose
-   * periodStart names the period it corrects rather than the day it was found. Filtering on
-   * periodEnd instead meant an adjustment dated today survived a statement dated last week and was
-   * counted a second time on top of it.
-   *
-   * FOUR readers now share the rule: the ledger's own facts, the balance replay, the withdraw path
-   * that re-cuts what a retracted statement had governed, and (2026-09-20) the re-cut a back-dated
-   * payment triggers, which deletes the app's own estimates for the periods that changed. A fifth
-   * reading periodEnd would reintroduce exactly the double count -- and on the delete it would be
-   * worse than a double count: it would delete a confirmed statement's own period.
-   *
-   * FIVE call sites, not four: the re-cut's DELETE carries two of them, one bounding it to the
-   * period that actually changed and one to the statement wall. Both are load-bearing and the
-   * second is the one that keeps a confirmed figure out of reach, so it is written out rather than
-   * left implied by the fact that the engine would not have named an earlier period anyway.
-   */
-  it('every posting reader filters by period START, never period end', () => {
-    const source = stripComments(read('src/lib/loans.ts'));
-    expect(source.match(/gte\(loanPostings\.periodStart/g)).toHaveLength(5);
-    // The delete is the dangerous one: it must carry the statement wall itself, not inherit it.
-    const del = source.slice(source.indexOf('tx.delete(loanPostings)', source.indexOf('recutFromPeriodStart !== null')));
-    expect(del.slice(0, del.indexOf('.run()'))).toContain('gte(loanPostings.periodStart, facts.input.startDate)');
-    expect(source).not.toMatch(/gte\(loanPostings\.periodEnd,\s*anchor/);
-  });
-
-  /**
-   * Review A5, the one balance rule. recomputeBalance used to add every posted interest figure to
-   * the opening balance BEFORE walking the payments, so a payment could be capped against interest
-   * that posted months after it -- and the ledger engine, which interleaves, then disagreed with
-   * the column by whatever that cap swallowed. The review reproduced it as a loan reading $0.00 on
-   * its card and $2.03 on its ledger.
-   *
-   * The walk is interleaved now, and LEDGER_EVENTS is the token that says so.
-   */
-  it('the balance replay walks payments and postings together, not one then the other', () => {
-    const source = read('src/lib/loans.ts');
-    const body = source.slice(source.indexOf('function recomputeBalance'));
+  it('refreshLoan stores only what the walk answered', () => {
+    const source = stripComments(read('src/lib/loans/store.ts'));
+    const body = source.slice(source.indexOf('export function refreshLoan'));
     const fn = body.slice(0, body.indexOf('\n}\n'));
-    expect(fn).toContain('LEDGER_EVENTS');
-    expect(fn).toContain('applyPostingsThrough');
-    // The front-load: a single SUM of every posting, added before the payments are seen.
-    expect(fn).not.toMatch(/sum\(\$\{loanPostings\.interestCents\}/);
+    expect(fn).toContain('buildHistory(input)');
+    expect(fn).toContain('balanceCents: history.postedBalanceCents');
+    expect(fn).toContain('.set({ currentBalanceCents: done.balanceCents })');
+  });
+
+  /**
+   * Review A1/A5. A balance supersedes every month that BEGAN before it, a correction included, whose
+   * periodStart names the month it corrects. Filtering on periodEnd counted such a row a second time, and
+   * on the delete it would take a month a person had confirmed. So the reader filters by periodStart, and
+   * the delete carries two bounds: the month that changed, and the newest balance.
+   */
+  it('posted months are read and deleted by period START, never period end', () => {
+    const source = stripComments(read('src/lib/loans/store.ts'));
+    expect(source.match(/gte\(loanPostings\.periodStart/g)).toHaveLength(3);
+    const del = source.slice(source.indexOf('tx.delete(loanPostings)', source.indexOf('recutFromPeriodStart !== null')));
+    expect(del.slice(0, del.indexOf('.run()'))).toContain('gte(loanPostings.periodStart, start)');
+    expect(source).not.toMatch(/gte\(loanPostings\.periodEnd/);
+  });
+
+  it('there is no second walk, and no balance worked out from a sum of the months', () => {
+    for (const file of ['src/lib/loans.ts', 'src/lib/loans/store.ts']) {
+      const source = stripComments(read(file));
+      expect({ file, second: /recomputeBalance|recomputeLoanBalance|sum\(\$\{loanPostings\.interestCents\}/.test(source) }).toEqual({ file, second: false });
+    }
   });
 
   /** The engine never learns the column exists. */

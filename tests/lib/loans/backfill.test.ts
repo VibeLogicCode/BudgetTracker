@@ -37,7 +37,7 @@ describe('MUST-13.9 / MUST-13.10 / MUST-14.12: the backfill', () => {
     ctx.spend('HONDA FIN SVC', -45_000, { date: '2026-05-01' });
     ctx.spend('HONDA FIN SVC', -45_000, { date: '2024-01-01' }); // outside the window
     const ruleId = saveLoanRule({ itemId, merchantContains: 'HONDA FIN', accountId: null, enabled: true });
-    expect(backfillLoanRule(ruleId, { at: new Date('2026-08-18T12:00:00Z') })).toEqual({
+    expect(backfillLoanRule(ruleId, { at: new Date('2026-08-18T12:00:00Z') })).toMatchObject({
       linked: 2,
       appliedCents: 90_000,
     });
@@ -81,7 +81,7 @@ describe('MUST-13.9 / MUST-13.10 / MUST-14.12: the backfill', () => {
     ctx.spend('E TRANSFER', -30_000, { date: '2026-07-15' });
     ctx.spend('E TRANSFER', -1_000_000, { date: '2026-07-20' });
 
-    expect(backfillLoanRule(ruleId, { at: new Date('2026-08-18T12:00:00Z') })).toEqual({ linked: 3, appliedCents: 1_050_000 });
+    expect(backfillLoanRule(ruleId, { at: new Date('2026-08-18T12:00:00Z') })).toMatchObject({ linked: 3, appliedCents: 1_050_000 });
     expect(ctx.balanceOf(itemId)).toBe(1_050_000);
   });
 
@@ -107,7 +107,7 @@ describe('MUST-13.9 / MUST-13.10 / MUST-14.12: the backfill', () => {
     // in sequence, would let this apply in full instead of clamping to what is actually left.
     ctx.spend('HONDA FIN SVC', -1_000, { date: '2026-07-01' });
 
-    expect(backfillLoanRule(ruleId, { at: new Date('2026-08-18T12:00:00Z') })).toEqual({ linked: 3, appliedCents: 1_000 });
+    expect(backfillLoanRule(ruleId, { at: new Date('2026-08-18T12:00:00Z') })).toMatchObject({ linked: 3, appliedCents: 1_000 });
     expect(ctx.balanceOf(itemId)).toBe(0);
   });
 });

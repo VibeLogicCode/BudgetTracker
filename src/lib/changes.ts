@@ -140,6 +140,8 @@ const storeCountSchema: z.ZodType<StoreCount> = z.object({
 const linkSource = z.enum(['rule', 'manual']);
 /** What the payment came to. Records from before part of a purchase could be on a loan have none: all of it. */
 const linkAmount = z.number().int().positive().optional();
+/** Said to come after the balance of its day. Records from before 2.3.0 do not say. */
+const linkAfter = z.boolean().optional();
 
 const undoSchema = z.object({
   v: z.literal(1),
@@ -165,9 +167,9 @@ const undoSchema = z.object({
     totals: z.array(z.object({ categoryId: z.number().int(), docs: z.number().int(), words: z.number().int(), created: z.boolean() })),
   }),
   /** Loan payments this change tied. The defaults here and below read records from before they were kept. */
-  loanLinks: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int(), source: linkSource.default('rule'), amountCents: linkAmount })),
+  loanLinks: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int(), source: linkSource.default('rule'), amountCents: linkAmount, afterBalance: linkAfter })),
   /** Loan payments it untied. One it made larger or smaller is in both lists. */
-  loanLinksRemoved: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int(), source: linkSource, amountCents: linkAmount })).default([]),
+  loanLinksRemoved: z.array(z.object({ txnId: z.number().int(), itemId: z.number().int(), source: linkSource, amountCents: linkAmount, afterBalance: linkAfter })).default([]),
   /** Purchases this change marked a bill's payment with. */
   billPayments: z.array(z.number().int()),
   /** Bill payments it untied, with the installment each one paid. */
@@ -267,7 +269,7 @@ function billPaid(ids: readonly number[]): UndoRecord['billPaymentsRemoved'] {
 }
 
 function loanLinks(ids: readonly number[]): UndoRecord['loanLinksRemoved'] {
-  return [...loanLinksForTransactions([...ids]).values()].flat().map(({ txnId, itemId, source, amountCents }) => ({ txnId, itemId, source, amountCents }));
+  return [...loanLinksForTransactions([...ids]).values()].flat().map(({ txnId, itemId, source, amountCents, afterBalance }) => ({ txnId, itemId, source, amountCents, afterBalance }));
 }
 
 function splitParts(ids: readonly number[]): Map<number, SplitPartState[]> {
@@ -597,7 +599,7 @@ function restoreLoanPayments(record: UndoRecord, now: Date): void {
     const back = record.loanLinksRemoved.filter((link) => link.txnId === txnId);
     if (back.length > 0 && paymentLinksForTransaction(txnId).bills > 0) throw new UndoRefused(UNDO_STALE_ERROR);
     const stay = links.filter((link) => link.txnId === txnId && !record.loanLinks.some(samePayment(link)));
-    const payments = [...stay, ...back].map(({ itemId, source, amountCents }) => ({ itemId, source, amountCents: amountCents ?? whole.get(txnId) ?? 0 }));
+    const payments = [...stay, ...back].map(({ itemId, source, amountCents, afterBalance }) => ({ itemId, source, afterBalance, amountCents: amountCents ?? whole.get(txnId) ?? 0 }));
     try {
       settleLoans(setPaymentsOf({ txnId, payments, at: nowIso(now) }), now);
     } catch {

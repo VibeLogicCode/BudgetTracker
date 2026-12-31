@@ -196,6 +196,16 @@ describe('N4: loan_reconcile_due', () => {
     expect(evaluateLoanReconcileDue({ userId: c.userId, now: NOW, tz: 'UTC' })).toBe(1);
   });
 
+  it('does not ask for a statement of money we lent, or of a loan that is paid off', () => {
+    c = setupLoanTest();
+    emailTarget();
+    seedLoan({ name: 'Lent to Riley', direction: 'lent', anchor: '2026-06-01' });
+    const paid = seedLoan({ name: 'Old car', anchor: '2026-06-01' });
+    c.t.sqlite.prepare('update warranty_items set current_balance_cents = 0 where id = ?').run(paid);
+    setPref(c.userId, 'loan_reconcile_due', 'email', true);
+    expect(evaluateLoanReconcileDue({ userId: c.userId, now: NOW, tz: 'UTC' })).toBe(0);
+  });
+
   /** Default-off: it asks a household to go and find something, so it has to be opted into. */
   it('is silent until somebody switches it on', () => {
     c = setupLoanTest();

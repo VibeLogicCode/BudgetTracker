@@ -69,7 +69,6 @@ describe('M3: the first sweep after an upgrade', () => {
     expect(postAllDueInterest('2026-09-18', new Date('2026-09-18T02:00:00.000Z'))).toEqual({
       items: 1,
       posted: 2,
-      adjusted: 0,
       failed: 0,
     });
     expect(postings(itemId)).toEqual([
@@ -96,7 +95,6 @@ describe('M3: the first sweep after an upgrade', () => {
     expect(postAllDueInterest('2026-09-18', new Date('2026-09-18T02:00:00.000Z'))).toEqual({
       items: 0,
       posted: 0,
-      adjusted: 0,
       failed: 0,
     });
     expect(postings(itemId)).toEqual([]);
@@ -110,7 +108,6 @@ describe('M3: the first sweep after an upgrade', () => {
     expect(postAllDueInterest('2026-09-19', new Date('2026-09-19T02:00:00.000Z'))).toEqual({
       items: 0,
       posted: 0,
-      adjusted: 0,
       failed: 0,
     });
   });

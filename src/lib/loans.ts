@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQL } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { accounts, billInstallments, loanAnchors,
   loanPostings,
@@ -9,6 +9,7 @@ import { nowIso } from '@/lib/clock';
 // v1.31.0 R-03 / ruling R24: which display_description writer outranks which, defined once.
 import { displaySourceMayWrite } from '@/lib/display-source';
 import { addDaysIso, addMonths, addMonthsClamped, dayLabel, daysBetweenIso, monthEnd, monthOf, monthRange, monthStart, todayIso } from '@/lib/dates';
+import { loanBalanceChecks } from '@/lib/loan-balance-checks';
 import type { RateVerdict } from '@/lib/notify/ratelimit';
 import { meanCents } from '@/lib/predict/stats';
 import { releaseLoanParts, soleOwnerClause } from '@/lib/splits';
@@ -16,7 +17,9 @@ import { displayNameOf, getTransaction, OTHER_ACCOUNT_LABEL } from '@/lib/transa
 import {
   countsInPartError,
   isLoanRepayment,
+  lenderKeepsFigures,
   loanSignedDelta,
+  loanSavedWords,
   loanTransactionName,
   LOAN_ALREADY_LINKED_ERROR,
   LOAN_LENT_FIRST_ENTRY_ERROR,
@@ -25,15 +28,30 @@ import {
   type LoanDirection,
 } from '@/lib/warranty/constants';
 import { type InterestBasis } from '@/lib/loans/interest';
+import {
+  factsNow,
+  factsOn,
+  followedFacts,
+  isInside,
+  ledgerFacts,
+  loanFacts,
+  owingOn,
+  ratesOf,
+  refreshLoan,
+  type LoanTx,
+  type RefreshedLoan,
+} from '@/lib/loans/store';
 import { raiseInterestPosted, type PostedLoan } from '@/lib/notify/evaluate/loans';
 import { raiseLoanPaidOff } from '@/lib/notify/raise';
 import {
+  buildHistory,
   buildLedger,
+  LedgerRangeError,
   periodCharge,
   postingDateInMonth,
   postingDayFor,
   type Ledger,
-  type LedgerInput,
+  type LoanHistory,
   type RateInForce,
   type StoredPosting,
 } from '@/lib/loans/ledger';
@@ -325,6 +343,8 @@ export interface LoanLink {
   amountCents: number;
   appliedCents: number;
   source: 'rule' | 'manual';
+  /** It came after the balance given for the same day. */
+  afterBalance: boolean;
 }
 
 /**
@@ -346,6 +366,7 @@ export function loanLinksForTransactions(txnIds: number[]): Map<number, LoanLink
         amountCents: loanPayments.amountCents,
         appliedCents: loanPayments.appliedCents,
         source: loanPayments.source,
+        afterBalance: loanPayments.afterBalance,
       })
       .from(loanPayments)
       .innerJoin(warrantyItems, eq(warrantyItems.id, loanPayments.itemId))
@@ -404,6 +425,8 @@ interface ActiveRule {
   billingAmountCents: number | null;
   /** v1.58.1: the item owner's id when that owner is self-scoped, else null (household-wide). */
   ownerScopeId: number | null;
+  /** The transaction the loan was made from. */
+  startedBy: number | null;
 }
 
 /**
@@ -462,6 +485,7 @@ function activeRules(tx: ReturnType<typeof getDb>): ActiveRule[] {
       // case there is nothing to compare a payment against and the amount check does not apply.
       billingAmountCents: warrantyItems.billingAmountCents,
       ownerScopeId: itemOwnerScopeSql,
+      startedBy: warrantyItems.transactionId,
     })
     .from(loanMatcherRules)
     .innerJoin(warrantyItems, eq(warrantyItems.id, loanMatcherRules.itemId))
@@ -479,283 +503,78 @@ function activeRules(tx: ReturnType<typeof getDb>): ActiveRule[] {
 }
 
 /**
- * Item 6 (v1.21.0 backlog): replays EVERY payment currently linked to this loan, in the order the
- * underlying TRANSACTIONS actually happened (their own `date`, ties broken by payment id -- the
- * ORDER a payment was LINKED in has no vote), from the balance implied to have stood before any
- * of them were ever applied.
- *
- * That starting point -- `impliedAnchor` -- is recovered ALGEBRAICALLY rather than stored
- * separately: `currentTotal` is `anchor + sum(signed deltas already applied)`, so
- * `anchor = currentTotal - sum(signed deltas already applied)`, using each row's CURRENTLY
- * STORED applied_cents. That subtraction is exact regardless of whether any individual stored
- * delta was itself computed correctly -- it just undoes whatever `currentTotal` already
- * incorporates, correct or not -- which is what makes this function a REPAIR as well as a write
- * path: it needs no separate anchor column and no migration.
- *
- * This is the fix for the defect a read-only trace confirmed (see the backlog entry): the OLD
- * `link()` clamped a repayment against whatever `current_balance_cents` held AT THE MOMENT of
- * that one call, which depended on which payment a person happened to link first -- link a
- * repayment before the growth that justifies it, and the excess was clamped away and never seen
- * again (not even by unassigning and re-linking, since the excess was never STORED anywhere).
- * Replaying chronologically after every new link makes the final total, and every row's own
- * applied_cents, independent of LINK order: only each transaction's own date and amount decide
- * the outcome, matching what actually happened. A brand-new loan with no existing rows degenerates
- * to exactly the old single-payment math (nothing to undo, nothing to replay first), which is why
- * every existing passing test that exercises one isolated payment needed no changes.
- *
- * Every row's applied_cents is rewritten when the replay disagrees with what is stored, so the
- * item ledger ("Applied $X" beside each payment) stays internally consistent with the new total --
- * a payment that used to read "Applied $8.64" because it was clamped out of order now correctly
- * reads the fuller figure once the growth that justifies it is linked, self-healing without
- * anyone having to notice or ask.
- *
- * Deliberately NOT reused by unassign/reverse below: those still clamp their own single-row
- * restore at zero, pinned exactly as before by tests/lib/loans/debt-over-time.test.ts's "Task 10
- * carry (a)" documented drift. A DELETED row leaves no trace for a replay to reconstruct either
- * way, so running this same replay on delete would not recover a truer number, only a
- * DIFFERENT wrong one, and it would retroactively rewrite a drift that file already accepts and
- * pins as a separate, known trade-off. Growing this fix to cover deletion is a bigger change than
- * item 6 asked for, and item 6's own bug is reachable only through insertion (see below).
- *
- * `direction` and `currentTotal` are needed, never `merchantContains` or anything else about the
- * rule that matched -- this function does not care HOW a payment got linked, only WHEN its
- * transaction happened, so it serves the manual, rule and backfill paths identically without
- * any of them needing to say so.
- */
-function recomputeBalance(
-  tx: ReturnType<typeof getDb>,
-  itemId: number,
-  direction: LoanDirection,
-  currentTotal: number,
-): { balance: number; appliedByTxnId: Map<number, number> } {
-  /*
-    v1.47.0 (rulings A4, R5). The anchor VALUE is stored now, so the implied-anchor recovery below
-    is no longer the only way to find the starting figure -- and it was never a very good one: it
-    reconstructed "what a person typed" by undoing every payment ever linked, which is why a late
-    import could double-subtract and a deleted old payment could push the balance above the
-    statement.
-
-    With a row in loan_anchors the replay starts from the figure a person actually confirmed, and
-    THE WALL applies: a movement dated on or before that statement's date is already inside it, so
-    it is recorded with applied_cents = 0 rather than moved a second time. That is the existing
-    "recorded, not moved" convention (NEW-2), and it is what makes reversing such a row a no-op --
-    which is why MUST-13.16's delete path needed no change for any of this.
-
-    No anchor row means no confirmed figure has ever been stored for this loan, so the old
-    reconstruction is kept as the fallback and behaves exactly as it did before this release.
-  */
-  const anchor = tx
-    .select({ asOfDate: loanAnchors.asOfDate, balanceCents: loanAnchors.balanceCents })
-    .from(loanAnchors)
-    // A withdrawn statement no longer governs: the one before it does (review A3).
-    .where(and(eq(loanAnchors.itemId, itemId), isNull(loanAnchors.retractedAt)))
-    .orderBy(desc(loanAnchors.asOfDate), desc(loanAnchors.id))
-    .limit(1)
-    .get();
-
-  const rows = tx
-    .select({
-      id: loanPayments.id,
-      txnId: loanPayments.txnId,
-      // The payment's own size: part of a transaction can be on a loan. Only the sign is the transaction's.
-      amountCents: loanPayments.amountCents,
-      appliedCents: loanPayments.appliedCents,
-      txnDate: transactions.date,
-      txnAmountCents: transactions.amountCents,
-    })
-    .from(loanPayments)
-    .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-    .where(eq(loanPayments.itemId, itemId))
-    .all();
-
-  let impliedAnchor = anchor?.balanceCents ?? currentTotal;
-  if (anchor === undefined) {
-    for (const row of rows) {
-      const wasRepayment = isLoanRepayment(direction, row.txnAmountCents);
-      impliedAnchor -= wasRepayment ? -row.appliedCents : row.appliedCents;
-    }
-  }
-
-  /*
-    v1.48.0 (ledger spec P5). Interest that has been POSTED is part of the balance, so the replay
-    adds it alongside the movements. Only rows after the anchor count -- a statement is the truth
-    for its own date, so anything the app posted before it has already been superseded by the
-    figure a person confirmed, exactly as the movement wall below says of payments.
-
-    Accrued-but-unposted interest is deliberately absent: the stored balance is what has actually
-    been charged, and "owing today" is computed on top of it by the engine (P6).
-  */
-  const postedRows =
-    anchor === undefined
-      ? []
-      : tx
-          .select({ at: loanPostings.periodEnd, interestCents: loanPostings.interestCents })
-          .from(loanPostings)
-          .where(and(eq(loanPostings.itemId, itemId), gte(loanPostings.periodStart, anchor.asOfDate)))
-          .orderBy(asc(loanPostings.periodEnd), asc(loanPostings.id))
-          .all();
-
-  // Chronological order -- the one thing insertion order corrupted. A tie (same date) breaks by
-  // payment id ascending, so an EXISTING row (a smaller id, since it was inserted first) always
-  // replays before a same-day new one -- exactly today's behaviour whenever nothing is actually
-  // out of order, which is every existing test in this suite.
-  rows.sort((a, b) => (a.txnDate === b.txnDate ? a.id - b.id : a.txnDate < b.txnDate ? -1 : 1));
-
-  /*
-    LEDGER_EVENTS. One chronological walk over payments AND postings together.
-
-    v1.48.0 added every posted interest figure to the opening balance BEFORE walking the payments,
-    which meant a payment could be capped against interest that posted months after it -- and the
-    ledger engine, which interleaves, then disagreed with this column by the amount that cap
-    swallowed. The review reproduced it as a loan reading $0.00 on its card and $2.03 on its ledger.
-
-    Interleaved, the two walk the same events in the same order under the same cap, so they cannot
-    disagree. A posting lands on its period end; a payment on its transaction's date; a payment on
-    the same day as a posting comes first, because the household paid before the lender charged.
-  */
-  let balance = impliedAnchor;
-  const appliedByTxnId = new Map<number, number>();
-  let postingIndex = 0;
-  const applyPostingsThrough = (date: string | null): void => {
-    while (postingIndex < postedRows.length && (date === null || postedRows[postingIndex]!.at <= date)) {
-      balance = Math.max(0, balance + postedRows[postingIndex]!.interestCents);
-      postingIndex += 1;
-    }
-  };
-
-  for (const row of rows) {
-    // The wall. Everything dated on or before the confirmed figure is already inside it.
-    if (anchor !== undefined && row.txnDate <= anchor.asOfDate) {
-      appliedByTxnId.set(row.txnId, 0);
-      if (row.appliedCents !== 0) {
-        tx.update(loanPayments).set({ appliedCents: 0 }).where(eq(loanPayments.id, row.id)).run();
-      }
-      continue;
-    }
-    // Every posting that closed BEFORE this payment landed, applied first.
-    applyPostingsThrough(row.txnDate === null ? null : addDaysIso(row.txnDate, -1));
-    const magnitude = row.amountCents;
-    const isRepayment = isLoanRepayment(direction, row.txnAmountCents);
-    // Repayments clamp at zero against the balance AS OF THIS ROW'S OWN chronological position;
-    // growth applies in full, exactly as before (MUST-11.14 / MUST-13.6).
-    const applied = isRepayment ? Math.max(0, Math.min(magnitude, balance)) : magnitude;
-    balance += isRepayment ? -applied : applied;
-    appliedByTxnId.set(row.txnId, applied);
-    if (applied !== row.appliedCents) {
-      tx.update(loanPayments).set({ appliedCents: applied }).where(eq(loanPayments.id, row.id)).run();
-    }
-  }
-  applyPostingsThrough(null);
-
-  return { balance: Math.max(0, balance), appliedByTxnId };
-}
-
-/**
- * MUST-11.15: the link row IS the guard. INSERT ... ON CONFLICT DO NOTHING, and the balance
- * move runs in the SAME statement sequence, conditional on changes > 0, so a crash between
- * "decide to apply" and "record that we applied" is impossible.
- *
- * F1 fix-round (sign-aware apply): `signedAmountCents` carries the transaction's real sign.
- * A NEGATIVE **signed delta in the loan's own frame** (see loanSignedDelta, v1.14.0 below) is a
- * REPAYMENT and DECREMENTS the balance, clamped at zero (MUST-11.14 / MUST-13.6). A POSITIVE one
- * GROWS the balance by its full magnitude; there is no ceiling to clamp against on that side.
- *
- * v1.14.0 (spec BU, ruling P4): `input.direction` re-expresses `signedAmountCents` into the
- * loan's own frame via `loanSignedDelta` before any of the above is decided. For an `owed` loan
- * (every loan before this release) `loanSignedDelta` is the identity, so this paragraph and
- * every line below it describe EXACTLY today's behaviour, unchanged. For a `lent` loan the frame
- * is flipped: money OUT (a negative transaction) GROWS what is owed to the household, and money
- * IN (a positive transaction) is a REPAYMENT that shrinks it.
- *
- * `applied_cents` always stores the UNSIGNED size of the move (never negative, so the
- * existing `applied_cents >= 0 AND applied_cents <= amount_cents` CHECK in drizzle/0007
- * needs no migration). The DIRECTION is therefore never read back off this row. It is
- * recovered at reversal time from the linked transaction's own (immutable) sign instead, by
- * `unassignTransactionFromLoan` and `reverseLoanLinksForTransactions` below. A payment
- * against a loan already at zero still produces a link row with applied_cents = 0: the
- * payment is recorded, the balance stays at zero, and nothing is silently swallowed.
- *
- * NEW-2 fix-round: `balanceCents` is `number | null` because `assignTransactionToLoan` can
- * target a loan whose balance is genuinely UNKNOWN (never anchored). An unknown balance
- * cannot be moved in either direction, so `applied` is forced to 0, recording the link (the
- * assignment itself is still real and still shown) without ever fabricating a move. Treating
- * null as 0 here was the exact bug: a disbursement against an unset balance would otherwise
- * record a phantom `applied_cents`, and a LATER unassign, after a person finally anchors the
- * balance, would subtract that phantom figure off a real number it had nothing to do with.
- *
- * Item 6 (v1.21.0 backlog): the tracked-balance branch below INSERTS the new row FIRST (with a
- * placeholder applied_cents of 0, since its true figure depends on where it lands chronologically
- * among every other row already on record), then hands the WHOLE ledger -- the new row included,
- * already visible to this same db.transaction -- to recomputeBalance, which replays it in true
- * date order and reports back what THIS row specifically applied. `balance` (the new
- * current_balance_cents, already written by recomputeBalance's caller -- see below) is returned
- * so a caller processing several transactions in one batch (applyPaymentMatchers, backfillLoanRule)
- * can feed it straight into the NEXT call's `balanceCents`, rather than re-reading the column or
- * re-deriving a running total by hand -- either of which is a second place this number could drift
- * from what recomputeBalance just decided.
+ * MUST-11.15: the link row IS the guard. INSERT ... ON CONFLICT DO NOTHING, and no row written means
+ * the payment was on this loan already. What it did to the balance is refreshLoan's to say
+ * (src/lib/loans/store.ts), so it starts at nothing.
  */
 function linkRow(
-  tx: ReturnType<typeof getDb>,
-  input: { txnId: number; itemId: number; signedAmountCents: number; source: 'rule' | 'manual'; at: string },
+  tx: LoanTx,
+  input: { txnId: number; itemId: number; amountCents: number; source: 'rule' | 'manual'; at: string; afterBalance?: boolean },
 ): boolean {
-  const result = tx
-    .insert(loanPayments)
-    .values({
-      txnId: input.txnId,
-      itemId: input.itemId,
-      amountCents: Math.abs(input.signedAmountCents),
-      appliedCents: 0,
-      source: input.source,
-      createdAt: input.at,
-    })
-    .onConflictDoNothing()
-    .run();
-  return result.changes > 0;
+  return (
+    tx
+      .insert(loanPayments)
+      .values({
+        txnId: input.txnId,
+        itemId: input.itemId,
+        amountCents: Math.abs(input.amountCents),
+        appliedCents: 0,
+        source: input.source,
+        createdAt: input.at,
+        afterBalance: input.afterBalance ?? false,
+      })
+      .onConflictDoNothing()
+      .run().changes > 0
+  );
 }
 
 /**
- * Replay one loan and store the result. The ONE place current_balance_cents is written by machine.
- *
- * C10: split out of link() so a caller linking a batch can insert every row and replay ONCE. link()
- * replaying per row made an import quadratic -- fifty matched payments replayed a fifty-row ledger
- * fifty times -- and the intermediate answers were thrown away anyway, since the last replay is the
- * only one that describes the finished batch.
+ * Walks a loan again and stores what it says, with word of any month whose interest was added. Every
+ * write in this file ends here, inside its own transaction, so no way a payment can arrive leaves the
+ * interest behind (2.3.0: a saved name and an import used to, until two in the morning).
  */
-function replayAndStore(
-  tx: ReturnType<typeof getDb>,
+function bringUpToDate(
+  tx: LoanTx,
   itemId: number,
-  direction: LoanDirection,
-  currentTotal: number,
-): { balance: number; appliedByTxnId: Map<number, number> } {
-  const result = recomputeBalance(tx, itemId, direction, currentTotal);
-  tx.update(warrantyItems)
-    .set({ currentBalanceCents: result.balance })
-    // MUST-11.8: balance_updated_at is NOT touched. It is the human anchor.
-    .where(eq(warrantyItems.id, itemId))
-    .run();
-  return result;
+  at: Date,
+  opts: { today?: string; actorUserId?: number | null; followedCents?: number; collect?: PostedLoan[] } = {},
+): RefreshedLoan | null {
+  const done = refreshLoan(tx, itemId, opts.today ?? todayIso(at), {
+    stamp: nowIso(at),
+    actorUserId: opts.actorUserId,
+    followedCents: opts.followedCents,
+  });
+  const line = done === null ? null : postedLine(tx, itemId, done);
+  if (line !== null) {
+    if (opts.collect !== undefined) opts.collect.push(line);
+    else announce([line], at);
+  }
+  return done;
 }
 
-function link(
-  tx: ReturnType<typeof getDb>,
-  input: {
-    txnId: number;
-    itemId: number;
-    signedAmountCents: number;
-    balanceCents: number | null;
-    source: 'rule' | 'manual';
-    at: string;
-    direction: LoanDirection;
-  },
-): { appliedCents: number; balance: number | null } | null {
-  if (!linkRow(tx, input)) return null;
-
-  // NEW-2 (unchanged): an untracked balance takes no move in either direction, so there is
-  // nothing to replay -- the link is recorded plainly, once, with no placeholder to resolve later.
-  if (input.balanceCents === null) return { appliedCents: 0, balance: null };
-
-  const { balance, appliedByTxnId } = replayAndStore(tx, input.itemId, input.direction, input.balanceCents);
-  return { appliedCents: appliedByTxnId.get(input.txnId) ?? 0, balance };
+/**
+ * Takes payments off a loan and walks it once, when they are all gone. For a loan with a figure and no
+ * balance row behind it, what they had moved is handed on, or nothing would know it.
+ */
+function takeOff(tx: LoanTx, itemId: number, txnIds: number[], at: Date): void {
+  const direction = tx.select({ direction: warrantyItems.loanDirection }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get()?.direction;
+  if (direction === undefined) return;
+  let moved = 0;
+  for (const chunk of chunkIds(txnIds)) {
+    const which = and(eq(loanPayments.itemId, itemId), inArray(loanPayments.txnId, chunk));
+    for (const row of tx
+      .select({ appliedCents: loanPayments.appliedCents, txnAmountCents: transactions.amountCents })
+      .from(loanPayments)
+      .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
+      .where(which)
+      .all()) {
+      moved += loanSignedDelta(direction, Math.sign(row.txnAmountCents) * row.appliedCents);
+    }
+    tx.delete(loanPayments).where(which).run();
+  }
+  for (const txnId of txnIds) moveOpening(tx, itemId, txnId, null);
+  const stored = tx.select({ cents: warrantyItems.currentBalanceCents }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get()?.cents ?? null;
+  bringUpToDate(tx, itemId, at, { followedCents: stored === null ? undefined : Math.max(0, stored - moved) });
 }
 
 /** One row of a loan's statement history, newest last. */
@@ -779,6 +598,7 @@ export interface LoanAnchor {
   prefilledFrom: 'pdf' | 'csv' | null;
   prefillBalanceCents: number | null;
   receiptId: number | null;
+  leavesOutInterest: boolean;
 }
 
 /** Oldest first, the order every reader wants: a history reads forward. */
@@ -808,36 +628,34 @@ export function listLoanAnchors(itemId: number): LoanAnchor[] {
       prefilledFrom: row.prefilledFrom,
       prefillBalanceCents: row.prefillBalanceCents,
       receiptId: row.receiptId,
+      leavesOutInterest: row.leavesOutInterest,
     }));
 }
 
 /**
  * RULING R2: THE ONE WRITER of a human balance.
  *
- * Every figure a person confirms about a loan goes through here -- the Reconcile action (all three
- * intake routes converge on it), the item form's balance field for a loan with no anchor yet, and
- * createLoanFromTransaction. Nothing else may write current_balance_cents from a human figure.
+ * Every figure a person confirms about a loan goes through here: Check the balance, the first balance
+ * of a new loan, and createLoanFromTransaction. What is owed counts from the newest one. Everything
+ * before it stays in the history, and the difference it made is one line of its own (v2.3.0; until
+ * then a balance hid every payment before it).
  *
- * What it does, in order: work out what the app BELIEVED the balance was on that date, so the row
- * can record the difference honestly; append the row; then replay the confirmed figure forward
- * through the movements linked after it and cache the result on the item.
- *
- * WHAT IT DELIBERATELY DOES NOT DO: attribute the difference. difference_cents is arithmetic on two
+ * WHAT IT DELIBERATELY DOES NOT DO: explain the difference. difference_cents is arithmetic on two
  * knowns and therefore a fact; how much of it was interest, fees, or a payment nobody linked is not
- * knowable here, is not stored, and is not guessed (ruling R4). The screen lists the candidates in
- * one sentence and asserts none of them.
+ * knowable here and is not guessed (ruling R4).
  *
- * balance_updated_at becomes the STATEMENT's date, not the moment of typing. That is the whole
- * point of the as-of date: a statement dated the 1st and entered on the 18th used to move the
- * balance as though it were true on the 18th.
+ * balance_updated_at becomes the balance's own date, not the moment of typing: a statement dated the
+ * 1st and entered on the 18th used to move the balance as though it were true on the 18th.
  */
 export function setLoanAnchor(input: {
   itemId: number;
-  /** The statement's own date. */
+  /** The day the figure was true. */
   asOfDate: string;
   balanceCents: number;
   source: 'migrated' | 'form' | 'first-entry' | 'reconcile';
   actorUserId: number | null;
+  /** What a bank shows: the interest so far this month is not in it, and goes on building up. */
+  leavesOutInterest?: boolean;
   note?: string | null;
   rateBps?: number | null;
   basis?: InterestBasis | null;
@@ -846,140 +664,101 @@ export function setLoanAnchor(input: {
   prefillBalanceCents?: number | null;
   receiptId?: number | null;
   at?: Date;
-}): { balanceCents: number; anchorId: number } {
+}): { balanceCents: number; anchorId: number; differenceCents: number | null } {
   const at = input.at ?? new Date();
-  const stamp = nowIso(at);
 
-  const settled = getDb().transaction((tx) => {
+  return getDb().transaction((tx) => {
     const item = tx
-      .select({
-        balance: warrantyItems.currentBalanceCents,
-        direction: warrantyItems.loanDirection,
-        rateBps: warrantyItems.interestRateBps,
-        basis: warrantyItems.interestRateBasis,
-      })
+      .select({ rateBps: warrantyItems.interestRateBps, basis: warrantyItems.interestRateBasis })
       .from(warrantyItems)
       .where(eq(warrantyItems.id, input.itemId))
       .get();
     if (!item) throw new Error('That loan no longer exists.');
 
-    /*
-      The anchor STRICTLY BEFORE this one, not the newest overall. Entering an older statement after
-      a newer one used to compare it against the newer figure -- an empty movementsBetween and a
-      difference_cents describing two unrelated dates, written into a column the schema calls a
-      fact (review A11).
-    */
-    const previous = tx
-      .select({ asOfDate: loanAnchors.asOfDate, balanceCents: loanAnchors.balanceCents })
-      .from(loanAnchors)
-      .where(
-        and(
-          eq(loanAnchors.itemId, input.itemId),
-          lt(loanAnchors.asOfDate, input.asOfDate),
-          isNull(loanAnchors.retractedAt),
-        ),
-      )
-      .orderBy(desc(loanAnchors.asOfDate), desc(loanAnchors.id))
-      .limit(1)
-      .get();
-
-    /*
-      What the app believed on the as-of date, and what was linked between the two statements. Both
-      are computed from the previous anchor forward, so they describe the period this row CLOSES --
-      the row is the boundary, and the comparison belongs to the period behind it.
-    */
-    const between = previous === undefined ? [] : movementsBetween(tx, input.itemId, previous.asOfDate, input.asOfDate);
-    const paymentsBetween = between.reduce(
-      (total, row) => total + loanSignedDelta(item.direction, row.txnAmountCents < 0 ? -row.appliedCents : row.appliedCents),
-      0,
-    );
-    const appBalance = previous === undefined ? null : previous.balanceCents + paymentsBetween;
-
-    const inserted = tx
+    // One balance for a day: the one before it for the same day is taken back, not left to compete.
+    takeBackDay(tx, input.itemId, input.asOfDate, nowIso(at));
+    const { id: anchorId } = tx
       .insert(loanAnchors)
       .values({
         itemId: input.itemId,
         asOfDate: input.asOfDate,
         balanceCents: input.balanceCents,
         source: input.source,
-        createdAt: stamp,
+        createdAt: nowIso(at),
         createdByUserId: input.actorUserId,
         note: input.note ?? null,
-        // The rate IN FORCE FROM THIS DATE. Snapshotted so a closed period keeps being estimated
-        // with the rate that actually applied to it, and editing the rate later cannot rewrite
-        // history (ruling R7).
+        // The rate IN FORCE FROM THIS DATE, so editing the rate later cannot rewrite history (ruling R7).
         interestRateBps: input.rateBps === undefined ? item.rateBps : input.rateBps,
         interestRateBasis: input.basis === undefined ? item.basis : input.basis,
-        paymentsBetweenCents: previous === undefined ? null : paymentsBetween,
-        estimatedInterestCents: null,
-        appBalanceCents: appBalance,
-        differenceCents: appBalance === null ? null : input.balanceCents - appBalance,
+        leavesOutInterest: input.leavesOutInterest ?? false,
         statedInterestCents: input.statedInterestCents ?? null,
         prefilledFrom: input.prefilledFrom ?? null,
         prefillBalanceCents: input.prefillBalanceCents ?? null,
         receiptId: input.receiptId ?? null,
       })
-      .run();
-    // A10: the row's own id, so a caller storing the statement FILE afterwards can point this row
-    // at it without a second lookup. See attachStatementReceipt below for why that order.
-    const anchorId = Number(inserted.lastInsertRowid);
-
-    // Replay forward from the figure just confirmed. recomputeBalance reads the newest anchor row
-    // itself, which is the one written immediately above, so the wall is already in place.
-    /*
-      P4/C2, INSIDE this transaction. A statement moves the start point, so every period between it
-      and today is due again -- from the statement's own date, which is usually mid-cycle and so a
-      short first period. Doing it here means the committed balance is the settled one: there is no
-      window in which the database holds "the statement plus a month of superseded interest",
-      which is what the post-commit version left behind whenever its swallowed call failed.
-    */
-    /*
-      A period that STRADDLES the statement is gone: the statement covers part of it and is the
-      authority for that part, so the cycle is re-cut from the statement's own date. Those rows are
-      deleted rather than left, because the partial unique index on (item, period_end) would
-      otherwise silently refuse the short period that replaces them -- and the household would end
-      up with the superseded figure and no sign of it.
-
-      Periods entirely BEFORE the statement are untouched history; periods entirely after cannot
-      exist yet. This is the one place a posting is ever removed, and only a person entering a
-      statement can cause it.
-    */
-    tx.delete(loanPostings)
-      .where(
-        and(
-          eq(loanPostings.itemId, input.itemId),
-          lt(loanPostings.periodStart, input.asOfDate),
-          gt(loanPostings.periodEnd, input.asOfDate),
-        ),
-      )
+      .returning({ id: loanAnchors.id })
+      .get();
+    // A figure given now has everything of that day in it, a payment said to come after the last one too.
+    const thatDay = tx.select({ id: transactions.id }).from(transactions).where(eq(transactions.date, input.asOfDate));
+    tx.update(loanPayments)
+      .set({ afterBalance: false })
+      .where(and(eq(loanPayments.itemId, input.itemId), eq(loanPayments.afterBalance, true), inArray(loanPayments.txnId, thatDay)))
       .run();
 
-    postDueInterest(input.itemId, todayIso(at), { tx, actorUserId: input.actorUserId, at });
-
-    const { balance } = recomputeBalance(tx, input.itemId, item.direction, input.balanceCents);
-    // An older statement entered after a newer one must not drag the anchor stamp backwards: the
-    // newest by date still governs, and debtOverTime reads this column as its known/unknown wall.
-    const isNewest =
-      tx
-        .select({ asOfDate: loanAnchors.asOfDate })
-        .from(loanAnchors)
-        .where(and(eq(loanAnchors.itemId, input.itemId), isNull(loanAnchors.retractedAt)))
-        .orderBy(desc(loanAnchors.asOfDate), desc(loanAnchors.id))
-        .limit(1)
-        .get()?.asOfDate === input.asOfDate;
-    tx.update(warrantyItems)
-      .set(
-        isNewest
-          ? { currentBalanceCents: balance, balanceUpdatedAt: input.asOfDate + 'T00:00:00.000Z' }
-          : { currentBalanceCents: balance },
-      )
-      .where(eq(warrantyItems.id, input.itemId))
-      .run();
-
-    return { balanceCents: balance, anchorId };
+    const gap = checkedGap(tx, input.itemId, anchorId);
+    if (gap !== null) tx.update(loanAnchors).set(gap).where(eq(loanAnchors.id, anchorId)).run();
+    dateNewestBalance(tx, input.itemId);
+    const done = bringUpToDate(tx, input.itemId, at, { actorUserId: input.actorUserId });
+    return { balanceCents: done?.balanceCents ?? input.balanceCents, anchorId, differenceCents: gap?.differenceCents ?? null };
   });
+}
 
-  return settled;
+function takeBackDay(tx: LoanTx, itemId: number, asOfDate: string, stamp: string): void {
+  tx.update(loanAnchors)
+    .set({ retractedAt: stamp })
+    .where(and(eq(loanAnchors.itemId, itemId), eq(loanAnchors.asOfDate, asOfDate), isNull(loanAnchors.retractedAt)))
+    .run();
+}
+
+/** balance_updated_at is the day of the balance that governs, whichever that is after a change. */
+function dateNewestBalance(tx: LoanTx, itemId: number): void {
+  const newest = tx
+    .select({ day: loanAnchors.asOfDate })
+    .from(loanAnchors)
+    .where(and(eq(loanAnchors.itemId, itemId), isNull(loanAnchors.retractedAt)))
+    .orderBy(desc(loanAnchors.asOfDate))
+    .limit(1)
+    .get();
+  if (newest !== undefined) tx.update(warrantyItems).set({ balanceUpdatedAt: `${newest.day}T00:00:00.000Z` }).where(eq(warrantyItems.id, itemId)).run();
+}
+
+/** What the app had for the day of this balance, and how far the balance moved it. Null for the first one. */
+function checkedGap(
+  tx: LoanTx,
+  itemId: number,
+  anchorId: number,
+): { appBalanceCents: number; differenceCents: number; paymentsBetweenCents: number } | null {
+  const facts = loanFacts(tx, itemId);
+  const check = facts?.checks.find((one) => one.id === anchorId);
+  if (facts === null || check === undefined) return null;
+  const rows = safely(itemId, () => buildHistory(factsOn(facts, check.date)!).rows) ?? [];
+  const at = rows.findLastIndex((row) => row.kind === 'checked' && row.id === anchorId);
+  if (at === -1) return null;
+  const from = rows.findLastIndex((row, index) => index < at && (row.kind === 'checked' || row.kind === 'opening'));
+  const between = rows.slice(from + 1, at).reduce((total, row) => total - (row.paymentCents ?? 0) + (row.kind === 'advance' ? row.principalCents! : 0), 0);
+  const differenceCents = rows[at]!.changeCents!;
+  return { appBalanceCents: check.balanceCents - differenceCents, differenceCents, paymentsBetweenCents: between };
+}
+
+/** A corrupt date on one loan must not take a page, or a report over every loan, down with it (review A4). */
+function safely<T>(itemId: number, read: () => T): T | null {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof LedgerRangeError)) throw error;
+    console.error('[loans] could not walk item ' + itemId, error);
+    return null;
+  }
 }
 
 /**
@@ -1024,18 +803,7 @@ export function statementCsvColumnsFor(itemId: number): string | null {
   );
 }
 
-export function listRateHistory(itemId: number): RateInForce[] {
-  return getDb()
-    .select({
-      effectiveFrom: loanRateHistory.effectiveFrom,
-      rateBps: loanRateHistory.rateBps,
-      basis: loanRateHistory.basis,
-    })
-    .from(loanRateHistory)
-    .where(eq(loanRateHistory.itemId, itemId))
-    .orderBy(asc(loanRateHistory.effectiveFrom), asc(loanRateHistory.id))
-    .all();
-}
+export const listRateHistory = (itemId: number): RateInForce[] => ratesOf(getDb(), itemId);
 
 /**
  * R2. Record a rate from a date, and post whatever that makes due.
@@ -1104,305 +872,181 @@ export function countInterestFrom(input: { itemId: number; day: string; actorUse
   return first.effectiveFrom;
 }
 
-/** Everything the pure engine needs, read in one place so the reader and the writer cannot diverge. */
-function ledgerFacts(
-  tx: ReturnType<typeof getDb>,
-  itemId: number,
-  today: string,
-): { input: LedgerInput; direction: LoanDirection } | null {
-  const item = tx
-    .select({
-      purchaseDate: warrantyItems.purchaseDate,
-      principalCents: warrantyItems.principalCents,
-      postingDay: warrantyItems.postingDay,
-      direction: warrantyItems.loanDirection,
-      basis: warrantyItems.interestRateBasis,
-    })
-    .from(warrantyItems)
-    .where(eq(warrantyItems.id, itemId))
-    .get();
-  // No basis means the rate was typed under a promise that nothing would be computed from it (D2).
-  if (!item || item.basis === null) return null;
-
-  const anchor = tx
-    .select({ asOfDate: loanAnchors.asOfDate, balanceCents: loanAnchors.balanceCents })
-    .from(loanAnchors)
-    // A withdrawn statement no longer governs: the one before it does (review A3).
-    .where(and(eq(loanAnchors.itemId, itemId), isNull(loanAnchors.retractedAt)))
-    .orderBy(desc(loanAnchors.asOfDate), desc(loanAnchors.id))
-    .limit(1)
-    .get();
-  // Nothing has ever been confirmed, so there is no figure to estimate forward from.
-  if (anchor === undefined) return null;
-
-  /*
-    Movements in the loan's OWN frame, dated by the TRANSACTION (the v1.25.0 rule). loanSignedDelta
-    is applied here so the engine never learns which way the loan points -- ruling P4, which is also
-    why the literal stays out of ledger.ts.
-  */
-  const movements = tx
-    .select({
-      date: transactions.date,
-      appliedCents: loanPayments.appliedCents,
-      txnAmountCents: transactions.amountCents,
-    })
-    .from(loanPayments)
-    .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-    .where(and(eq(loanPayments.itemId, itemId), gt(transactions.date, anchor.asOfDate)))
-    .orderBy(asc(transactions.date), asc(loanPayments.id))
-    .all()
-    .map((row) => ({
-      date: row.date,
-      amountCents: loanSignedDelta(item.direction, row.txnAmountCents < 0 ? -row.appliedCents : row.appliedCents),
-    }));
-
-  const stored = tx
-    .select({
-      kind: loanPostings.kind,
-      periodStart: loanPostings.periodStart,
-      periodEnd: loanPostings.periodEnd,
-      openingCents: loanPostings.openingCents,
-      interestCents: loanPostings.interestCents,
-      paymentsCents: loanPostings.paymentsCents,
-      advancesCents: loanPostings.advancesCents,
-      closingCents: loanPostings.closingCents,
-      rateBps: loanPostings.rateBps,
-      basis: loanPostings.basis,
-      averageDailyBalanceCents: loanPostings.averageDailyBalanceCents,
-      note: loanPostings.note,
-    })
-    .from(loanPostings)
-    /*
-      BY PERIOD START, not period end. A statement supersedes every period that BEGAN before it --
-      including a correction, whose periodStart names the period it corrects rather than the day it
-      was found. Filtering on periodEnd meant an adjustment dated today survived a statement dated
-      last week and was counted a second time on top of it (review A1).
-    */
-    .where(and(eq(loanPostings.itemId, itemId), gte(loanPostings.periodStart, anchor.asOfDate)))
-    .orderBy(asc(loanPostings.periodEnd), asc(loanPostings.id))
-    .all();
-
-  const history = tx
-    .select({
-      effectiveFrom: loanRateHistory.effectiveFrom,
-      rateBps: loanRateHistory.rateBps,
-      basis: loanRateHistory.basis,
-    })
-    .from(loanRateHistory)
-    .where(eq(loanRateHistory.itemId, itemId))
-    .orderBy(asc(loanRateHistory.effectiveFrom), asc(loanRateHistory.id))
-    .all();
-
-  /*
-    THE ITEM'S OWN COLUMNS ARE THE FALLBACK, and this is load-bearing rather than defensive.
-
-    rateOn returns null before the first history row, and a period with no rate charges nothing --
-    so a loan that has a basis and an empty history would silently stop earning interest, with no
-    error and nothing on screen to say why. Migration 0026 backfills a row for every loan that had
-    a basis at upgrade time, but a row can still be missing: a database restored from an older
-    backup, a basis set outside the form, a history deleted.
-
-    warranty_items.interest_rate_bps and .interest_rate_basis are the CURRENT truth by design, so
-    reading them here is not a guess. Dated from the statement, because that is the earliest point
-    anything is estimated from.
-  */
-  if (history.length === 0) {
-    const rateBps = tx
-      .select({ rateBps: warrantyItems.interestRateBps })
-      .from(warrantyItems)
-      .where(eq(warrantyItems.id, itemId))
-      .get()?.rateBps;
-    /*
-      A MISSING rate is not a rate of zero (review A7). `?? 0` turned "we do not know what this
-      loan costs" into the positive claim that it costs nothing, and that claim was then written
-      into closed periods, where it stays. No rate, no ledger: the screen says the rate is missing
-      and the sweep posts nothing, which is recoverable. A rate somebody actually typed as 0 is a
-      different statement and still computes.
-    */
-    if (rateBps === null || rateBps === undefined) return null;
-    history.push({ effectiveFrom: anchor.asOfDate, rateBps, basis: item.basis });
+/**
+ * v2.3.0. A corrected start day takes the balance and the rate that began on the old one with it: left
+ * behind, they would say nothing was owed in between. Throws where a payment or another balance is in
+ * the way. The caller walks the loan again.
+ */
+export function moveLoanStart(input: { itemId: number; from: string; to: string }): void {
+  const { itemId, from, to } = input;
+  const db = getDb();
+  const facts = loanFacts(db, itemId);
+  if (facts === null || from === to) return;
+  const [first, second] = facts.checks;
+  const paid = facts.movements[0]?.date;
+  if (paid !== undefined && to > paid) throw new Error(`There is a payment from ${dayLabel(paid, '')}, so the loan cannot start after that.`);
+  if (first === undefined || first.date !== from) return;
+  if (second !== undefined && to >= second.date) throw new Error(`There is a balance from ${dayLabel(second.date, '')}, so the loan has to start before that.`);
+  db.update(loanAnchors).set({ asOfDate: to }).where(eq(loanAnchors.id, first.id!)).run();
+  const next = listRateHistory(itemId).find((rate) => rate.effectiveFrom > from)?.effectiveFrom;
+  if (next === undefined || to < next) {
+    db.update(loanRateHistory).set({ effectiveFrom: to }).where(and(eq(loanRateHistory.itemId, itemId), eq(loanRateHistory.effectiveFrom, from))).run();
   }
+  dateNewestBalance(db, itemId);
+}
 
-  return {
-    direction: item.direction,
-    input: {
-      startDate: anchor.asOfDate,
-      startBalanceCents: anchor.balanceCents,
-      principalCents: item.principalCents,
-      postingDay: postingDayFor(item.purchaseDate, item.postingDay),
-      rateHistory: history,
-      movements,
-      stored,
-      today,
-    },
-  };
+/** What a payment would do. */
+export interface PaymentPreview {
+  /** What it takes off the loan, or adds to it. */
+  appliedCents: number;
+  /** How much of a repayment covers interest. */
+  interestCents: number;
+  /** Everything owed today, with it in. */
+  owingCents: number;
+  /** The day of the newest balance, when it is part of that balance already and moves nothing. */
+  insideBalanceOf: string | null;
+  /** The day of the newest balance, when that is its own day: only a person knows which came first. */
+  balanceOn: string | null;
 }
 
 /**
- * The ledger for a loan, or null when it has no basis or has never been anchored -- or (v1.64.1)
- * when the viewer cannot open the loan (getWarrantyItem). Its payment rows read `Payment`, never the
- * bank text of the transaction behind them.
+ * v2.3.0. What the page says before a payment is saved, from the same walk that saves it. `cents` is in
+ * the loan's own frame, a repayment negative, and `without` is the payment this one is to replace. Null
+ * when the loan has no balance.
+ */
+export function previewPayment(input: { itemId: number; date: string; cents: number; after: boolean; without?: number; today: string }): PaymentPreview | null {
+  const facts = followedFacts(getDb(), input.itemId);
+  if (facts === null) return null;
+  const id = -1;
+  const others = facts.movements.filter((move) => move.id !== input.without);
+  const walk = factsNow({ ...facts, movements: [...others, { id, date: input.date, amountCents: input.cents, after: input.after }].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)) }, input.today)!;
+  const history = safely(input.itemId, () => buildHistory(walk));
+  if (history === null) return null;
+  const newest = walk.checks.at(-1)!;
+  return {
+    appliedCents: history.applied.get(id) ?? 0,
+    interestCents: history.rows.find((row) => row.id === id && row.kind === 'payment')?.detail?.paidToInterestCents ?? 0,
+    owingCents: history.owingCents,
+    insideBalanceOf: isInside({ date: input.date, after: input.after }, newest) ? newest.date : null,
+    balanceOn: newest.date === input.date ? newest.date : null,
+  };
+}
+
+/** What the app has for a day, to hold a balance against. */
+export interface DayFigure {
+  /** Everything owed, interest so far included. Null when no earlier balance reaches that day. */
+  owingCents: number | null;
+  /** How much of it is interest that is not on the balance yet. */
+  accruedCents: number;
+  /** A balance was typed in for that very day: another one takes its place, so it is not counted here. */
+  hasBalance: boolean;
+  /** A later balance, which goes on deciding what is owed now. */
+  newerOn: string | null;
+}
+
+export function loanOnDay(itemId: number, day: string): DayFigure {
+  const facts = followedFacts(getDb(), itemId);
+  const newest = facts?.checks.at(-1)?.date ?? '';
+  const input = facts === null ? null : factsOn({ ...facts, checks: facts.checks.filter((check) => check.date !== day) }, day);
+  const history = input === null ? null : safely(itemId, () => buildHistory(input));
+  return {
+    owingCents: history?.owingCents ?? null,
+    accruedCents: history?.accruedCents ?? 0,
+    hasBalance: facts?.checks.some((check) => check.date === day) ?? false,
+    newerOn: newest > day ? newest : null,
+  };
+}
+
+/** What a transaction that was just put on a loan did to it, in one line. */
+export function whatItDid(input: { itemId: number; txnId: number; today: string }): string {
+  const { itemId, txnId, today } = input;
+  const db = getDb();
+  const link = db
+    .select({
+      day: transactions.date,
+      wholeCents: transactions.amountCents,
+      amountCents: loanPayments.amountCents,
+      appliedCents: loanPayments.appliedCents,
+      after: loanPayments.afterBalance,
+      direction: warrantyItems.loanDirection,
+    })
+    .from(loanPayments)
+    .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
+    .innerJoin(warrantyItems, eq(warrantyItems.id, loanPayments.itemId))
+    .where(and(eq(loanPayments.itemId, itemId), eq(loanPayments.txnId, txnId)))
+    .get();
+  if (link === undefined) return 'Saved.';
+  const facts = followedFacts(db, itemId);
+  const newest = facts === null ? undefined : factsNow(facts, today)!.checks.at(-1)!.date;
+  return loanSavedWords({
+    direction: link.direction,
+    isRepayment: isLoanRepayment(link.direction, link.wholeCents),
+    amountCents: link.amountCents,
+    appliedCents: link.appliedCents,
+    owingCents: owingOn(db, itemId, today),
+    insideBalanceOf: newest !== undefined && isInside({ date: link.day, after: link.after }, { date: newest }) ? dayLabel(newest, today) : null,
+    day: dayLabel(link.day, today),
+    isAhead: link.day > today,
+  });
+}
+
+/** The payments on a loan that somebody typed in here: they go with it when it is deleted, if a person says so. */
+export function typedPaymentsOn(itemId: number, viewer: Viewer): number[] {
+  return itemLedger(itemId, viewer).rows.filter((row) => row.typed).map((row) => row.txnId);
+}
+
+/** Before a loan is deleted: gives the transactions named after it the bank's name back, and answers with which they were. */
+export function releaseLoanNames(itemId: number, at: string): number[] {
+  const db = getDb();
+  const ids = db.select({ txnId: loanPayments.txnId }).from(loanPayments).where(eq(loanPayments.itemId, itemId)).all().map((row) => row.txnId);
+  for (const txnId of ids) revertLoanDescription(db, txnId, at);
+  return ids;
+}
+
+/**
+ * The loan from its newest balance to a day, or null when there is no interest to work out, no balance
+ * that old, or (v1.64.1) when the viewer cannot open the loan (getWarrantyItem).
  */
 export function loanLedger(itemId: number, today: string, viewer: Viewer, options: { days?: boolean } = {}): Ledger | null {
   if (getWarrantyItem(itemId, viewer) === null) return null;
   const facts = ledgerFacts(getDb(), itemId, today);
-  return facts === null ? null : buildLedger(facts.input, options);
+  return facts === null ? null : safely(itemId, () => buildLedger(facts, options));
 }
 
 /**
- * P2. Write down every closed period that has none, and settle any correction the stored rows need.
- *
- * Idempotent, because it is called from everywhere: the nightly sweep, the boot catch-up, a payment
- * being linked or unlinked, a rate change, a reconcile. The engine decides what is missing by
- * comparing periods to rows, so calling this twice in a second writes once.
- *
- * It never writes current_balance_cents itself -- it calls recomputeBalance, which stays the single
- * writer of that column (guard G3).
+ * v2.3.0. The whole of a loan, from its first balance to today: what its page and its spreadsheet
+ * show, with or without interest. Null when no balance is followed, or the viewer cannot open it.
+ * Its payments carry the transaction's id and never the bank's text.
+ */
+export function loanHistory(itemId: number, today: string, viewer: Viewer, options: { days?: boolean } = {}): LoanHistory | null {
+  if (getWarrantyItem(itemId, viewer) === null) return null;
+  const facts = followedFacts(getDb(), itemId);
+  const input = facts === null ? null : factsNow(facts, today);
+  return input === null ? null : safely(itemId, () => buildHistory(input, options));
+}
+
+/**
+ * P2. Write down every period that has closed, for one loan. Safe to call at any time: the walk decides
+ * what is missing, so a second call the same day writes nothing.
  */
 export function postDueInterest(
   itemId: number,
   today: string,
-  opts: { actorUserId?: number | null; at?: Date; collect?: PostedLoan[]; tx?: ReturnType<typeof getDb> } = {},
-): { posted: StoredPosting[]; adjusted: StoredPosting | null } {
-  const stamp = nowIso(opts.at ?? new Date());
-  /*
-    An OPTIONAL transaction handle, so a caller that must be atomic with its own write (setLoanAnchor)
-    can hand one down. better-sqlite3 nests through savepoints, so the earlier note here claiming a
-    nested db.transaction would deadlock was wrong -- and the cost of believing it was a reconcile
-    that committed a balance it already knew to be too high, then corrected it afterwards in a call
-    whose failure was swallowed (review A2).
-  */
-  const run = (tx: ReturnType<typeof getDb>) => {
-    const facts = ledgerFacts(tx, itemId, today);
-    if (facts === null) return { posted: [], adjusted: null };
-
-    let ledger = buildLedger(facts.input);
-
-    /*
-      THE RE-CUT (2026-09-20). A payment dated inside a period that has already been posted makes
-      that row, and every row after it, a statement about a balance that is no longer true. Until
-      now those rows were left standing and the difference was swept into dated corrections, so a
-      household entering a year of payments by hand ended up with a ledger whose interest charges
-      could not be reproduced from the balances printed beside them.
-
-      Rows the app worked out itself are estimates, and an estimate can be made again. So they are
-      deleted and the periods posted fresh. TWO BOUNDS, and both matter:
-
-        - recutFromPeriodStart: nothing before the period that actually changed is touched.
-        - facts.input.startDate, which IS the newest statement's date (ledgerFacts reads the anchor
-          into it): a figure a person confirmed against a real statement is never deleted. This is
-          the fourth reader of the period-START wall, and it filters the same way the other three
-          do -- on periodStart, so a correction dated today whose periodStart names last month goes
-          with the period it corrects.
-
-      One pass, never a loop: after the delete those periods have no stored row at all, so the
-      rebuilt ledger finds nothing left to mismatch against and proposes them as ordinary postings.
-    */
-    if (ledger.recutFromPeriodStart !== null) {
-      tx.delete(loanPostings)
-        .where(
-          and(
-            eq(loanPostings.itemId, itemId),
-            gte(loanPostings.periodStart, ledger.recutFromPeriodStart),
-            gte(loanPostings.periodStart, facts.input.startDate),
-          ),
-        )
-        .run();
-      const afterCut = ledgerFacts(tx, itemId, today);
-      if (afterCut === null) return { posted: [], adjusted: null };
-      ledger = buildLedger(afterCut.input);
-    }
-
-    if (ledger.duePostings.length === 0 && ledger.dueAdjustment === null) {
-      return { posted: [] as StoredPosting[], adjusted: null as StoredPosting | null };
-    }
-
-    const write = (row: StoredPosting) =>
-      tx
-        .insert(loanPostings)
-        .values({
-          itemId,
-          kind: row.kind,
-          periodStart: row.periodStart,
-          periodEnd: row.periodEnd,
-          openingCents: row.openingCents,
-          interestCents: row.interestCents,
-          paymentsCents: row.paymentsCents,
-          advancesCents: row.advancesCents,
-          closingCents: row.closingCents,
-          rateBps: row.rateBps,
-          basis: row.basis,
-          averageDailyBalanceCents: row.averageDailyBalanceCents,
-          note: row.note,
-          createdAt: stamp,
-          createdByUserId: opts.actorUserId ?? null,
-        })
-        // Two callers racing on the same period (a payment landing as the nightly sweep runs) must
-        // not produce two rows. The partial unique index makes the second a no-op.
-        .onConflictDoNothing()
-        .run();
-
-    for (const row of ledger.duePostings) write(row);
-    if (ledger.dueAdjustment !== null) write(ledger.dueAdjustment);
-
-    const item = tx
-      .select({ direction: warrantyItems.loanDirection, balance: warrantyItems.currentBalanceCents })
-      .from(warrantyItems)
-      .where(eq(warrantyItems.id, itemId))
-      .get();
-    if (item) {
-      const { balance } = recomputeBalance(tx, itemId, item.direction, item.balance ?? 0);
-      tx.update(warrantyItems).set({ currentBalanceCents: balance }).where(eq(warrantyItems.id, itemId)).run();
-    }
-
-    return { posted: ledger.duePostings, adjusted: ledger.dueAdjustment };
-  };
-
-  const written = opts.tx === undefined ? getDb().transaction(run) : run(opts.tx);
-
-  /*
-    N2. One line per LOAN, not per period: catching up three missed months is one thing that
-    happened, not three. And when a sweep is running, the lines are collected so the whole sweep
-    sends one message -- five loans posting on the same night is one message naming five, which is
-    the 2026-09-09 ruling about coming_due applied to this event.
-  */
-  if (written.posted.length > 0 || written.adjusted !== null) {
-    const line = postedLine(itemId, written);
-    if (line !== null) {
-      if (opts.collect !== undefined) opts.collect.push(line);
-      else announce([line], opts.at ?? new Date());
-    }
-  }
-  return written;
+  opts: { actorUserId?: number | null; at?: Date; collect?: PostedLoan[] } = {},
+): { posted: StoredPosting[] } {
+  const done = getDb().transaction((tx) => bringUpToDate(tx, itemId, opts.at ?? new Date(), { ...opts, today }));
+  return { posted: done?.posted ?? [] };
 }
 
-/** What one loan did in this call, as the single line N2 puts in the message. */
-function postedLine(
-  itemId: number,
-  written: { posted: StoredPosting[]; adjusted: StoredPosting | null },
-): PostedLoan | null {
-  const item = getDb()
-    .select({
-      name: warrantyItems.name,
-      ownerUserId: warrantyItems.ownerUserId,
-      balance: warrantyItems.currentBalanceCents,
-    })
-    .from(warrantyItems)
-    .where(eq(warrantyItems.id, itemId))
-    .get();
-  if (!item) return null;
-  const rows = [...written.posted, ...(written.adjusted === null ? [] : [written.adjusted])];
-  const newest = rows.reduce((best, row) => (row.periodEnd > best.periodEnd ? row : best));
-  return {
-    itemId,
-    itemName: item.name,
-    ownerUserId: item.ownerUserId,
-    // The whole catch-up, summed: what this loan charged since anyone last looked.
-    interestCents: rows.reduce((total, row) => total + row.interestCents, 0),
-    balanceCents: item.balance ?? newest.closingCents,
-    periodEnd: newest.periodEnd,
-    adjusted: written.adjusted !== null,
-  };
+/**
+ * What one loan did in this call, as the single line N2 puts in the message: catching up three missed
+ * months is one thing that happened, not three. Null when no interest was added.
+ */
+function postedLine(tx: LoanTx, itemId: number, done: RefreshedLoan): PostedLoan | null {
+  const interestCents = done.posted.reduce((total, row) => total + row.interestCents, 0);
+  if (interestCents === 0) return null;
+  const item = tx.select({ name: warrantyItems.name, ownerUserId: warrantyItems.ownerUserId }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get()!;
+  return { itemId, itemName: item.name, ownerUserId: item.ownerUserId, interestCents, balanceCents: done.balanceCents, periodEnd: done.posted.at(-1)!.periodEnd };
 }
 
 function announce(lines: PostedLoan[], at: Date): void {
@@ -1414,192 +1058,92 @@ function announce(lines: PostedLoan[], at: Date): void {
 }
 
 /**
- * P3. Every loan that has a basis, in one sweep. The nightly job and the boot catch-up both call
- * this, so a machine that was switched off for a month posts the month it missed.
+ * P3. Every loan with a balance, in one sweep. The nightly job and the boot catch-up both call this, so
+ * a machine that was switched off for a month posts the month it missed, a payment dated ahead counts
+ * on its day, and what an older version stored wrong is put right without anybody touching the loan.
  */
-export function postAllDueInterest(
-  today: string,
-  at: Date = new Date(),
-): { items: number; posted: number; adjusted: number; failed: number } {
-  const ids = getDb()
-    .select({ id: warrantyItems.id })
-    .from(warrantyItems)
-    .where(isNotNull(warrantyItems.interestRateBasis))
-    .all();
-
+export function postAllDueInterest(today: string, at: Date = new Date()): { items: number; posted: number; failed: number } {
+  const ids = getDb().select({ id: warrantyItems.id }).from(warrantyItems).where(isNotNull(warrantyItems.currentBalanceCents)).all();
   let items = 0;
   let posted = 0;
-  let adjusted = 0;
   let failed = 0;
-  // Collected rather than sent one at a time: the sweep is one event, however many loans it touched.
+  // Collected, not sent one at a time: the sweep is one event, however many loans it touched.
   const lines: PostedLoan[] = [];
   for (const { id } of ids) {
-    /*
-      PER ITEM. One loan with a corrupt date used to throw out of the loop, so every loan after it
-      silently stopped posting and the nightly job logged a single line (review A4). A failure is
-      counted and reported instead.
-    */
+    // PER ITEM: one loan that cannot be worked out must not stop the ones after it (review A4).
     try {
-      const result = postDueInterest(id, today, { at, collect: lines });
-      if (result.posted.length > 0 || result.adjusted !== null) items += 1;
-      posted += result.posted.length;
-      if (result.adjusted !== null) adjusted += 1;
+      const months = postDueInterest(id, today, { at, collect: lines }).posted.length;
+      if (months > 0) items += 1;
+      posted += months;
     } catch (error) {
       failed += 1;
       console.error('[loans] could not post due interest for item ' + id, error);
     }
   }
   if (lines.length > 0) announce(lines, at);
-  return { items, posted, adjusted, failed };
+  return { items, posted, failed };
 }
 
 /**
- * A3. Withdraw a statement.
- *
- * A statement typed with the wrong year could not be undone: the newest as_of_date governs, the
- * table is append-only, and entering the right one does not help because the right one is older and
- * never wins. The balance sat on a figure nobody meant, every payment was zeroed behind its wall,
- * and the only route back was direct SQL.
- *
- * The row is kept -- this app does not forget what somebody entered, and the reconciliation history
- * is a record of what was seen -- but every balance read skips it, so the statement before it takes
- * over. The postings that ran from the withdrawn date are re-cut on the way out.
+ * A3. Takes a balance back. The row is kept and every read skips it, so the one before it governs
+ * again. `only`: a loan's one balance stays, because there is nothing to count from without it (2.3.0:
+ * taking it back left the loan at zero, "Paid off", with no way back).
  */
-export function retractLoanAnchor(input: { anchorId: number; itemId: number; actorUserId: number | null; at?: Date }): boolean {
+export function retractLoanAnchor(input: { anchorId: number; itemId: number; actorUserId: number | null; at?: Date }): 'done' | 'only' | 'gone' {
   const at = input.at ?? new Date();
-  const stamp = nowIso(at);
-  const itemId = getDb().transaction((tx) => {
-    const row = tx
-      .select({ itemId: loanAnchors.itemId, asOfDate: loanAnchors.asOfDate, retractedAt: loanAnchors.retractedAt })
+  return getDb().transaction((tx) => {
+    const live = tx
+      .select({ id: loanAnchors.id })
       .from(loanAnchors)
-      // v1.58.1: the anchor must belong to the item the caller was cleared to act on.
-      .where(and(eq(loanAnchors.id, input.anchorId), eq(loanAnchors.itemId, input.itemId)))
-      .get();
-    if (!row || row.retractedAt !== null) return null;
-
-    tx.update(loanAnchors).set({ retractedAt: stamp }).where(eq(loanAnchors.id, input.anchorId)).run();
-    // Anything posted from the withdrawn statement forward described a cycle cut at a date that no
-    // longer means anything, so it goes and the sweep below re-cuts it from the statement that now
-    // governs. Postings before it are untouched history.
-    tx.delete(loanPostings)
-      .where(and(eq(loanPostings.itemId, row.itemId), gte(loanPostings.periodStart, row.asOfDate)))
-      .run();
-
-    const item = tx
-      .select({ direction: warrantyItems.loanDirection, balance: warrantyItems.currentBalanceCents })
-      .from(warrantyItems)
-      .where(eq(warrantyItems.id, row.itemId))
-      .get();
-    if (item) {
-      postDueInterest(row.itemId, todayIso(at), { tx, actorUserId: input.actorUserId, at });
-      const { balance } = recomputeBalance(tx, row.itemId, item.direction, item.balance ?? 0);
-      tx.update(warrantyItems).set({ currentBalanceCents: balance }).where(eq(warrantyItems.id, row.itemId)).run();
-    }
-    return row.itemId;
+      // v1.58.1: the balance must belong to the item the caller was cleared to act on.
+      .where(and(eq(loanAnchors.itemId, input.itemId), isNull(loanAnchors.retractedAt)))
+      .all();
+    if (!live.some((row) => row.id === input.anchorId)) return 'gone';
+    if (live.length === 1) return 'only';
+    tx.update(loanAnchors).set({ retractedAt: nowIso(at) }).where(eq(loanAnchors.id, input.anchorId)).run();
+    dateNewestBalance(tx, input.itemId);
+    bringUpToDate(tx, input.itemId, at, { actorUserId: input.actorUserId });
+    return 'done';
   });
-  return itemId !== null;
 }
 
-/**
- * P4. Bring a loan's postings up to date after something changed underneath them.
- *
- * Called AFTER the caller's own transaction has committed, never inside it: postDueInterest opens
- * one of its own, and nesting would deadlock better-sqlite3. It is also deliberately swallowed --
- * a payment must still link, and an import must still finish, if posting interest fails. The next
- * nightly sweep picks it up.
- */
-function postAfterChange(itemId: number, at: Date): void {
-  try {
-    postDueInterest(itemId, todayIso(at), { at });
-  } catch (error) {
-    // A LedgerRangeError here means a corrupt date on THIS loan; every other loan is unaffected and
-    // the payment that triggered this has already been linked. Log and carry on (review A4).
-    console.error('[loans] could not post due interest for item', itemId, error);
-  }
+/** Puts a balance back that was taken back, in place of any other for its day. False when it is not there to put back. */
+export function restoreLoanAnchor(input: { anchorId: number; itemId: number; at?: Date }): boolean {
+  const at = input.at ?? new Date();
+  return getDb().transaction((tx) => {
+    const row = tx
+      .select({ day: loanAnchors.asOfDate })
+      .from(loanAnchors)
+      .where(and(eq(loanAnchors.id, input.anchorId), eq(loanAnchors.itemId, input.itemId), isNotNull(loanAnchors.retractedAt)))
+      .get();
+    if (row === undefined) return false;
+    takeBackDay(tx, input.itemId, row.day, nowIso(at));
+    tx.update(loanAnchors).set({ retractedAt: null }).where(eq(loanAnchors.id, input.anchorId)).run();
+    dateNewestBalance(tx, input.itemId);
+    bringUpToDate(tx, input.itemId, at);
+    return true;
+  });
 }
 
+/** Everything owed today, interest so far included, for telling a loan that was just cleared from one that already was. */
+const owedNow = (itemId: number, at: Date): number | null => owingOn(getDb(), itemId, todayIso(at));
+
 /**
- * N5. Announce a loan that has just reached zero.
- *
- * Takes the balance BEFORE and reads the one after, so it can tell "just cleared" from "was
- * already clear" -- a payment against a loan sitting at zero is not a payoff. The direction is
- * passed through to the renderer, which owns the wording; this file still never spells it (P4).
+ * N5. Announce a loan that has just reached zero. By everything owed, not by the balance alone: the
+ * interest so far this month is owed too, and until 2.3.0 a loan was called paid off without it.
  */
 function announceIfPaidOff(itemId: number, before: number | null, at: Date): void {
   try {
-    if (before === null || before <= 0) return;
+    if (before === null || before <= 0 || owedNow(itemId, at) !== 0) return;
     const item = getDb()
-      .select({
-        name: warrantyItems.name,
-        balance: warrantyItems.currentBalanceCents,
-        ownerUserId: warrantyItems.ownerUserId,
-        direction: warrantyItems.loanDirection,
-      })
+      .select({ name: warrantyItems.name, ownerUserId: warrantyItems.ownerUserId, direction: warrantyItems.loanDirection })
       .from(warrantyItems)
       .where(eq(warrantyItems.id, itemId))
       .get();
-    if (!item || item.balance !== 0) return;
-    raiseLoanPaidOff({
-      itemId,
-      itemName: item.name,
-      ownerUserId: item.ownerUserId,
-      direction: item.direction,
-      at,
-    });
+    if (item) raiseLoanPaidOff({ itemId, itemName: item.name, ownerUserId: item.ownerUserId, direction: item.direction, at });
   } catch (error) {
     console.error('[loans] could not announce a paid-off loan', error);
   }
-}
-
-/** Linked movements dated after one statement and up to and including the next. */
-function movementsBetween(
-  tx: ReturnType<typeof getDb>,
-  itemId: number,
-  afterDate: string,
-  throughDate: string,
-): { appliedCents: number; txnAmountCents: number }[] {
-  return tx
-    .select({ appliedCents: loanPayments.appliedCents, txnAmountCents: transactions.amountCents })
-    .from(loanPayments)
-    .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-    .where(
-      and(
-        eq(loanPayments.itemId, itemId),
-        gt(transactions.date, afterDate),
-        lte(transactions.date, throughDate),
-      ),
-    )
-    .all();
-}
-
-/**
- * Item 6 (v1.21.0 backlog): the explicit repair action the backlog required -- "there must be a
- * route back" -- for a loan whose current_balance_cents predates this fix and is already wrong.
- * Reuses recomputeBalance exactly as link() now does, just invoked over the whole ledger on
- * demand instead of triggered by inserting one more row: existing loans self-heal only as NEW
- * activity touches them, so a loan with no reason to get a new link soon needs a way back that
- * does not require deleting and recreating it, which is the thing the report actually had to do.
- *
- * Does not touch balance_updated_at (MUST-11.8): this recomputes what the payments already on
- * record imply, in the order they actually happened -- it is not a person typing a new number.
- */
-export function recomputeLoanBalance(itemId: number): { balanceCents: number } {
-  return getDb().transaction((tx) => {
-    const item = tx
-      .select({ balance: warrantyItems.currentBalanceCents, direction: warrantyItems.loanDirection })
-      .from(warrantyItems)
-      .where(eq(warrantyItems.id, itemId))
-      .get();
-    if (!item) throw new Error('That loan no longer exists.');
-    if (item.balance === null) throw new Error('This loan has no balance being tracked yet.');
-
-    const { balance } = recomputeBalance(tx, itemId, item.direction, item.balance);
-    tx.update(warrantyItems)
-      .set({ currentBalanceCents: balance })
-      .where(eq(warrantyItems.id, itemId))
-      .run();
-    return { balanceCents: balance };
-  });
 }
 
 interface Candidate {
@@ -1923,16 +1467,12 @@ export function applyPaymentMatchers(txnIds: number[], at: Date = new Date(), re
   if (txnIds.length === 0) return 0;
   try {
     const stamp = nowIso(at);
-    return getDb().transaction((tx) => {
+    // The loans this batch wrote a payment on, and what each owed before it.
+    const paidFrom = new Map<number, number | null>();
+    const count = getDb().transaction((tx) => {
       const rules = activeRules(tx);
       if (rules.length === 0) return 0; // the loans-side dormancy bail
-      const balances = new Map(rules.map((rule) => [rule.itemId, rule.balanceCents]));
-      // v1.14.0 (spec BU, ruling P4): the running balance below moves the way the LOAN moves,
-      // not the way the account does, so the sign flip needs each item's own direction on hand.
-      const directions = new Map(rules.map((rule) => [rule.itemId, rule.direction]));
       const linked = alreadyLinked(tx, txnIds);
-      // C10: the loans this batch actually wrote a row against, replayed once each at the end.
-      const touched = new Set<number>();
 
       let created = 0;
       for (const txn of candidates(tx, txnIds)) {
@@ -1962,35 +1502,70 @@ export function applyPaymentMatchers(txnIds: number[], at: Date = new Date(), re
           continue;
         }
 
-        if (!linkRow(tx, { txnId: txn.id, itemId: match.itemId, signedAmountCents: txn.amountCents, source: 'rule', at: stamp })) {
-          continue;
-        }
-        touched.add(match.itemId);
+        if (!paidFrom.has(match.itemId)) paidFrom.set(match.itemId, owingOn(tx, match.itemId, todayIso(at)));
+        if (!linkRow(tx, { txnId: txn.id, itemId: match.itemId, amountCents: txn.amountCents, source: 'rule', at: stamp })) continue;
         linked.add(txn.id);
         created += 1;
       }
 
-      /*
-        ONE REPLAY PER LOAN, after every row is in (review C10).
-
-        Item 6 (v1.21.0 backlog) established that the balance is REPLACED by a full chronological
-        replay rather than advanced by a running delta -- that still holds, and is what makes this
-        safe: the replay reads the whole ledger from the statement forward, so it does not care how
-        many rows arrived since the last one. Doing it per row was therefore quadratic work for an
-        answer only the last pass could give.
-      */
-      for (const itemId of touched) {
-        const balance = balances.get(itemId);
-        if (balance === null || balance === undefined) continue;
-        replayAndStore(tx, itemId, directions.get(itemId) ?? 'owed', balance);
-      }
+      // Once per loan, after every row is in (review C10): the walk reads all of them anyway.
+      for (const itemId of paidFrom.keys()) bringUpToDate(tx, itemId, at);
       return created;
     });
+    settleLoans([...paidFrom].map(([itemId, cents]) => ({ itemId, paidFrom: cents })), at);
+    return count;
   } catch (error) {
     console.error('[loans] matcher failed', error);
     if (report) report.failed = true;
     return 0;
   }
+}
+
+/** Money that went out since a day, on no loan and paying no bill, and not what the loan itself is for. Oldest first. */
+function looseRows(
+  tx: LoanTx,
+  loan: { startedBy: number | null; direction: LoanDirection; ownerScopeId: number | null },
+  since: string,
+  match: SQL,
+): { id: number; day: string; merchant: string; amountCents: number }[] {
+  return tx
+    .select({ id: transactions.id, day: transactions.date, merchant: transactions.normalizedMerchant, amountCents: transactions.amountCents })
+    .from(transactions)
+    .where(
+      and(
+        gte(transactions.date, since),
+        eq(transactions.isTransfer, false),
+        lt(transactions.amountCents, 0),
+        match,
+        loan.ownerScopeId === null ? undefined : soleOwnerClause(loan.ownerScopeId),
+        sql`not exists (select 1 from ${loanPayments} lp where lp.txn_id = ${transactions.id})`,
+        sql`not exists (select 1 from ${billInstallments} bi where bi.paid_txn_id = ${transactions.id})`,
+      ),
+    )
+    .orderBy(asc(transactions.date), asc(transactions.id))
+    .all()
+    .filter((row) => !startedTheDebt(loan, row.id, row.amountCents));
+}
+
+/** The day of the newest balance somebody gave a loan. */
+function newestBalanceDay(tx: LoanTx, itemId: number): string | null {
+  return (
+    tx
+      .select({ day: sql<string | null>`max(${loanAnchors.asOfDate})` })
+      .from(loanAnchors)
+      .where(and(eq(loanAnchors.itemId, itemId), isNull(loanAnchors.retractedAt)))
+      .get()?.day ?? null
+  );
+}
+
+export interface LookedBack {
+  linked: number;
+  /** What the ones since the newest balance took off. */
+  appliedCents: number;
+  /** How many the newest balance has in it already. */
+  inBalance: number;
+  /** Every one it linked, for Undo. */
+  txnIds: number[];
 }
 
 /**
@@ -1999,323 +1574,310 @@ export function applyPaymentMatchers(txnIds: number[], at: Date = new Date(), re
  * the same matching and clamping rules, and stops after LOAN_BACKFILL_MAX links. One
  * transaction, and it reports both the count and the total applied so a mistake is visible
  * immediately rather than discovered a month later.
+ *
+ * v2.3.0: "the same rules" is true now. Until then this pass read neither the amount band nor the bills,
+ * so it took a lender's fee for a payment, and counted one transaction on a bill and on the loan.
  */
-export function backfillLoanRule(
-  ruleId: number,
-  opts: { days?: number; max?: number; at?: Date } = {},
-): { linked: number; appliedCents: number } {
+export function backfillLoanRule(ruleId: number, opts: { days?: number; max?: number; at?: Date } = {}): LookedBack {
+  const none: LookedBack = { linked: 0, appliedCents: 0, inBalance: 0, txnIds: [] };
   const at = opts.at ?? new Date();
   const since = addDaysIso(todayIso(at), -(opts.days ?? LOAN_BACKFILL_DAYS));
   const cap = opts.max ?? LOAN_BACKFILL_MAX;
   try {
     const stamp = nowIso(at);
-    return getDb().transaction((tx) => {
+    let paidFrom: MovedLoan | null = null;
+    const result = getDb().transaction((tx) => {
       // v1.12.0: backfill stays loan-only (design doc, Component 5) -- a bill ruleId is simply
       // not found here, same "no link, no error" shape as every other dormant-rule case.
       const rule = activeRules(tx).find((candidate) => candidate.ruleId === ruleId && candidate.kind === 'loan');
-      if (rule === undefined) return { linked: 0, appliedCents: 0 };
-      // activeRules' WHERE clause requires a non-null balance for every loan-kind row it
-      // returns, so this is never actually null; the fallback only satisfies the type after
-      // ActiveRule.balanceCents was widened to number | null for the bill branch.
-      const anchoredBalance = rule.balanceCents ?? 0;
+      if (rule === undefined) return none;
+      paidFrom = { itemId: rule.itemId, paidFrom: owingOn(tx, rule.itemId, todayIso(at)) };
 
-      const rows = tx
-        .select({
-          id: transactions.id,
-          accountId: transactions.accountId,
-          amountCents: transactions.amountCents,
-        })
-        .from(transactions)
-        .where(
-          and(
-            gte(transactions.date, since),
-            eq(transactions.isTransfer, false),
-            sql`${transactions.amountCents} < 0`,
-            sql`instr(${transactions.normalizedMerchant}, ${rule.merchantContains}) > 0`,
-            rule.accountId === null ? sql`1 = 1` : eq(transactions.accountId, rule.accountId),
-            rule.ownerScopeId === null ? sql`1 = 1` : soleOwnerClause(rule.ownerScopeId),
-            sql`not exists (select 1 from ${loanPayments} lp where lp.txn_id = ${transactions.id})`,
-          ),
-        )
-        .orderBy(asc(transactions.date), asc(transactions.id))
-        .limit(cap)
-        .all();
+      const contains = sql`instr(${transactions.normalizedMerchant}, ${rule.merchantContains}) > 0`;
+      const rows = looseRows(tx, rule, since, rule.accountId === null ? contains : and(contains, eq(transactions.accountId, rule.accountId))!)
+        .filter((row) => amountPlausibleFor(rule, row.amountCents))
+        .slice(0, cap)
+        .filter((row) => linkRow(tx, { txnId: row.id, itemId: rule.itemId, amountCents: row.amountCents, source: 'rule', at: stamp }));
+      if (rows.length === 0) return none;
 
-      const linkedTxnIds: number[] = [];
-      for (const row of rows) {
-        // The query above already filters to amount_cents < 0 (an outgoing transaction, same
-        // rule as applyPaymentMatchers -- ruling P8), so row.amountCents is always negative here.
-        if (linkRow(tx, { txnId: row.id, itemId: rule.itemId, signedAmountCents: row.amountCents, source: 'rule', at: stamp })) {
-          linkedTxnIds.push(row.id);
-        }
-      }
-      if (linkedTxnIds.length === 0) return { linked: 0, appliedCents: 0 };
-
-      /*
-        C10, and a more honest total besides. Every row goes in, then the loan is replayed once and
-        each row's share is read out of that one answer -- so what is reported is what the FINISHED
-        backfill applied, in true date order, rather than a sum of intermediate figures that an
-        older payment arriving later could change. Ruling P4: the loan's own direction, not the
-        account's.
-      */
-      const { appliedByTxnId } = replayAndStore(tx, rule.itemId, rule.direction, anchoredBalance);
-      const appliedTotal = linkedTxnIds.reduce((total, txnId) => total + (appliedByTxnId.get(txnId) ?? 0), 0);
-      return { linked: linkedTxnIds.length, appliedCents: appliedTotal };
+      // C10: what is reported is what the FINISHED backfill took off, in true date order.
+      const applied = bringUpToDate(tx, rule.itemId, at)?.applied ?? new Map<number, number>();
+      const balanceDay = newestBalanceDay(tx, rule.itemId);
+      const later = rows.filter((row) => balanceDay === null || row.day > balanceDay);
+      return {
+        linked: rows.length,
+        appliedCents: later.reduce((total, row) => total + (applied.get(row.id) ?? 0), 0),
+        inBalance: rows.length - later.length,
+        txnIds: rows.map((row) => row.id),
+      };
     });
+    if (paidFrom !== null && result.linked > 0) settleLoans([paidFrom], at);
+    return result;
   } catch (error) {
     console.error('[loans] backfill failed', error);
-    return { linked: 0, appliedCents: 0 };
+    return none;
   }
 }
 
+/** Takes a name back with the payments it linked, all at once. A payment a person put on the loan stays. False when the name is gone. */
+export function undoLoanRule(input: { ruleId: number; itemId: number; txnIds: readonly number[]; at?: Date }): boolean {
+  const at = input.at ?? new Date();
+  return getDb().transaction((tx) => {
+    const gone = tx.delete(loanMatcherRules).where(and(eq(loanMatcherRules.id, input.ruleId), eq(loanMatcherRules.itemId, input.itemId))).run();
+    if (gone.changes === 0) return false;
+    const ids = chunkIds([...input.txnIds]).flatMap((chunk) =>
+      tx
+        .select({ txnId: loanPayments.txnId })
+        .from(loanPayments)
+        .where(and(eq(loanPayments.itemId, input.itemId), eq(loanPayments.source, 'rule'), inArray(loanPayments.txnId, chunk)))
+        .all()
+        .map((row) => row.txnId),
+    );
+    if (ids.length > 0) takeOff(tx, input.itemId, ids, at);
+    return true;
+  });
+}
+
+export interface UncountedPayments {
+  /** The name they are under, as a saved name would have it. */
+  merchantContains: string;
+  count: number;
+  amountCents: number;
+}
+
 /**
- * Item 13 (v1.21.0 backlog): "set display_description automatically... with its OWN
- * display_source value ('loan'), distinct from 'manual' and 'rename'."
+ * v2.3.0. Payments of a debt that sit in the accounts and are not on it: a loan set up with a regular
+ * payment grew every month until somebody linked them, and nothing on its page said why.
  *
- * v1.31.0 R-03 / ruling R24: precedence is no longer MIRRORED here from applyRenameRules'
- * docblock -- it is READ from DISPLAY_SOURCE_PRECEDENCE (src/lib/display-source.ts), the one
- * definition both writers of display_description now consult. The old copy said it mirrored
- * applyRenameRules' rule and did not: each refused only 'manual', so each overwrote the other and
- * the label a row showed depended on which pass ran last. The order is manual > loan > rename >
- * unset, so this function may write over a rename (a bulk text-matched preference) and over its
- * own earlier loan label, and never over 'manual' (a name a person typed for THIS row).
- *
- * Still a narrow, argued exception to MUST-13.2's transactions-table boundary -- see the docblock
- * at the top of this file. src/lib/display-source.ts is pure, DB-free and imports nothing, so
- * consulting it does not widen what this file reaches for (engine.ts stays un-imported here:
- * engine.ts imports THIS file, so the dependency only runs one way).
+ * Exactly the regular payment, to one name, at least twice in the last year: one purchase of $50 is no sign
+ * of a $50 payment. Only the ones since the newest balance are counted, being the ones it does not have.
+ * Null once a name finds them.
  */
-function applyLoanDescription(
-  tx: ReturnType<typeof getDb>,
-  txnId: number,
-  itemName: string,
-  direction: LoanDirection,
-  signedAmountCents: number,
-  at: string,
-): boolean {
-  const row = tx.select({ displaySource: transactions.displaySource }).from(transactions).where(eq(transactions.id, txnId)).get();
-  if (row === undefined || !displaySourceMayWrite('loan', row.displaySource)) return false;
+export function uncountedPayments(itemId: number, today: string): UncountedPayments | null {
+  const db = getDb();
+  const loan = db
+    .select({
+      direction: warrantyItems.loanDirection,
+      paymentCents: warrantyItems.billingAmountCents,
+      startedBy: warrantyItems.transactionId,
+      ownerScopeId: itemOwnerScopeSql,
+    })
+    .from(warrantyItems)
+    .innerJoin(users, eq(users.id, warrantyItems.ownerUserId))
+    .where(eq(warrantyItems.id, itemId))
+    .get();
+  const balanceDay = newestBalanceDay(db, itemId);
+  if (loan === undefined || balanceDay === null || !lenderKeepsFigures(loan.direction)) return null;
+  const paymentCents = loan.paymentCents ?? 0;
+  if (paymentCents <= 0 || listLoanRules(itemId).length > 0) return null;
+
+  const byName = new Map<string, { seen: number; count: number }>();
+  for (const row of looseRows(db, loan, addDaysIso(today, -LOAN_BACKFILL_DAYS), eq(transactions.amountCents, -paymentCents))) {
+    const one = byName.get(row.merchant) ?? { seen: 0, count: 0 };
+    byName.set(row.merchant, { seen: one.seen + 1, count: one.count + (row.day > balanceDay && row.day <= today ? 1 : 0) });
+  }
+  const best = [...byName]
+    .filter(([merchant, { seen, count }]) => seen >= 2 && count > 0 && merchant.length >= 3)
+    .sort(([, a], [, b]) => b.count - a.count || b.seen - a.seen)[0];
+  return best === undefined ? null : { merchantContains: best[0], count: best[1].count, amountCents: paymentCents };
+}
+
+/** The purchase that started a debt is what the loan is for, not a payment on it. */
+function startedTheDebt(loan: { startedBy: number | null; direction: LoanDirection }, txnId: number, amountCents: number): boolean {
+  return loan.startedBy === txnId && isLoanRepayment(loan.direction, amountCents);
+}
+
+/**
+ * Item 13 (v1.21.0): a transaction a person put on a loan is named for it, with a `display_source` of
+ * its own ('loan'). Which writer of display_description outranks which is DISPLAY_SOURCE_PRECEDENCE
+ * (src/lib/display-source.ts, ruling R24): this may write over a rename and over itself, never over a
+ * name a person typed. The purchase that started a debt keeps the store's name (v2.3.0).
+ *
+ * Still a narrow, argued exception to MUST-13.2's transactions-table boundary: see the top of this file.
+ */
+function applyLoanDescription(tx: LoanTx, txnId: number, itemId: number, at: string): boolean {
+  const row = tx
+    .select({ displaySource: transactions.displaySource, amountCents: transactions.amountCents })
+    .from(transactions)
+    .where(eq(transactions.id, txnId))
+    .get();
+  const loan = tx
+    .select({ name: warrantyItems.name, direction: warrantyItems.loanDirection, startedBy: warrantyItems.transactionId })
+    .from(warrantyItems)
+    .where(eq(warrantyItems.id, itemId))
+    .get();
+  if (row === undefined || loan === undefined || !displaySourceMayWrite('loan', row.displaySource)) return false;
+  if (startedTheDebt(loan, txnId, row.amountCents)) return false;
   tx.update(transactions)
-    .set({ displayDescription: loanTransactionName(direction, itemName, signedAmountCents), displaySource: 'loan', updatedAt: at })
+    .set({ displayDescription: loanTransactionName(loan.direction, loan.name, row.amountCents), displaySource: 'loan', updatedAt: at })
     .where(eq(transactions.id, txnId))
     .run();
   return true;
 }
 
 /**
- * Item 13 (v1.21.0 backlog): "Unlinking must REVERT the description, exactly as deleting a rename
- * rule does" -- applyRenameRules' own "clear only what THIS source set" rule, copied for
- * display_source = 'loan' rather than 'rename'. A row this file never labelled (display_source is
- * null, 'manual' or 'rename') is left exactly as it was; only a row THIS file set is handed back
- * to raw, the same way clearing a rename rule hands a row back to the bank's own wording pending
- * whatever the rules engine next decides for it.
- *
- * v1.31.0 R-03: "pending whatever the rules engine next decides" is now IMMEDIATE rather than
- * whenever some unrelated pass next runs -- unassignFromLoanAction calls applyRenameRules for the
- * unlinked id straight after this. The call is in the action, not here, so this file still never
+ * Item 13 (v1.21.0): unlinking gives the name back, exactly as deleting a rename rule does. Only a row
+ * THIS file named is touched. applyRenameRules for the row is the action's to call, so this file never
  * reaches into the categorization engine (MUST-13.2 boundary, top of this file).
  */
-function revertLoanDescription(tx: ReturnType<typeof getDb>, txnId: number, at: string): void {
+function revertLoanDescription(tx: LoanTx, txnId: number, at: string): void {
   const row = tx.select({ displaySource: transactions.displaySource }).from(transactions).where(eq(transactions.id, txnId)).get();
   if (row === undefined || row.displaySource !== 'loan') return;
   tx.update(transactions).set({ displayDescription: null, displaySource: null, updatedAt: at }).where(eq(transactions.id, txnId)).run();
 }
 
 /**
- * v1.31.0 finding B-1: re-derives this file's own label for a row that still has a manual loan
- * link, for the one caller that can legitimately take that label away -- the clear branch of
- * setTransactionDisplayName (src/lib/categorize/engine.ts).
+ * v1.31.0 finding B-1: this file's own name for a row that still has a link a person made, for the one
+ * caller that can take it away, the clear branch of setTransactionDisplayName
+ * (src/lib/categorize/engine.ts). The step below 'manual' is 'loan', not 'rename', so clearing a typed
+ * name has to come back here first.
  *
- * WHY IT HAS TO EXIST. Clearing a hand-typed name hands the row DOWN the precedence order
- * (DISPLAY_SOURCE_PRECEDENCE, src/lib/display-source.ts), and the step below 'manual' is 'loan',
- * not 'rename'. The clear branch used to null both columns and call applyRenameRules straight
- * afterwards, so a live loan payment came back wearing the merchant's name -- and unlinking could
- * not repair it, because revertLoanDescription above only clears a row still labelled 'loan'. The
- * household's only route back was to unlink and re-link, with nothing on screen to suggest it.
+ * ONLY A `source = 'manual'` LINK: the rule and backfill paths link without naming, so restoring from
+ * one of theirs would invent a name the row never carried. v2.1.0: a transaction on a loan by a part of
+ * it never carries a loan's name either.
  *
- * WHY ONLY A `source = 'manual'` LINK. assignTransactionToLoan is the ONLY path that labels a row
- * at all -- the rule and backfill paths link without labelling (see link(), which writes no
- * description) -- so restoring from any live link would INVENT a label the row never carried and
- * make an unrelated clear look like it had labelled the row itself. The newest manual link wins,
- * which is exactly what the row was showing before the clear: each assign overwrites the last
- * one's label.
- *
- * WHY HERE RATHER THAN IN engine.ts. The label text and the precedence gate are already used in
- * this file; rebuilding either at the caller would be a second copy of this file's own answer,
- * which is the defect ruling R24 exists to stop. engine.ts already imports this module, so the
- * dependency runs the way it already ran.
- *
- * v2.1.0: a transaction on a loan by a part of it never carries a loan's name, so there is none to
- * bring back.
- *
- * Returns whether a label was written -- a caller that has just cleared a row should be able to
- * say which source now owns it rather than assume.
+ * Returns whether a name was written, so a caller can say which source now owns the row.
  */
 export function restoreLoanDescription(txnId: number, at?: Date): boolean {
-  const stamp = nowIso(at);
   return getDb().transaction((tx) => {
     if (loanOfAPart(tx, txnId) !== null) return false;
     const link = tx
-      .select({
-        itemName: warrantyItems.name,
-        direction: warrantyItems.loanDirection,
-        amountCents: transactions.amountCents,
-      })
+      .select({ itemId: loanPayments.itemId })
       .from(loanPayments)
-      .innerJoin(warrantyItems, eq(warrantyItems.id, loanPayments.itemId))
-      .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
       .where(and(eq(loanPayments.txnId, txnId), eq(loanPayments.source, 'manual')))
       .orderBy(desc(loanPayments.id))
       .limit(1)
       .get();
-    if (link === undefined) return false;
-    return applyLoanDescription(tx, txnId, link.itemName, link.direction, link.amountCents, stamp);
+    return link !== undefined && applyLoanDescription(tx, txnId, link.itemId, nowIso(at));
   });
 }
 
 /**
- * MUST-13.11: the same insert-and-decrement as the rule path, with source 'manual' and two
- * differences: it does NOT skip a transaction that already has a link to a DIFFERENT loan
- * (MUST-11.16: a combined payment is legitimate), and it does NOT require the transaction
- * to be negative, because a household may want a loan disbursement or an adjustment on the
- * record. It still refuses a transaction already linked to THIS loan; the unique index makes
- * that a no-op, reported as linked: false.
- */
-/**
  * REVIEW D2/D3/D4/D10. Can this viewer act on this pairing?
  *
- * Three actions reached these primitives with no ownership check at all -- one of them called
- * getTransaction and threw the answer away -- so any signed-in member could move any loan's balance
- * by posting two integers. The docblock above assignTransactionToLoan said warranty items were
- * household-shared and any signed-in user could link to any of them; that was true when written and
- * stopped being true in v1.13.0, when ruling R2 gave a self-visibility member a scope of their own.
+ * The gate lives HERE and not in each action, because an action that forgets is exactly the defect the
+ * review found three times. Both halves are checked: the transaction, whose amount is a private figure,
+ * and the loan, whose balance is a more private one. Out of scope reads as absent, which is
+ * getTransaction's own documented convention.
  *
- * The gate lives HERE rather than in each action, because an action that forgets is exactly the
- * defect the review found three times. Both halves are checked: the transaction, whose amount is a
- * private figure, and the loan, whose balance is a more private one.
- *
- * OUT OF SCOPE READS AS ABSENT, which is getTransaction's own documented convention: the callers
- * below refuse with the same words they already used for a row that genuinely does not exist, so
- * nothing here says whether it does.
- *
- * Background machinery -- the rule matcher, the import sweep, the scheduler -- passes
- * HOUSEHOLD_VIEWER, which ownerScope resolves to no restriction. There is no person behind those
- * calls and no screen to protect, the same reasoning listLoans' own docblock gives.
+ * Background machinery (the rule matcher, the import sweep, the scheduler) passes HOUSEHOLD_VIEWER,
+ * which ownerScope resolves to no restriction: there is no person behind those calls.
  */
 function visibleToViewer(txnId: number, itemId: number, viewer: Viewer): { txn: boolean; item: boolean } {
   return { txn: getTransaction(txnId, viewer) !== null, item: getWarrantyItem(itemId, viewer) !== null };
 }
 
-export function assignTransactionToLoan(input: { txnId: number; itemId: number; viewer: Viewer; at?: Date }): {
+/** Its other loan belongs to somebody the viewer cannot see into, so it is not theirs to take the payment from. */
+export const ON_ANOTHER_LOAN_ERROR = 'That transaction already pays a loan that is not yours to change.';
+
+export interface AssignedToLoan {
   linked: boolean;
+  /** What it did to the loan on the day it was made: less than its size when less was owed. */
   appliedCents: number;
-} {
+  /** The day of the newest balance when the payment is part of it already, so that what is owed stays the same. */
+  insideBalanceOf: string | null;
+}
+
+/**
+ * MUST-13.11: puts a whole transaction on a loan, for a person. Either sign: money lent or borrowed is
+ * as real as a payment, and (ruling P8) this is the only way in for money coming back on a loan the
+ * household made, because the rules only ever match money going out.
+ *
+ * v2.3.0. A transaction on another loan MOVES here. Until then it was put on both, each took all of it
+ * (MUST-11.16 meant a combined payment), and choosing the right loan after the wrong one counted the
+ * money twice. Two loans share a transaction through its parts (src/lib/splits.ts), which add up.
+ *
+ * `afterBalance`: it came after the balance given for the same day. Unsaid, a payment on that day is in
+ * the balance already.
+ */
+export function assignTransactionToLoan(input: { txnId: number; itemId: number; viewer: Viewer; at?: Date; afterBalance?: boolean }): AssignedToLoan {
   const visible = visibleToViewer(input.txnId, input.itemId, input.viewer);
   // The same two sentences the checks inside the transaction below already use.
   if (!visible.txn) throw new Error('That transaction no longer exists.');
   if (!visible.item) throw new Error('That loan no longer exists.');
 
   const at = input.at ?? new Date();
-  const stamp = nowIso(at);
-  const before = balanceOfItem(input.itemId);
-  const outcome = getDb().transaction((tx) => {
-    const txn = tx
-      .select({ amountCents: transactions.amountCents })
-      .from(transactions)
-      .where(eq(transactions.id, input.txnId))
-      .get();
+  const before = owedNow(input.itemId, at);
+  const outcome = getDb().transaction((tx): AssignedToLoan => {
+    const txn = tx.select({ amountCents: transactions.amountCents, date: transactions.date }).from(transactions).where(eq(transactions.id, input.txnId)).get();
     if (!txn) throw new Error('That transaction no longer exists.');
-
-    const item = tx
-      .select({ balance: warrantyItems.currentBalanceCents, direction: warrantyItems.loanDirection, name: warrantyItems.name })
-      .from(warrantyItems)
-      .where(eq(warrantyItems.id, input.itemId))
-      .get();
-    if (!item) throw new Error('That loan no longer exists.');
-
-    // v1.12.1 (item T / MON-2, ruling P4). Ruling P4 chose the refusal over the weaker option of
-    // feeding the bill leg into the over-link WARNING: the rule path already refuses this exact
-    // situation, and a warning that appears after the balance has already moved is not the same
-    // guarantee. assignToLoanAction's existing generic `catch (error) { return { error:
-    // error.message } }` (src/app/(app)/transactions/actions.ts) already surfaces this without any
-    // change there. MUST-11.16 is untouched: a transaction may still be assigned to a SECOND loan,
-    // because a combined payment is legitimate. Only the cross-table case is refused.
+    // v1.12.1 (item T / MON-2, ruling P4). The rule path refuses the same thing: one payment, one purpose.
     if (paymentLinksForTransaction(input.txnId).bills > 0) {
       throw new Error('That transaction already pays a bill installment. Unmark that installment first.');
     }
     // v2.1.0. In full or by its parts, never both: the same money would be on the loan twice.
     const partOf = loanOfAPart(tx, input.txnId);
     if (partOf !== null) throw new Error(countsInPartError(partOf));
-
     if (txn.amountCents === 0) throw new Error('A zero-amount transaction cannot be a loan payment.');
-    moveOpening(tx, input.itemId, input.txnId, openingSeed(item.direction, txn.amountCents));
-    // F1 ruling: manual assign supports BOTH signs. A negative txn decrements the balance
-    // (a payment), a positive one increments it (a disbursement or an adjustment) -- for an
-    // OWED loan. v1.14.0 (ruling P8): this is the ONLY path an incoming repayment on a LENT
-    // loan can take today -- applyPaymentMatchers' rules only ever match outgoing money.
-    // NEW-2 fix-round: item.balance is passed through UNCOALESCED -- `?? 0` here used to
-    // treat "unknown balance" as "zero balance", see link()'s docblock.
-    const result = link(tx, {
-      txnId: input.txnId,
-      itemId: input.itemId,
-      signedAmountCents: txn.amountCents,
-      balanceCents: item.balance,
-      source: 'manual',
-      at: stamp,
-      direction: item.direction,
-    });
-    if (result === null) return { linked: false, appliedCents: 0 };
-    // Item 13: label the row for what it is, whether or not this specific link moved the
-    // balance -- the linkage itself is the fact being described, not the delta.
-    applyLoanDescription(tx, input.txnId, item.name, item.direction, txn.amountCents, stamp);
-    return { linked: true, appliedCents: result.appliedCents };
-  });
 
-  // P4. A payment changes what the period cost, so the ledger catches up at once rather than
-  // waiting for 2am -- which is what makes the figure on screen right the moment money is assigned.
-  if (outcome.linked) {
-    postAfterChange(input.itemId, at);
-    announceIfPaidOff(input.itemId, before, at);
-  }
+    const loans = tx.select({ itemId: loanPayments.itemId }).from(loanPayments).where(eq(loanPayments.txnId, input.txnId)).all();
+    if (loans.some((row) => row.itemId === input.itemId)) return { linked: false, appliedCents: 0, insideBalanceOf: null };
+    for (const { itemId } of loans) {
+      if (getWarrantyItem(itemId, input.viewer) === null) throw new Error(ON_ANOTHER_LOAN_ERROR);
+      takeOff(tx, itemId, [input.txnId], at);
+    }
+
+    moveOpening(tx, input.itemId, input.txnId, txn.amountCents);
+    linkRow(tx, { txnId: input.txnId, itemId: input.itemId, amountCents: txn.amountCents, source: 'manual', at: nowIso(at), afterBalance: input.afterBalance });
+    const done = bringUpToDate(tx, input.itemId, at);
+    // Item 13: the name says what the row IS, whether or not it moved the balance.
+    applyLoanDescription(tx, input.txnId, input.itemId, nowIso(at));
+    const counted = done !== null && isInside({ date: txn.date, after: input.afterBalance ?? false }, { date: done.countedFrom }) ? done.countedFrom : null;
+    return { linked: true, appliedCents: done?.applied.get(input.txnId) ?? 0, insideBalanceOf: counted };
+  });
+  if (outcome.linked) announceIfPaidOff(input.itemId, before, at);
   return outcome;
 }
 
-/** The stored balance, read outside any transaction. Used to spot a zero crossing (N5). */
-function balanceOfItem(itemId: number): number | null {
-  return (
-    getDb()
-      .select({ balance: warrantyItems.currentBalanceCents })
-      .from(warrantyItems)
-      .where(eq(warrantyItems.id, itemId))
-      .get()?.balance ?? null
-  );
-}
-
-/** What a loan started from a purchase opens at, so that the purchase itself leaves |amount| standing (ruling A3). */
-function openingSeed(direction: LoanDirection, amountCents: number): number {
-  return isLoanRepayment(direction, amountCents) ? Math.abs(amountCents) * 2 : 0;
+/** Whether a payment came before or after the balance given for the same day. False when it is not on this loan. */
+export function setAfterBalance(input: { itemId: number; txnId: number; after: boolean; viewer: Viewer; at?: Date }): boolean {
+  const visible = visibleToViewer(input.txnId, input.itemId, input.viewer);
+  if (!visible.txn || !visible.item) return false;
+  const at = input.at ?? new Date();
+  const before = owedNow(input.itemId, at);
+  const found = getDb().transaction((tx) => {
+    const changed = tx
+      .update(loanPayments)
+      .set({ afterBalance: input.after })
+      .where(and(eq(loanPayments.itemId, input.itemId), eq(loanPayments.txnId, input.txnId)))
+      .run().changes;
+    if (changed > 0) bringUpToDate(tx, input.itemId, at);
+    return changed > 0;
+  });
+  if (found) announceIfPaidOff(input.itemId, before, at);
+  return found;
 }
 
 /**
- * The opening figure of a loan started from a purchase is not a statement: the app worked it out for
- * that one purchase. With the purchase off the loan and nothing else on it, nothing is owed; with it
- * back on, the figure is back. A second payment, any other balance or a posting, and it stands.
+ * What a loan started from a purchase opens at. Something bought on credit: its price, on its day, so
+ * the purchase is inside the balance. Money lent or borrowed: nothing, with the money as its first line.
  */
-function moveOpening(tx: ReturnType<typeof getDb>, itemId: number, txnId: number, openingCents: number): void {
-  const started = tx.select({ txnId: warrantyItems.transactionId }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get()?.txnId;
-  if (started !== txnId) return;
-  const [anchor, ...others] = tx
-    .select({ id: loanAnchors.id, source: loanAnchors.source, balanceCents: loanAnchors.balanceCents, retractedAt: loanAnchors.retractedAt })
-    .from(loanAnchors)
-    .where(eq(loanAnchors.itemId, itemId))
-    .limit(2)
-    .all();
+function openingOf(direction: LoanDirection, amountCents: number): number {
+  return isLoanRepayment(direction, amountCents) ? Math.abs(amountCents) : 0;
+}
+
+/**
+ * The opening figure of a loan started from a purchase is not a balance anybody gave: the app worked it
+ * out for that one purchase. With the purchase off the loan (`amountCents` null) and nothing else on it,
+ * nothing is owed; with it back on, the figure is back. A second payment, any other balance or a month
+ * of interest, and it stands.
+ */
+function moveOpening(tx: LoanTx, itemId: number, txnId: number, amountCents: number | null): void {
+  const loan = tx
+    .select({ startedBy: warrantyItems.transactionId, direction: warrantyItems.loanDirection, day: transactions.date })
+    .from(warrantyItems)
+    .innerJoin(transactions, eq(transactions.id, warrantyItems.transactionId))
+    .where(eq(warrantyItems.id, itemId))
+    .get();
+  if (loan === undefined || loan.startedBy !== txnId) return;
+  const [anchor, ...others] = tx.select().from(loanAnchors).where(eq(loanAnchors.itemId, itemId)).limit(2).all();
   if (anchor === undefined || others.length > 0 || anchor.source !== 'first-entry' || anchor.retractedAt !== null) return;
-  if (anchor.balanceCents === openingCents) return;
   const otherPayment = and(eq(loanPayments.itemId, itemId), ne(loanPayments.txnId, txnId));
   if (tx.select({ id: loanPayments.id }).from(loanPayments).where(otherPayment).get() !== undefined) return;
   if (tx.select({ id: loanPostings.id }).from(loanPostings).where(eq(loanPostings.itemId, itemId)).get() !== undefined) return;
-  tx.update(loanAnchors).set({ balanceCents: openingCents }).where(eq(loanAnchors.id, anchor.id)).run();
+  // Until 2.3.0 such a debt opened a day early at twice the price, with the purchase as a payment on it.
+  const balanceCents = openingOf(loan.direction, amountCents ?? 0) * (anchor.asOfDate < loan.day ? 2 : 1);
+  if (anchor.balanceCents !== balanceCents) tx.update(loanAnchors).set({ balanceCents }).where(eq(loanAnchors.id, anchor.id)).run();
 }
 
 export interface NewLoanFromTransaction {
@@ -2395,10 +1957,9 @@ export function createLoanFromTransaction(input: NewLoanFromTransaction, viewer:
   // Ruling A7: the double-submit guard.
   if (paymentLinksForTransaction(input.txnId).loans > 0) throw new Error(LOAN_ALREADY_LINKED_ERROR);
 
-  // Ruling A3: seed = target - delta. link() is still the only code that moves the balance.
-  const seedCents = openingSeed(input.direction, txn.amountCents);
+  const openingCents = openingOf(input.direction, txn.amountCents);
 
-  return getDb().transaction((): NewLoanResult => {
+  return getDb().transaction((tx): NewLoanResult => {
     const typeId = firstLoanTypeId() ?? createLoanItemType().id; // rulings A5, A6
     const itemId = createWarrantyItem(
       {
@@ -2414,35 +1975,20 @@ export function createLoanFromTransaction(input: NewLoanFromTransaction, viewer:
         transactionId: input.txnId,
         typeId,
         notes: null,
-        currentBalanceCents: seedCents,
+        currentBalanceCents: openingCents,
         balanceUpdatedAt: stamp, // MUST-11.7: both, or neither
-        /*
-          v1.48.0. The opening figure is true the day BEFORE the transaction that created the loan
-          -- which is what lets that transaction then be applied. Dating it on the same day would
-          put it behind the anchor wall, where a movement is recorded and deliberately not moved,
-          and the loan would open at its seed with the transaction that created it doing nothing.
-        */
-        balanceAsOfDate: addDaysIso(txn.date, -1),
+        // Money that moved is counted from the day before, so that it is the first line. A purchase is the balance itself.
+        balanceAsOfDate: openingCents === 0 ? addDaysIso(txn.date, -1) : txn.date,
         balanceAnchorSource: 'first-entry',
         loanDirection: input.direction,
       } satisfies WarrantyInput,
       [],
       stamp,
     );
-    /*
-      The loan was created one statement ago by this same call, for this same person, so the viewer
-      that reached here is this function's own, already used above to resolve the transaction and to
-      refuse an owner the viewer may not act for. HOUSEHOLD_VIEWER would be wrong here.
-    */
-    const result = assignTransactionToLoan({ txnId: input.txnId, itemId, viewer, at });
-    return {
-      itemId,
-      name,
-      direction: input.direction,
-      appliedCents: result.appliedCents,
-      balanceAfterCents:
-        seedCents + (isLoanRepayment(input.direction, txn.amountCents) ? -result.appliedCents : result.appliedCents),
-    };
+    // Made just above for this same person, whom the checks at the top already cleared.
+    const { appliedCents } = assignTransactionToLoan({ txnId: input.txnId, itemId, viewer, at });
+    const balanceAfterCents = tx.select({ cents: warrantyItems.currentBalanceCents }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get()?.cents ?? 0;
+    return { itemId, name, direction: input.direction, appliedCents, balanceAfterCents };
   });
 }
 
@@ -2464,21 +2010,24 @@ export interface PaymentOnLoan {
   itemId: number;
   amountCents: number;
   source: 'rule' | 'manual';
+  /** Left as it is when it is not said. */
+  afterBalance?: boolean;
 }
 
-/** A loan whose payments changed. `paidFrom` is the balance before a payment, null when one only left it. */
+/** A loan whose payments changed. `paidFrom` is what was owed before a payment, null when one only left it. */
 export interface MovedLoan {
   itemId: number;
   paidFrom: number | null;
 }
 
 /**
- * v2.1.0. Makes these exactly the loans one transaction is on: a payment that is not in the list
- * goes, one of another size changes in place, a new one is added, and every loan that moved is
- * replayed once. For its parts and for undo, which both know the whole answer. It writes no name on
- * the transaction, and what follows a payment is settleLoans', once everything is stored.
+ * v2.1.0. Makes these exactly the loans one transaction is on: a payment that is not in the list goes,
+ * one of another size changes in place, a new one is added, and every loan that moved is walked once.
+ * For its parts and for undo, which both know the whole answer. It writes no name on the transaction,
+ * and word of a loan that is paid off is settleLoans', once everything is stored.
  */
 export function setPaymentsOf(input: { txnId: number; payments: readonly PaymentOnLoan[]; at: string }): MovedLoan[] {
+  const at = new Date(input.at);
   return getDb().transaction((tx) => {
     const txn = tx.select({ amountCents: transactions.amountCents }).from(transactions).where(eq(transactions.id, input.txnId)).get();
     if (txn === undefined) return [];
@@ -2490,27 +2039,20 @@ export function setPaymentsOf(input: { txnId: number; payments: readonly Payment
     for (const itemId of new Set([...now.keys(), ...next.keys()])) {
       const had = now.get(itemId);
       const has = next.get(itemId);
-      const item = tx
-        .select({ balance: warrantyItems.currentBalanceCents, direction: warrantyItems.loanDirection })
-        .from(warrantyItems)
-        .where(eq(warrantyItems.id, itemId))
-        .get();
-      if (item === undefined) throw new Error('That loan no longer exists.');
-      if (had !== undefined && has !== undefined && had.amountCents === has.amountCents) {
+      if (tx.select({ id: warrantyItems.id }).from(warrantyItems).where(eq(warrantyItems.id, itemId)).get() === undefined) throw new Error('That loan no longer exists.');
+      if (had !== undefined && has !== undefined && had.amountCents === has.amountCents && had.afterBalance === (has.afterBalance ?? had.afterBalance)) {
         if (had.source !== has.source) tx.update(loanPayments).set({ source: has.source }).where(eq(loanPayments.id, had.id)).run();
         continue;
       }
-      const signedCents = Math.sign(txn.amountCents) * (has?.amountCents ?? 0);
-      if (had === undefined) linkRow(tx, { txnId: input.txnId, itemId, signedAmountCents: signedCents, source: has!.source, at: input.at });
-      else if (has === undefined) tx.delete(loanPayments).where(eq(loanPayments.id, had.id)).run();
-      else tx.update(loanPayments).set({ amountCents: has.amountCents, appliedCents: 0, source: has.source }).where(eq(loanPayments.id, had.id)).run();
-      moveOpening(tx, itemId, input.txnId, has === undefined ? 0 : openingSeed(item.direction, signedCents));
-      if (item.balance !== null) {
-        // What the old payment had moved comes off first, for a loan with no figure of its own to start from.
-        const undone = had === undefined ? 0 : isLoanRepayment(item.direction, txn.amountCents) ? had.appliedCents : -had.appliedCents;
-        replayAndStore(tx, itemId, item.direction, Math.max(0, item.balance + undone));
+      const paidFrom = has === undefined ? null : owingOn(tx, itemId, todayIso(at));
+      if (had !== undefined) takeOff(tx, itemId, [input.txnId], at);
+      if (has !== undefined) {
+        const signedCents = Math.sign(txn.amountCents) * has.amountCents;
+        moveOpening(tx, itemId, input.txnId, signedCents);
+        linkRow(tx, { txnId: input.txnId, itemId, amountCents: has.amountCents, source: has.source, at: had?.createdAt ?? input.at, afterBalance: has.afterBalance ?? had?.afterBalance });
+        bringUpToDate(tx, itemId, at);
       }
-      moved.push({ itemId, paidFrom: has === undefined ? null : item.balance });
+      moved.push({ itemId, paidFrom });
     }
     return moved;
   });
@@ -2544,206 +2086,54 @@ export function syncLoanParts(input: { txnId: number; was: readonly number[]; at
   return setPaymentsOf({ txnId: input.txnId, payments, at: input.at });
 }
 
-/** What follows a payment on each of these loans: interest that is due, and the word that a loan is paid off. */
+/** Once everything is stored: word of each of these loans that a payment has just paid off. */
 export function settleLoans(moved: readonly MovedLoan[], at: Date): void {
-  for (const { itemId, paidFrom } of moved) {
-    postAfterChange(itemId, at);
-    announceIfPaidOff(itemId, paidFrom, at);
-  }
+  for (const { itemId, paidFrom } of moved) announceIfPaidOff(itemId, paidFrom, at);
 }
 
 /**
- * MUST-13.12: deletes the link row and restores current_balance_cents in the SAME
- * transaction. Neither operation touches balance_updated_at (MUST-11.8).
- *
- * F1 fix-round: undoes the SIGNED delta `link()` applied, recovered from the linked
- * transaction's own (immutable) sign, not from this row. A payment link (a decrement) is
- * restored by adding applied_cents back; a disbursement link (an increment) is restored by
- * subtracting it back.
- *
- * F2 fix-round: an UNKNOWN balance must stay unknown. The old `coalesce(..., 0)` fabricated
- * a balance out of NULL the moment any link was reversed; the `is not null` guard instead
- * makes the update match zero rows when the balance is already unknown, same as every other
- * read here treating NULL as "we don't track this loan's balance", not "it is zero".
- *
- * NEW-1 fix-round: the restore is clamped at zero (`max(0, ...)`), the same inexactness trade
- * the forward payment clamp already makes. Two links against one loan do not commute when the
- * balance has moved in between (a disbursement followed by a payment that clamped can leave
- * less room than the disbursement's own applied_cents), so undoing just one of them in
- * isolation can ask for a balance below zero, which used to hit the `current_balance_cents
- * >= 0` CHECK and throw a raw SqliteError instead of ever reaching a state a person could see.
- * Clamping trades perfect reconstruction for "never crash, never go negative", which is the
- * same trade every other clamp in this file already makes.
- *
- * Item 13 (v1.21.0 backlog): also reverts the display_description/display_source this file may
- * have set on assign (revertLoanDescription below), unconditionally -- unlike the balance
- * restore, this runs whether or not row.appliedCents was ever nonzero, because the LABEL
- * describes the linkage itself, not the amount it moved.
- *
- * v2.1.0: when the transaction is on the loan by its parts, those parts leave the loan too
- * (releaseLoanParts), and the split goes when nothing else divides it.
+ * MUST-13.12: takes a transaction off a loan and walks the loan without it, in one transaction. The
+ * name this file gave the row goes with the link (item 13), and when the transaction is on the loan by
+ * its parts, those parts leave the loan too (releaseLoanParts), and the split goes when nothing else
+ * divides it (v2.1.0).
  */
-export function unassignTransactionFromLoan(input: {
-  txnId: number;
-  itemId: number;
-  viewer: Viewer;
-  at?: Date;
-}): boolean {
+export function unassignTransactionFromLoan(input: { txnId: number; itemId: number; viewer: Viewer; at?: Date }): boolean {
   // Nothing a viewer cannot see is linked as far as they are concerned, so this reads exactly like
-  // a pairing that was never linked -- which is what the callers already say.
+  // a pairing that was never linked, which is what the callers already say.
   const visible = visibleToViewer(input.txnId, input.itemId, input.viewer);
   if (!visible.txn || !visible.item) return false;
 
   const at = input.at ?? new Date();
-  const stamp = nowIso(input.at);
-  const removed = getDb().transaction((tx) => {
-    const row = tx
-      .select({
-        appliedCents: loanPayments.appliedCents,
-        txnAmountCents: transactions.amountCents,
-        direction: warrantyItems.loanDirection,
-        balanceCents: warrantyItems.currentBalanceCents,
-      })
-      .from(loanPayments)
-      .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-      .innerJoin(warrantyItems, eq(warrantyItems.id, loanPayments.itemId))
-      .where(and(eq(loanPayments.txnId, input.txnId), eq(loanPayments.itemId, input.itemId)))
-      .get();
-    if (!row) return false;
-    releaseLoanParts({ itemId: input.itemId, txnId: input.txnId, at: stamp });
-    tx.delete(loanPayments)
-      .where(and(eq(loanPayments.txnId, input.txnId), eq(loanPayments.itemId, input.itemId)))
-      .run();
-    moveOpening(tx, input.itemId, input.txnId, 0);
-    /*
-      REPLAYED, not added back on (review A8).
-
-      `current + restore` was arithmetic over a figure the postings had also moved, so a loan with
-      interest written down ended up with a column the ledger did not agree with. The replay walks
-      payments and postings together under one cap, which is the same walk the ledger does.
-
-      The restore is still computed, because it seeds the replay for a loan that has never been
-      anchored -- there recomputeBalance reconstructs the starting figure by undoing the rows that
-      REMAIN, so it has to be handed the balance as it will stand once this row is gone. With an
-      anchor the seed is ignored and the statement governs.
-    */
-    if (row.balanceCents !== null) {
-      // v1.14.0 (ruling P4): recovered from the loan's own frame, not the account's.
-      const restore = isLoanRepayment(row.direction, row.txnAmountCents) ? row.appliedCents : -row.appliedCents;
-      replayAndStore(tx, input.itemId, row.direction, Math.max(0, row.balanceCents + restore));
-    }
-    // Item 13: revert what assignment set, regardless of whether the balance moved -- the
-    // linkage is gone either way, so a label describing it must go too.
-    revertLoanDescription(tx, input.txnId, stamp);
+  return getDb().transaction((tx) => {
+    const link = and(eq(loanPayments.txnId, input.txnId), eq(loanPayments.itemId, input.itemId));
+    if (tx.select({ id: loanPayments.id }).from(loanPayments).where(link).get() === undefined) return false;
+    releaseLoanParts({ itemId: input.itemId, txnId: input.txnId, at: nowIso(at) });
+    takeOff(tx, input.itemId, [input.txnId], at);
+    revertLoanDescription(tx, input.txnId, nowIso(at));
     return true;
   });
-
-  // P4, and K3 in particular: undoing a payment inside a period that has already posted produces a
-  // REVERSING adjustment here, so the ledger settles itself without anyone opening the page.
-  if (removed) postAfterChange(input.itemId, at);
-  return removed;
 }
 
 /**
- * MUST-13.14: called INSIDE undoImport's existing transaction, BEFORE tx.delete(transactions).
+ * MUST-13.14: called INSIDE the caller's own transaction, BEFORE it deletes the transactions. The ON
+ * DELETE CASCADE on loan_payments.txn_id would remove the rows anyway, but a cascade walks no loan.
+ * Returns how many links went. No name is given back: every caller deletes the row itself next.
  *
- * The ON DELETE CASCADE on loan_payments.txn_id would remove the rows anyway, but a cascade
- * cannot restore a balance, so the explicit reversal must run first. Returns rows reversed.
- *
- * F1 fix-round: joins back to the (still-existing, not-yet-deleted) transaction to recover
- * each link's sign, same as unassignTransactionFromLoan, and sums SIGNED restores per item
- * before applying. A batch can legitimately reverse a payment and a disbursement on the
- * same loan in one undo.
- *
- * F2 fix-round: same "don't fabricate a balance out of NULL" guard as unassign.
- *
- * NEW-1 fix-round: same zero-clamp as unassign, and for the same reason it matters MORE
- * here: this runs inside undoImport's own transaction, and an uncaught CHECK-constraint
- * SqliteError would abort that ENTIRE transaction, rolling back the delete of every OTHER
- * sole transaction the undo was supposed to remove, not just this loan's. Clamping makes
- * that abort structurally impossible rather than merely unlikely.
- *
- * Item 13 (v1.21.0 backlog): deliberately does NOT call revertLoanDescription, unlike
- * unassignTransactionFromLoan. Every caller of this function (there is exactly one --
- * src/lib/import/commit.ts's undoImport) deletes the transaction row itself immediately
- * afterward, in the SAME enclosing transaction -- reverting a label on a row about to disappear
- * is a write with no reader ever able to see it.
- *
- * Review A8: it reports the loans it touched, because posting cannot happen here. The postings a
- * reversal invalidates have to be re-cut AFTER the enclosing transaction commits -- catchUpLoans
- * below is what the callers run -- and a caller that never asked would otherwise leave the ledger
- * counting a payment that no longer exists until the next nightly sweep.
+ * getDb(), not a handle: better-sqlite3 is synchronous and one connection, so this joins whatever
+ * transaction is open, as undoImport's untrain() hook already relies on.
  */
-export function reverseLoanLinksForTransactions(txnIds: number[]): { reversed: number; itemIds: number[] } {
-  if (txnIds.length === 0) return { reversed: 0, itemIds: [] };
+export function reverseLoanLinksForTransactions(txnIds: number[], at: Date = new Date()): number {
   const db = getDb();
-  const rows: {
-    itemId: number;
-    txnId: number;
-    appliedCents: number;
-    txnAmountCents: number;
-    direction: LoanDirection;
-    balanceCents: number | null;
-  }[] = [];
+  const byItem = new Map<number, number[]>();
+  let reversed = 0;
   for (const chunk of chunkIds(txnIds)) {
-    rows.push(
-      ...db
-        .select({
-          itemId: loanPayments.itemId,
-          txnId: loanPayments.txnId,
-          appliedCents: loanPayments.appliedCents,
-          txnAmountCents: transactions.amountCents,
-          direction: warrantyItems.loanDirection,
-          balanceCents: warrantyItems.currentBalanceCents,
-        })
-        .from(loanPayments)
-        .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-        .innerJoin(warrantyItems, eq(warrantyItems.id, loanPayments.itemId))
-        .where(inArray(loanPayments.txnId, chunk))
-        .all(),
-    );
+    for (const row of db.select({ itemId: loanPayments.itemId, txnId: loanPayments.txnId }).from(loanPayments).where(inArray(loanPayments.txnId, chunk)).all()) {
+      byItem.set(row.itemId, [...(byItem.get(row.itemId) ?? []), row.txnId]);
+      reversed += 1;
+    }
   }
-  if (rows.length === 0) return { reversed: 0, itemIds: [] };
-
-  const byItem = new Map<number, { restore: number; direction: LoanDirection; balanceCents: number | null }>();
-  for (const row of rows) {
-    // v1.14.0 (ruling P4): recovered from the loan's own frame, not the account's.
-    const restore = isLoanRepayment(row.direction, row.txnAmountCents) ? row.appliedCents : -row.appliedCents;
-    const seen = byItem.get(row.itemId);
-    byItem.set(row.itemId, {
-      restore: (seen?.restore ?? 0) + restore,
-      direction: row.direction,
-      balanceCents: row.balanceCents,
-    });
-  }
-
-  // The rows go FIRST, so the replay below walks the ledger as it will actually stand.
-  for (const chunk of chunkIds(txnIds)) {
-    db.delete(loanPayments).where(inArray(loanPayments.txnId, chunk)).run();
-  }
-  for (const row of rows) moveOpening(db, row.itemId, row.txnId, 0);
-
-  for (const [itemId, item] of byItem) {
-    /*
-      REPLAYED, not added back on (review A8) -- the same change unassignTransactionFromLoan makes
-      just above, for the same reason and with the same seed. A loan whose balance is not tracked
-      is left alone, which is what the `is not null` guard on the old arithmetic update did.
-    */
-    if (item.balanceCents === null) continue;
-    replayAndStore(db, itemId, item.direction, Math.max(0, item.balanceCents + item.restore));
-  }
-  return { reversed: rows.length, itemIds: [...byItem.keys()] };
-}
-
-/**
- * A8. Re-cut the postings of loans a reversal changed, once the caller's transaction has committed.
- *
- * Deliberately outside that transaction: posting runs the engine, and an engine failure on one loan
- * must not roll back the delete of every unrelated row the undo was there to remove. postAfterChange
- * already swallows and logs, so this is safe to call with whatever ids came back.
- */
-export function catchUpLoans(itemIds: number[], at: Date = new Date()): void {
-  for (const itemId of new Set(itemIds)) postAfterChange(itemId, at);
+  for (const [itemId, ids] of byItem) takeOff(db, itemId, ids, at);
+  return reversed;
 }
 
 /**
@@ -2788,6 +2178,12 @@ export interface ItemLedgerRow {
   wholeCents: number;
   appliedCents: number;
   source: 'rule' | 'manual' | 'installment';
+  accountId: number;
+  /** Typed in here, not sent by a bank or read from a file, and this viewer's to change or remove. */
+  typed: boolean;
+  notes: string | null;
+  /** On a loan: it came after the balance given for the same day. */
+  afterBalance: boolean;
 }
 
 export interface ItemLedger {
@@ -2826,6 +2222,13 @@ export interface ItemLedger {
  */
 export const OTHER_PAYMENT_LABEL = 'Payment';
 
+const TYPED_COLUMNS = {
+  accountId: transactions.accountId,
+  origin: transactions.origin,
+  importId: transactions.importId,
+  notes: transactions.notes,
+};
+
 export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
   const db = getDb();
   const item = db
@@ -2852,6 +2255,8 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       paymentCents: loanPayments.amountCents,
       appliedCents: loanPayments.appliedCents,
       source: loanPayments.source,
+      afterBalance: loanPayments.afterBalance,
+      ...TYPED_COLUMNS,
     })
     .from(loanPayments)
     .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
@@ -2869,6 +2274,7 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       accountName: accounts.name,
       amountCents: transactions.amountCents,
       appliedCents: billInstallments.amountCents,
+      ...TYPED_COLUMNS,
     })
     .from(billInstallments)
     .innerJoin(transactions, eq(transactions.id, billInstallments.paidTxnId))
@@ -2882,6 +2288,11 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
   const merchantOf = (row: { ownerId: number | null; rawDescription: string; displayDescription: string | null }) =>
     theirs(row) ? displayNameOf(row) : OTHER_PAYMENT_LABEL;
   const accountOf = (row: { ownerId: number | null; accountName: string }) => (theirs(row) ? row.accountName : OTHER_ACCOUNT_LABEL);
+  const typedBy = (row: { ownerId: number | null; accountId: number; origin: string; importId: number | null; notes: string | null }) => ({
+    accountId: row.accountId,
+    typed: canActOnOwner(row.ownerId, viewer) && row.origin === 'manual' && row.importId === null,
+    notes: theirs(row) ? row.notes : null,
+  });
 
   const rows: ItemLedgerRow[] = [
     ...loanRows.map((row): ItemLedgerRow => ({
@@ -2894,6 +2305,8 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       wholeCents: theirs(row) ? row.wholeCents : Math.sign(row.wholeCents) * row.paymentCents,
       appliedCents: row.appliedCents,
       source: row.source,
+      afterBalance: row.afterBalance,
+      ...typedBy(row),
     })),
     ...installmentRows.map((row): ItemLedgerRow => ({
       // The isNotNull() filter above guarantees this is never actually null; the cast only
@@ -2908,6 +2321,8 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       wholeCents: row.amountCents,
       appliedCents: row.appliedCents,
       source: 'installment',
+      afterBalance: false,
+      ...typedBy(row),
     })),
   ];
   rows.sort((a, b) => (a.date === b.date ? b.txnId - a.txnId : a.date < b.date ? 1 : -1));
@@ -2955,13 +2370,6 @@ export function unlinkItemTransaction(itemId: number, txnId: number, viewer: Vie
   );
 }
 
-// Note on reverseLoanLinksForTransactions and the enclosing transaction: it uses getDb()
-// rather than a passed-in tx handle. better-sqlite3 transactions are synchronous and
-// db.transaction() nests statements on the same connection, so calls made through getDb()
-// inside an open transaction join it. That is the same pattern undoImport's untrain() hook
-// already relies on; do not change it to take a tx parameter without also changing the Bayes
-// hook, or the two will disagree about what "inside the transaction" means.
-
 // ---------------------------------------------------------------- read model (summary)
 
 /**
@@ -2998,72 +2406,24 @@ function nextPayment(input: {
   return null;
 }
 
-/** The shape payoffProjection() returns below; also embedded (optionally) in LoanSummary. */
+/** What a payment takes off a loan each month, and the month the last one is made. */
 export interface PayoffProjection {
   monthlyAppliedCents: number;
   projectedPayoffMonth: string;
 }
 
 /**
- * Task 16 (v1.7.0): a payoff projection, DISPLAY ONLY -- like payoffFraction and
- * nextPaymentDate above it, this never writes to the database and is never read back into any
- * balance-affecting code in this file. It deliberately never touches interest_rate_bps: that
- * column was display only (MUST-13.1, retired in v1.47.0 -- see MUST-13.1' and ruling I18, which
- * make this projection interest-aware when a basis is set; the whole-file
- * regex scan, and re-guarded function-scoped by tests/lib/loan-payoff.test.ts). A projection
- * built only from what the household has actually paid needs no rate at all.
+ * When a loan is done, DISPLAY ONLY: nothing here is stored or read back into a balance. For what the
+ * household owes and, since 2.3.0, for what it is owed.
  *
- * The pace is read from loan_payments.applied_cents, never amount_cents: applied_cents is the
- * piece of a linked transaction that actually moved current_balance_cents (see link()'s
- * docblock far above), while amount_cents is the size of the transaction itself and can be
- * larger than what the loan absorbed (a payment that also covered a fee, or one that landed
- * after the balance had already reached zero and so applied nothing further). A projection of
- * when the BALANCE reaches zero has to be paced by the number that actually moves the balance.
+ * The pace is the regular payment somebody typed. Without one it is what was paid in the last six FULL
+ * months, a month with nothing counting as nothing: a loan paid twice a year is not paid every month.
+ * Until 2.3.0 the typed payment was ignored and the six months ran back past the day the loan was set
+ * up here, so a loan added with four years left was "done" two years after its own last payment.
  *
- * DIRECTION RULE (fix-round, F-payoff): applied_cents alone is not enough, because it is stored
- * UNSIGNED IN BOTH DIRECTIONS. A payment (a negative transaction) decrements the balance, but a
- * disbursement or upward adjustment (a positive transaction, linked via assignTransactionToLoan)
- * INCREMENTS it, and BOTH write a positive applied_cents (see link()'s docblock far above). A
- * plain sum(applied_cents) therefore counts money drawn AGAINST the loan as though it had been
- * paid off it -- one linked disbursement can make a barely-paid loan look nearly paid off. The
- * query below joins `transactions` and counts a loan_payments row only when
- * transactions.amount_cents < 0, the SAME "re-derive direction from the linked transaction's own
- * immutable sign, never from applied_cents itself" rule applyPaymentMatchers's own
- * `if (txn.amountCents >= 0) continue` guard, unassignTransactionFromLoan and debtOverTime all
- * already follow. Do not simplify this join away: a bare sum(applied_cents) is exactly the
- * defect this comment exists to keep from coming back.
- *
- * The window is the six FULL calendar months immediately before today's month -- the same
- * "completed months only, never the one still in progress" convention
- * notify/evaluate/monthly.ts's comparePredicted already uses for its own six-month lookback --
- * so running this on the 2nd of the month is never skewed low by a mostly-empty in-progress
- * month. A month with no payment posted counts as a ZERO in the mean, not as a data point to
- * skip over: a loan paid once in six months must project at one sixth of that payment's size,
- * not at the full amount, or a household that pays twice a year would be told its loan behaves
- * like one paid every month.
- *
- * v1.25.0 (owner-reported regression): the same fix as debtOverTime's own v1.25.0 paragraph in
- * this file (see its docblock for the full argument) -- the pace below is bucketed, and the
- * window is bounded, by the linked TRANSACTION's own date (transactions.date), never
- * loan_payments.created_at (the day the row was WRITTEN, i.e. the day a statement was
- * imported). A catch-up import of several months' statements used to pile every payment into
- * whichever single month it happened to be IMPORTED in -- often outside the trailing window
- * entirely -- so the pace, and the "months remaining" derived from it, swung around the import
- * date instead of tracking when the household actually paid. The `transactions` join this
- * function already has (see DIRECTION RULE above) is reused for the date too, with no COALESCE
- * fallback to created_at: loan_payments.txn_id is NOT NULL, so every row has a real transaction
- * to date it by.
- *
- * ABSURD-PACE BOUND (fix-round, F-payoff): a projection more than 1200 months (100 years) out
- * returns null instead of a month. A pace of a few cents against a large balance divides out to
- * a payoff centuries away; isMonthKey (src/lib/dates.ts) requires EXACTLY a 4-digit year, so a
- * year that far out fails it and monthLabel silently hands back the raw "YYYYYYYYY-MM" storage
- * key instead of a formatted month. "We cannot meaningfully project this" is the honest call at
- * that point, and a garbled year is not, so null wins over displaying one. 1200 is not a new
- * number invented for this fix -- it is the same "a century of months" cap nextPayment() above
- * already uses for the same reason (a loan that started decades ago must not spin).
- *
- * Clock-free (v1.4.0 rule): `today` arrives as a parameter; nothing here reads the clock.
+ * Null for anything not honest to say: nothing owed, a payment that does not cover the interest, a
+ * credit line still being drawn on (ruling L6), a rate nobody knows (A7), or a date more than a century
+ * out, which isMonthKey could not even print.
  */
 export function payoffProjection(itemId: number, today: string): PayoffProjection | null {
   const item = getDb()
@@ -3073,128 +2433,107 @@ export function payoffProjection(itemId: number, today: string): PayoffProjectio
       rateBps: warrantyItems.interestRateBps,
       basis: warrantyItems.interestRateBasis,
       principalCents: warrantyItems.principalCents,
-      purchaseDate: warrantyItems.purchaseDate,
+      startedOn: warrantyItems.purchaseDate,
+      startedBy: warrantyItems.transactionId,
       postingDay: warrantyItems.postingDay,
+      cycle: warrantyItems.billingCycle,
+      paymentCents: warrantyItems.billingAmountCents,
     })
     .from(warrantyItems)
     .where(eq(warrantyItems.id, itemId))
     .get();
-  const balanceCents = item?.balanceCents ?? null;
-  if (balanceCents === null || balanceCents === 0) return null;
-  // Ruling P9: the query below sums applied cents over transactions with amount_cents < 0,
-  // which for a LENT loan is the balance GROWING. A projection built from that would read
-  // advances as repayments and print a payoff month that means nothing, so there is no
-  // projection to make.
-  if (item?.direction !== 'owed') return null;
+  if (item === undefined || item.balanceCents === null || item.balanceCents === 0) return null;
 
   const thisMonth = monthOf(today);
-  const months = monthRange(addMonths(thisMonth, -6), addMonths(thisMonth, -1));
+  const past = pastPayments(itemId, item, thisMonth);
+  if (item.basis === 'apr_daily' && past.drawn) return null;
+  const typedCents = item.cycle === null ? 0 : (item.paymentCents ?? 0) / (item.cycle === 'annual' ? 12 : 1);
+  const monthlyAppliedCents = Math.round(typedCents) || past.monthlyCents;
+  if (monthlyAppliedCents === 0) return null;
+  const doneBy = (elapsed: number) => ({ monthlyAppliedCents, projectedPayoffMonth: addMonths(thisMonth, elapsed) });
 
+  if (item.basis === null) {
+    const elapsed = Math.ceil(item.balanceCents / monthlyAppliedCents);
+    return elapsed > 1200 ? null : doneBy(elapsed);
+  }
+
+  /*
+    RULING I18: with interest, dividing would be optimistic by YEARS on a mortgage, so the months are
+    walked at the same pace with THE ENGINE'S OWN ARITHMETIC (review B1), on the day the loan itself adds
+    its interest (decision 18). The period open now began on the last such day, which is last month's
+    while this month's is still ahead.
+  */
+  if (item.rateBps === null) return null;
+  const rate: RateInForce = { effectiveFrom: today, rateBps: item.rateBps, basis: item.basis };
+  const day = postingDayFor(item.startedOn, item.postingDay);
+  const firstMonth = postingDateInMonth(thisMonth, day) > today ? addMonths(thisMonth, -1) : thisMonth;
+  let owing = item.balanceCents;
+  for (let elapsed = 1; elapsed <= 1200; elapsed += 1) {
+    const { interestCents } = periodCharge({
+      start: postingDateInMonth(addMonths(firstMonth, elapsed - 1), day),
+      end: postingDateInMonth(addMonths(firstMonth, elapsed), day),
+      openingCents: owing,
+      principalCents: item.principalCents,
+      movements: [],
+      rate,
+    });
+    const next = owing + interestCents - monthlyAppliedCents;
+    if (next >= owing) return null;
+    owing = next;
+    if (owing <= 0) return doneBy(elapsed);
+  }
+  return null;
+}
+
+/**
+ * What came off a loan in a usual month, and whether anything was added to it, over the last six full
+ * months or as many as the loan has been followed here. By the TRANSACTION's date and never the day it
+ * was imported (v1.25.0), and by what a payment took off, not by its size: the rest of it went elsewhere.
+ * One from before the first balance took off all of itself, back then. What the loan was made from is
+ * neither a payment on it nor more borrowed: until 2.3.0 a purchase of $900 paid itself off in a month.
+ */
+function pastPayments(
+  itemId: number,
+  { direction, startedOn, startedBy }: { direction: LoanDirection; startedOn: string; startedBy: number | null },
+  thisMonth: string,
+): { monthlyCents: number; drawn: boolean } {
+  const first = getDb()
+    .select({ day: loanAnchors.asOfDate })
+    .from(loanAnchors)
+    .where(and(eq(loanAnchors.itemId, itemId), isNull(loanAnchors.retractedAt)))
+    .orderBy(asc(loanAnchors.asOfDate))
+    .limit(1)
+    .get()?.day;
   const rows = getDb()
     .select({
-      // v1.25.0: bucketed by the linked TRANSACTION's own date, not loan_payments.created_at --
-      // see the docblock above for the full argument, and debtOverTime's own docblock for the
-      // full argument this one is the same fix as.
-      month: sql<string>`substr(${transactions.date}, 1, 7)`,
-      total: sql<number>`sum(${loanPayments.appliedCents})`,
+      day: transactions.date,
+      after: loanPayments.afterBalance,
+      wholeCents: transactions.amountCents,
+      amountCents: loanPayments.amountCents,
+      appliedCents: loanPayments.appliedCents,
     })
     .from(loanPayments)
     .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
     .where(
       and(
         eq(loanPayments.itemId, itemId),
-        sql`${transactions.amountCents} < 0`,
-        sql`substr(${transactions.date}, 1, 7) >= ${months[0]}`,
-        sql`substr(${transactions.date}, 1, 7) <= ${months[months.length - 1]}`,
+        ne(loanPayments.txnId, startedBy ?? 0),
+        gte(transactions.date, monthStart(addMonths(thisMonth, -6))),
+        lt(transactions.date, monthStart(thisMonth)),
       ),
     )
-    .groupBy(sql`substr(${transactions.date}, 1, 7)`)
+    .orderBy(asc(transactions.date))
     .all();
-
-  const byMonth = new Map(rows.map((row) => [row.month, row.total ?? 0]));
-  // meanCents (predict/stats.ts) rounds half away from zero and is what "a month with no
-  // payment counts as zero" means in practice: months.map fills every one of the 6 slots.
-  const monthlyAppliedCents = meanCents(months.map((month) => byMonth.get(month) ?? 0)) ?? 0;
-  if (monthlyAppliedCents === 0) return null;
-
-  /*
-    RULING L6: a balance being DRAWN ON has no payoff month. The query above sums repayments only
-    (amount_cents < 0), so a line of credit with advances in the same window would project a date
-    from half the story -- confidently wrong, and wrong in the optimistic direction.
-
-    NARROWED TO apr_daily, which is the revolving case L6 was written about. A one-off disbursement
-    on an ordinary loan is a different event: v1.21.0 fixed a reproduction where a $5,900
-    disbursement against a $6,000 balance made the pace look like six months instead of sixty, and
-    the fix was to exclude disbursements from the PACE while still projecting from the balance.
-    Refusing to project at all there would overturn that fix for a case it was right about. A line
-    of credit is the one whose balance is drawn on as a matter of course.
-  */
-  const advances = item?.basis !== 'apr_daily' ? undefined : getDb()
-    .select({ n: sql<number>`count(*)` })
-    .from(loanPayments)
-    .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-    .where(
-      and(
-        eq(loanPayments.itemId, itemId),
-        gt(transactions.amountCents, 0),
-        gte(sql`substr(${transactions.date}, 1, 7)`, months[0]!),
-        lte(sql`substr(${transactions.date}, 1, 7)`, months[months.length - 1]!),
-      ),
-    )
-    .get();
-  if ((advances?.n ?? 0) > 0) return null;
-
-  /*
-    RULING I18. Without a basis this stays the division it always was. With one, dividing would be
-    optimistic by YEARS on a mortgage -- and the dashboard card and the loan page would then print
-    different payoff dates for the same loan, which is the contradiction that makes a household stop
-    believing both. So it simulates forward at the same pace instead, adding each month's charge.
-
-    A payment that does not clear the month's interest never pays the loan off, and the balance is
-    growing: null, and the page says "at this pace the balance is not going down."
-  */
-  if (item?.basis != null) {
-    // A7 again: no rate means nothing honest to project, rather than a projection at zero interest.
-    if (item.rateBps === null) return null;
-    const rate: RateInForce = { effectiveFrom: today, rateBps: item.rateBps, basis: item.basis };
-    // Decision 18: periods run on the day the ledger itself posts, not the 1st.
-    const day = postingDayFor(item.purchaseDate, item.postingDay);
-    let owing = balanceCents;
-    // The period the ledger has open runs from the last posting date on or before today. When this
-    // month's posting day is still ahead, that is last month's posting date: starting at this
-    // month's would skip the period in progress. The labels below stay counted from thisMonth.
-    const anchorMonth = postingDateInMonth(thisMonth, day) > today ? addMonths(thisMonth, -1) : thisMonth;
-    for (let elapsed = 1; elapsed <= 1200; elapsed += 1) {
-      /*
-        THE ENGINE'S OWN ARITHMETIC, month by month (review B1).
-
-        This loop used to charge ratePpb() once per iteration. That is right for the monthly bases,
-        where the periodic rate IS a month -- and wrong by a factor of thirty for apr_daily, where
-        it is a day. A line of credit at 19.99% was projected to clear in five years against a
-        payment that does not cover its interest. periodCharge dispatches on the basis and counts
-        the month's real days, so the payoff date and the ledger's cycle charge come from one place.
-      */
-      const charge = periodCharge({
-        start: postingDateInMonth(addMonths(anchorMonth, elapsed - 1), day),
-        end: postingDateInMonth(addMonths(anchorMonth, elapsed), day),
-        openingCents: owing,
-        principalCents: item.principalCents,
-        movements: [],
-        rate,
-      }).interestCents;
-      const next = owing + charge - monthlyAppliedCents;
-      if (next >= owing) return null;
-      owing = next;
-      if (owing <= 0) return { monthlyAppliedCents, projectedPayoffMonth: addMonths(thisMonth, elapsed) };
-    }
-    // See ABSURD-PACE BOUND above: beyond a century out, null is the honest answer.
-    return null;
+  const followedFrom = monthOf([first ?? startedOn, rows[0]?.day ?? '9999-12-31'].sort()[0]!);
+  const oldest = addMonths(thisMonth, -6);
+  const months = monthRange(followedFrom > oldest ? followedFrom : oldest, addMonths(thisMonth, -1));
+  const repaid = rows.filter((row) => isLoanRepayment(direction, row.wholeCents));
+  const byMonth = new Map<string, number>();
+  for (const row of repaid) {
+    const cents = first !== undefined && isInside({ date: row.day, after: row.after }, { date: first }) ? row.amountCents : row.appliedCents;
+    byMonth.set(monthOf(row.day), (byMonth.get(monthOf(row.day)) ?? 0) + cents);
   }
-
-  const monthsNeeded = Math.ceil(balanceCents / monthlyAppliedCents);
-  // See ABSURD-PACE BOUND above: beyond a century out, null is the honest answer.
-  if (monthsNeeded > 1200) return null;
-  return { monthlyAppliedCents, projectedPayoffMonth: addMonths(thisMonth, monthsNeeded) };
+  return { monthlyCents: meanCents(months.map((month) => byMonth.get(month) ?? 0)) ?? 0, drawn: repaid.length < rows.length };
 }
 
 /**
@@ -3235,154 +2574,39 @@ export interface LoanRow {
   paymentCount: number;
 }
 
-/** A loan row plus everything the engine derives about it. */
+/** A loan row plus what the engine says about it today. */
 export interface LoanSummary extends LoanRow {
   /**
-   * B6 (review). THE "WHAT WE OWE" QUANTITY, and the only one any surface should print.
-   *
-   * Owing today when the loan has an interest estimate, the stored balance otherwise -- interest
-   * charged and not yet paid IS owed. Three surfaces used to answer this question three ways: the
-   * dashboard summed currentBalanceCents, the loan page printed owingCents, and loansTotalOwedCents
-   * existed to settle it and had no callers at all. A household reading two different totals for
-   * one debt has no way to know which to believe, and is right not to believe either.
-   *
-   * Null only when the balance itself is untracked, which every reader renders as a dash rather
-   * than folding into a total as zero.
+   * B6 (review). THE "WHAT WE OWE" QUANTITY, and the only one any surface should print: the balance and
+   * the interest so far. Null only when no balance is followed, which every reader renders as a dash
+   * rather than folding into a total as zero.
    */
   owingTodayCents: number | null;
-  /** Task 16 (v1.7.0): from payoffProjection() above, DISPLAY ONLY. Optional so pre-existing
-   *  LoanSummary fixtures/tests need no changes; absent and null both mean "nothing to show". */
-  payoffProjection?: PayoffProjection | null;
-  /**
-   * v1.47.0. The interest estimate, or null when there is nothing honest to say -- which is the
-   * case for every loan on every existing install until a person chooses a basis (ruling I5), and
-   * for any loan with no confirmed figure to start from.
-   */
-  interest?: LoanInterest | null;
-  /** The statement history and what it lets the screen claim (rulings R9, R10). */
-  reconciliation?: LoanReconciliation | null;
+  /** How much of that is interest so far this month, not on the balance yet. */
+  accruedCents: number;
+  /** Task 16 (v1.7.0): from payoffProjection() above, DISPLAY ONLY. */
+  payoffProjection: PayoffProjection | null;
+  /** The day of the newest balance somebody gave. */
+  checkedOn: string | null;
+  /** That was two months ago or more, on a loan whose lender has figures of their own (ruling R10), and nobody has said it is still right since. */
+  checkIsOld: boolean;
 }
 
-/**
- * What the app estimates about interest on one loan, all of it DERIVED at read time and none of it
- * stored (ruling I12). Every figure here is an estimate and the UI labels it as one; the two
- * figures that are NOT estimates live on LoanReconciliation.
- */
-export interface LoanInterest {
-  basis: InterestBasis;
-  /** The statement this estimate runs from. Every claim on screen is dated with it. */
-  anchorDate: string;
-  anchorBalanceCents: number;
-  /** principal + interest charged and not yet paid. The headline figure. */
-  owingCents: number;
-  /** Interest charged and still unpaid. */
-  potCents: number;
-  thisMonthChargeCents: number;
-  /**
-   * Twelve times this month's charge. Labelled "if the balance stayed where it is" and never
-   * "annual interest": on any amortising loan the balance falls all year, so the plain reading
-   * would overstate it (ruling I20, flag 1).
-   */
-  yearAtCurrentBalanceCents: number;
-  interestSinceAnchorCents: number;
-}
-
-export interface LoanReconciliation {
-  anchors: LoanAnchor[];
-  newest: LoanAnchor | null;
-  /** Has anybody ever checked the estimate against a statement, as opposed to just typing a figure? */
-  everReconciled: boolean;
-  /** Newest statement more than two months old -- two missed statements (ruling R10). */
-  stale: boolean;
-  /**
-   * Sum of the interest figures the STATEMENTS printed, with how many carried one. Not an
-   * estimate: this is the lender's own number, so the screen states it without qualification
-   * (ruling I21). Null when no statement has carried one.
-   */
-  statedInterestTotalCents: number | null;
-  statedInterestCount: number;
-}
-
-/**
- * The interest estimate for one loan, and the state of its statement history.
- *
- * RULING I14: every figure here comes out of src/lib/loans/interest.ts, which is pure -- this
- * function's whole job is to gather that module's inputs from the database and hand them over in
- * the loan's own frame. It decides nothing about interest itself.
- *
- * NULL INTEREST is the common and unremarkable answer: no basis set (every loan on every existing
- * install, until a person says how the rate is charged) or no confirmed figure to run from. The
- * reconciliation half is returned either way, because "you have never checked this against a
- * statement" is worth saying about a loan with no basis too.
- */
-function interestFor(
-  itemId: number,
-  today: string,
-  item: {
-    direction: LoanDirection;
-    rateBps: number | null;
-    basis: InterestBasis | null;
-    principalCents: number | null;
-  },
-  /**
-   * C2: the ledger, built by the caller. The loan page builds one; this used to build a second
-   * from the same facts, and a third arrived through loanLedger on the page itself -- eleven
-   * buildLedger runs to render one loan. Passing it in costs nothing and is one fewer place that
-   * can disagree about what the ledger says.
-   */
-  ledger: Ledger | null,
-): { interest: LoanInterest | null; reconciliation: LoanReconciliation } {
-  const anchors = listLoanAnchors(itemId);
-  const newest = anchors.length === 0 ? null : anchors[anchors.length - 1]!;
-
-  const stated = anchors.filter((row) => row.statedInterestCents !== null);
-  const reconciliation: LoanReconciliation = {
-    anchors,
-    newest,
-    everReconciled: anchors.some((row) => row.source === 'reconcile'),
-    // Two months without a statement. One rule for every loan and every basis (ruling R10).
-    stale: newest !== null && newest.asOfDate < addMonths(monthOf(today), -2) + '-01',
-    statedInterestTotalCents:
-      stated.length === 0 ? null : stated.reduce((total, row) => total + (row.statedInterestCents ?? 0), 0),
-    statedInterestCount: stated.length,
-  };
-
-  if (newest === null || item.basis === null) return { interest: null, reconciliation };
-
-  /*
-    v1.48.0. The SAME engine the ledger card reads, so the dashboard, net worth and the loan page
-    cannot print different figures for one loan.
-
-    Until this release the summary came from simulate(), which walked calendar months while the
-    ledger walks the loan's own posting cycle. Both were defensible; having both was not -- a
-    household seeing one balance on the dashboard and another on the loan itself has no way to
-    know which to believe, and would be right to believe neither.
-  */
-  if (ledger === null) return { interest: null, reconciliation };
-
+/** What the walk and the balances say about one loan. `history` is null when no balance is followed. */
+function summaryOf(row: ReturnType<typeof loanBaseRows>[number], today: string, history: LoanHistory | null, checks: Map<number, string>): LoanSummary {
+  const owingTodayCents = history?.owingCents ?? row.currentBalanceCents;
+  // Written with every balance and put right with every one taken back: the newest one's own day.
+  const checkedOn = row.balanceUpdatedAt?.slice(0, 10) ?? null;
+  // "Still right" on Home answers the question for as long as a balance does.
+  const lastLook = [checkedOn ?? '', checks.get(row.itemId) ?? ''].sort().at(-1)!;
   return {
-    interest: {
-      basis: item.basis,
-      anchorDate: newest.asOfDate,
-      anchorBalanceCents: newest.balanceCents,
-      owingCents: ledger.owingCents,
-      /*
-        What has been charged and not yet paid (review B2).
-
-        The old expression was `owing - posted + accrued`, and owing IS posted + accrued, so it
-        reduced to twice this cycle's accrual: every period already written down was ignored and the
-        open one was counted twice. Both figures now come straight off the ledger's own totals --
-        the same totals the loan page prints -- so the two screens cannot disagree.
-      */
-      potCents:
-        Math.max(0, ledger.interestPostedSinceStartCents - ledger.interestPaidToDateCents) + ledger.accruedCents,
-      thisMonthChargeCents: ledger.interestThisPeriodCents,
-      yearAtCurrentBalanceCents: ledger.yearAtThisBalanceCents,
-      // Everything CHARGED since the statement, paid or not. Adding what was paid on top of what
-      // was posted, as this did, made a payment look like it increased the interest charged.
-      interestSinceAnchorCents: ledger.interestPostedSinceStartCents + ledger.accruedCents,
-    },
-    reconciliation,
+    ...toLoanRow(row, today),
+    payoffFraction: payoff(row.principalCents, owingTodayCents),
+    owingTodayCents,
+    accruedCents: history?.accruedCents ?? 0,
+    payoffProjection: payoffProjection(row.itemId, today),
+    checkedOn,
+    checkIsOld: checkedOn !== null && lenderKeepsFigures(row.loanDirection) && lastLook < monthStart(addMonths(monthOf(today), -2)),
   };
 }
 
@@ -3457,81 +2681,25 @@ export function listLoanRows(today: string, viewer: Viewer): LoanRow[] {
   return loanBaseRows(viewer).map((row) => toLoanRow(row, today));
 }
 
-/**
- * Every loan, with the interest estimate, the reconciliation state and the payoff projection.
- *
- * One ledger per loan, built once here and handed to interestFor rather than built again inside it.
- */
+/** Every loan with what it owes today and when it is done. One walk for each. */
 export function listLoanSummaries(today: string, viewer: Viewer): LoanSummary[] {
-  return loanBaseRows(viewer).map((row) => {
-    // v1.47.0: attached the same way payoffProjection is, for the same reason -- the card and the
-    // detail page stay presentational, fed by the caller's own `today`.
-    const derived = interestFor(
-      row.itemId,
-      today,
-      {
-        direction: row.loanDirection,
-        rateBps: row.interestRateBps,
-        basis: row.interestRateBasis,
-        principalCents: row.principalCents,
-      },
-      loanLedger(row.itemId, today, viewer),
-    );
-    return {
-      ...toLoanRow(row, today),
-      owingTodayCents: derived.interest?.owingCents ?? row.currentBalanceCents,
-      // Task 16 (v1.7.0): attached here, rather than as a new LoansCard prop, so the card stays
-      // a pure presentational component fed by the caller's existing `today` parameter.
-      payoffProjection: payoffProjection(row.itemId, today),
-      interest: derived.interest,
-      reconciliation: derived.reconciliation,
-    };
-  });
+  const checks = loanBalanceChecks();
+  return loanBaseRows(viewer).map((row) => summaryOf(row, today, loanHistory(row.itemId, today, viewer), checks));
 }
 
-/** Everything the loan page renders about one loan, from ONE read of the facts (review C2). */
+/** Everything the loan page shows about one loan, from ONE read of the facts (review C2). */
 export interface LoanDetail {
   summary: LoanSummary;
-  ledger: Ledger | null;
+  history: LoanHistory | null;
 }
 
-/**
- * C2. One loan, read once.
- *
- * The item page used to call listLoans -- building every OTHER loan's ledger to find this one --
- * and then loanLedger for the same loan again, while interestFor built a third from the same facts
- * and read the movements twice. Around 105 queries and eleven engine runs to render one page.
- *
- * Null when the viewer may not see the item, or it is not a loan.
- */
+/** C2. One loan, walked once. Null when the viewer may not see the item, or it is not a loan. */
 export function loanDetail(itemId: number, today: string, viewer: Viewer): LoanDetail | null {
   const row = loanBaseRows(viewer, itemId)[0];
   if (row === undefined) return null;
-
   // A loan that charges nothing has no interest to show day by day.
-  const ledger = loanLedger(itemId, today, viewer, { days: row.interestRateBasis !== 'none' });
-  const derived = interestFor(
-    itemId,
-    today,
-    {
-      direction: row.loanDirection,
-      rateBps: row.interestRateBps,
-      basis: row.interestRateBasis,
-      principalCents: row.principalCents,
-    },
-    ledger,
-  );
-
-  return {
-    summary: {
-      ...toLoanRow(row, today),
-      owingTodayCents: derived.interest?.owingCents ?? row.currentBalanceCents,
-      payoffProjection: payoffProjection(itemId, today),
-      interest: derived.interest,
-      reconciliation: derived.reconciliation,
-    },
-    ledger,
-  };
+  const history = loanHistory(itemId, today, viewer, { days: row.interestRateBasis !== null && row.interestRateBasis !== 'none' });
+  return { summary: summaryOf(row, today, history, loanBalanceChecks()), history };
 }
 
 /*
@@ -3543,296 +2711,70 @@ export function loanDetail(itemId: number, today: string, viewer: Viewer): LoanD
 
 // ---------------------------------------------------------------- read model (debt over time)
 
-/**
- * The months debtOverTime knows loans from: `first`, when the earliest tracked balance starts, and
- * `all`, when every tracked loan is in. Before `all` a total leaves something out, so a caller must
- * not compare across it: a mortgage typed in this month is not a fall in net worth. Null when no loan
- * has a balance.
- */
-export function loanHistoryMonths(): { first: string; all: string } | null {
-  const loans = getDb()
-    .select({ createdAt: warrantyItems.createdAt, anchorAt: warrantyItems.balanceUpdatedAt })
-    .from(warrantyItems)
-    .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
-    .where(and(eq(warrantyItemTypes.kind, 'loan'), isNotNull(warrantyItems.currentBalanceCents), isNotNull(warrantyItems.balanceUpdatedAt)))
+/** The first month every loan has a balance of its own for. Null when no loan has one. Before it, some are shown at their first. */
+export function loansKnownFrom(): string | null {
+  const firsts = getDb()
+    .select({ day: sql<string>`min(${loanAnchors.asOfDate})` })
+    .from(loanAnchors)
+    .where(isNull(loanAnchors.retractedAt))
+    .groupBy(loanAnchors.itemId)
     .all();
-  if (loans.length === 0) return null;
-  const starts = loans
-    .map((loan) => (loan.createdAt > (loan.anchorAt as string) ? loan.createdAt : (loan.anchorAt as string)).slice(0, 7))
-    .sort();
-  return { first: starts[0]!, all: starts[starts.length - 1]! };
+  return firsts.length === 0 ? null : monthOf(firsts.map((row) => row.day).sort().at(-1)!);
 }
 
 export interface DebtPoint {
   month: string;
+  /** What the household owed at the end of the month, or today. Null when it has no loan of this kind. */
   owedCents: number | null;
-  /**
-   * v1.14.0 (spec BU, ruling P14). The same reconstruction over loans pointed the other way, as
-   * its own series -- same null semantics, computed independently -- one unknown such loan must
-   * not break the household-debt line and vice versa.
-   *
-   * v1.14.0 shape-first (plan T1): declared here so the dashboard/report lane and the maths
-   * lane are type-independent. The second accumulator lands in the same fold below; until it
-   * does, null is the honest value -- no lent loan can exist before the item forms ship.
-   */
+  /** v1.14.0 (spec BU, ruling P14). The same for money owed to the household, as its own series. */
   lentCents: number | null;
-  /**
-   * v1.48.0, ledger spec G2. Interest POSTED across every loan up to and including this month.
-   *
-   * Cumulative, not per-month, so the series reads as "how much of this debt is interest" against
-   * the balance line above it -- which is the question the owner asked: how the
-   * interest has been growing.
-   */
+  /** v1.48.0, ledger spec G2. Interest added to every loan up to and including this month. */
   interestCents: number;
+  /** A loan had no balance of its own yet, and stands in the month at its first one. */
+  flat: boolean;
 }
 
 /**
- * MUST-15.7: the reconstruction, exactly. One point per calendar month, oldest first. For a
- * month whose last day is E, each loan L contributes:
- *   - E < date(L.created_at)                      -> 0        (the loan did not exist)
- *   - L.current_balance_cents IS NULL, or
- *     L.balance_updated_at IS NULL                -> 0        (no balance is being tracked)
- *   - E < date(L.balance_updated_at)              -> UNKNOWN  (a person typed a balance after
- *       this month, which discarded whatever it was before; anything plotted here would be
- *       invented)
- *   - otherwise -> L.current_balance_cents + SUM(the signed undo of applied_cents) over rows
- *       whose LINKED TRANSACTION's own date is > E
+ * MUST-15.7: what was owed on every loan at the end of each month, oldest first, and today for the
+ * month that is not over.
  *
- * The month's owedCents is the sum UNLESS any loan contributed unknown, in which case it is
- * null and the line breaks. A total that silently drops a loan for some months and includes
- * it for others is a chart that lies about a trend.
+ * v2.3.0. The same walk the loan page reads, asked about another day, interest so far included. Until
+ * then this walked the stored balance backwards by hand: it left the interest so far out, so Reports
+ * and Home gave two totals for one debt, and it knew nothing before a loan's newest balance, so net
+ * worth fell by the whole of a mortgage in the month somebody typed it in.
  *
- * MUST-15.9: the walk goes BACKWARDS from the present, never forwards from the principal. The
- * present balance is the one number a person has verified; the principal is a figure from a
- * contract that may never have matched the first statement.
- *
- * MUST-15.8: TWO queries, then a fold in memory over the month axis produced by the existing
- * monthRange/addMonths helpers -- the same pair cashflowTrend uses. No per-month query, no N+1.
- *
- * Task 10's fix round established that loan_payments.applied_cents is UNSIGNED -- a link's
- * direction is only recoverable from its transaction's amount sign, the same way
- * reverseLoanLinksForTransactions reads it back (see that function's doc comment above).
- * Undoing a payment (a negative transaction, which DECREMENTED the balance going forward) ADDS
- * applied_cents back; undoing a disbursement (a positive transaction, which INCREMENTED it)
- * SUBTRACTS applied_cents back. The join below folds that sign into the per-month sum, rather
- * than summing applied_cents unsigned, so a disbursement walked backwards is not mistaken for
- * a payment.
- *
- * v1.25.0 (owner-reported regression): the per-payment date this reconstruction buckets by, and
- * walks against, is the LINKED TRANSACTION's own `date` (transactions.date -- the real calendar
- * day the money moved), never loan_payments.created_at (the day the row was WRITTEN, which for
- * an imported statement is the day the import ran). This is the exact confusion v1.21.0 already
- * removed from link()'s own chronological replay (recomputeBalance's docblock far above, and
- * this file's top-of-file docblock) -- it survived here because debtOverTime does its own SQL
- * aggregation rather than reusing recomputeBalance's in-memory one. A statement imported two
- * months late used to attribute its payment to the import month instead of the month it
- * actually happened in, corrupting the reconstruction for every month in between the two.
- * loan_payments.txn_id is NOT NULL (drizzle/0007_loans.sql, unchanged by every migration since
- * -- verified here rather than assumed) so every loan_payments row names a real transaction with
- * a real date; the INNER JOIN to `transactions` this query already needs for amount_cents' sign
- * is reused for the date too, with no COALESCE back to created_at -- there is no loan_payments
- * row this schema can produce that lacks a linked transaction to date it by.
- *
- * v1.14.0 (spec BU, rulings P5, P6): a second, independent reconstruction over loans pointed the
- * other way, as its own series (DebtPoint.lentCents). Of the two SQL queries above, the per-month
- * `case when amount_cents < 0 ...` aggregation is UNCHANGED from before this release (ruling P5)
- * -- it already computes the undo delta in the OWED frame, and the other direction's undo delta
- * is exactly its negation, so the flip happens in the in-memory fold below via loanSignedDelta,
- * never in SQL. The loans query only gained the `direction` column (needed to sort each loan into
- * its own series below). A loan contributes to exactly one series; one series going unknown for
- * a month must never break the other, so "unknown" is now tracked PER SERIES rather than returned
- * early for the whole month as the pre-1.14.0 version did.
- *
- * Task 10 carry (a) -- KNOWN, DOCUMENTED drift after a clamped unassign: unassignTransactionFromLoan
- * and reverseLoanLinksForTransactions clamp their restore at zero (NEW-1 fix-round) rather than
- * ever driving current_balance_cents negative. That clamp is correct for the CURRENT balance --
- * it is the number a person can see and it must never go negative -- but the clamped link row is
- * then DELETED, so the amount the clamp swallowed leaves no trace for this function's backward
- * walk to re-add. Concretely: balance 10,000; a +60,000 disbursement in June takes it to 70,000;
- * a -70,000 payment in July takes it to exactly 0; unassigning the June disbursement afterwards
- * asks for 0 - 60,000 = -60,000, which clamps to 0 and deletes the June link row entirely. The
- * CURRENT month is still exact (0, matching current_balance_cents precisely, because this
- * function anchors every reconstruction on that column). Every month BEFORE the clamped event
- * is off by exactly the amount the clamp swallowed -- here, the reconstructed pre-June balance
- * comes back as 70,000, not the true 10,000, because the deleted June row can no longer be added
- * back on the walk backwards. This is a chart-history inexactness, not a balance-correctness bug
- * (MUST-13.12's own guarantee -- the CURRENT balance is always exactly restored -- still holds);
- * tests/lib/loans/debt-over-time.test.ts pins the exact numbers above as the documented behavior,
- * so a future change to either clamp cannot silently make the drift worse without that test
- * being touched on purpose.
+ * Before the first balance, a loan that had started is held at that balance. It was not nothing, and
+ * nobody told the app what it was; `flat` is there so the page can say so. Before the loan started it
+ * is nothing.
  */
 export function debtOverTime(months: number, opts: { endMonth?: string; today?: string } = {}): DebtPoint[] {
   const today = opts.today ?? todayIso();
   const endMonth = opts.endMonth ?? monthOf(today);
-  const keys = monthRange(addMonths(endMonth, -(months - 1)), endMonth);
-
-  const loans = getDb()
-    .select({
-      itemId: warrantyItems.id,
-      createdAt: warrantyItems.createdAt,
-      balanceCents: warrantyItems.currentBalanceCents,
-      anchorAt: warrantyItems.balanceUpdatedAt,
-      direction: warrantyItems.loanDirection,
-    })
+  const db = getDb();
+  const loans = db
+    .select({ itemId: warrantyItems.id, direction: warrantyItems.loanDirection })
     .from(warrantyItems)
     .innerJoin(warrantyItemTypes, eq(warrantyItemTypes.id, warrantyItems.typeId))
     .where(eq(warrantyItemTypes.kind, 'loan'))
-    .all();
-  if (loans.length === 0) return keys.map((month) => ({ month, owedCents: null, lentCents: null, interestCents: 0 }));
+    .all()
+    .map((loan) => ({ ...loan, facts: followedFacts(db, loan.itemId) }));
+  // Nothing to draw and nothing owed are different claims: a side nobody uses has no line at all.
+  const none = (owed: boolean) => (loans.some((loan) => (loan.direction === 'owed') === owed) ? 0 : null);
 
-  /*
-    C11 (review). THE WINDOW, not all history.
-
-    Both aggregates below feed one question: what has to be UNDONE to walk today's balance back to
-    the end of month M. Only movements in a month LATER than M matter, and M is never earlier than
-    the first key -- so a movement at or before the first key's month can be excluded outright. A
-    household with five years of statements and a twenty-four-month chart was aggregating every row
-    it had ever imported, per render, to use the last two years of them.
-
-    The cumulative interest line (G2) is the one figure that does look further back, so what falls
-    outside the window is summed once, below, rather than kept row by row.
-  */
-  const windowStart = keys[0] as string;
-  const afterWindowStart = monthStart(addMonths(windowStart, 1));
-
-  const applied = getDb()
-    .select({
-      itemId: loanPayments.itemId,
-      // v1.25.0: bucketed by the linked TRANSACTION's own date, not loan_payments.created_at --
-      // see the docblock above for the full argument. loan_payments.txn_id is NOT NULL, so the
-      // INNER JOIN already below (needed for amount_cents' sign) always has a date to give.
-      month: sql<string>`substr(${transactions.date}, 1, 7)`,
-      // Signed undo delta: +applied_cents for a payment (undo a decrement), -applied_cents
-      // for a disbursement (undo an increment) -- see the sign-recovery note above.
-      total: sql<number>`sum(case when ${transactions.amountCents} < 0 then ${loanPayments.appliedCents} else -${loanPayments.appliedCents} end)`,
-    })
-    .from(loanPayments)
-    .innerJoin(transactions, eq(transactions.id, loanPayments.txnId))
-    .where(gte(transactions.date, afterWindowStart))
-    .groupBy(loanPayments.itemId, sql`substr(${transactions.date}, 1, 7)`)
-    .all();
-
-  const byItem = new Map<number, Map<string, number>>();
-  for (const row of applied) {
-    const inner = byItem.get(row.itemId) ?? new Map<string, number>();
-    inner.set(row.month, (inner.get(row.month) ?? 0) + (row.total ?? 0));
-    byItem.set(row.itemId, inner);
-  }
-
-  /*
-    v1.48.0, G1. Interest that has POSTED is part of the stored balance, so walking backwards has to
-    undo it exactly as the payments above are undone. Without this every historical month would
-    carry interest that had not been charged yet, and the chart would show a household owing more
-    last January than it actually did.
-
-    Bucketed by the posting's own period_end, which is the day the charge became real -- the same
-    principle as bucketing payments by the transaction's date rather than when the link was made.
-  */
-  const postings = getDb()
-    .select({
-      itemId: loanPostings.itemId,
-      month: sql<string>`substr(${loanPostings.periodEnd}, 1, 7)`,
-      total: sql<number>`sum(${loanPostings.interestCents})`,
-    })
-    .from(loanPostings)
-    // From the first key's month forward: earlier postings are never undone (they are inside every
-    // month the chart draws), and their contribution to the cumulative line is the scalar below.
-    .where(gte(loanPostings.periodEnd, monthStart(windowStart)))
-    .groupBy(loanPostings.itemId, sql`substr(${loanPostings.periodEnd}, 1, 7)`)
-    .all();
-
-  // Everything charged before the window opened, as one figure. G2's line is cumulative over all
-  // time, so the window alone would restart it from zero at the left edge of every chart.
-  const interestBeforeWindow =
-    getDb()
-      .select({ total: sql<number>`coalesce(sum(${loanPostings.interestCents}), 0)` })
-      .from(loanPostings)
-      .where(lt(loanPostings.periodEnd, monthStart(windowStart)))
-      .get()?.total ?? 0;
-
-  const postedByItem = new Map<number, Map<string, number>>();
-  for (const row of postings) {
-    const inner = postedByItem.get(row.itemId) ?? new Map<string, number>();
-    inner.set(row.month, (inner.get(row.month) ?? 0) + (row.total ?? 0));
-    postedByItem.set(row.itemId, inner);
-  }
-
-  // v1.14.0: the old code started `total = 0` (never null, once loans.length > 0 was already
-  // ruled out above) and a loan that contributed nothing for a given month -- not yet created,
-  // or an untracked (null) balance -- left it at that 0. Keep that meaning PER SERIES: a series
-  // whose direction has at least one loan in the household starts at 0 and sums into it; a
-  // series with NO loan of that direction anywhere defaults to null instead, the same way the
-  // whole function would if `loans` were empty. 0 draws the line at zero; null breaks it; those
-  // are different claims and a direction nobody uses should make the honest one.
-  const hasOwed = loans.some((loan) => loan.direction === 'owed');
-  const hasLent = loans.some((loan) => loan.direction !== 'owed');
-
-  /*
-    C11. The cumulative interest line, in ONE pass over the window.
-
-    This used to be re-folded inside the month loop -- every posting of every loan, re-summed for
-    every month drawn -- which is months x postings work for a running total the axis itself
-    supplies. A9: adjustments are counted alongside postings on purpose. A correction IS a net
-    change to what was charged, and leaving it out would draw a line that disagrees with the
-    ledger's own total.
-  */
-  const interestByMonth = new Map<string, number>();
-  for (const inner of postedByItem.values()) {
-    for (const [postedMonth, cents] of inner) {
-      interestByMonth.set(postedMonth, (interestByMonth.get(postedMonth) ?? 0) + cents);
+  return monthRange(addMonths(endMonth, -(months - 1)), endMonth).map((month) => {
+    const point: DebtPoint = { month, owedCents: none(true), lentCents: none(false), interestCents: 0, flat: false };
+    const end = monthEnd(month) < today ? monthEnd(month) : today;
+    for (const { itemId, direction, facts } of loans) {
+      if (facts === null) continue;
+      const input = factsOn(facts, end);
+      if (input === null && end < facts.startedOn) continue;
+      const history = input === null ? null : safely(itemId, () => buildHistory(input));
+      const cents = history?.owingCents ?? (input === null ? facts.checks[0]!.balanceCents : (facts.storedCents ?? 0));
+      if (input === null && cents > 0) point.flat = true;
+      point.interestCents += history?.interestPostedSinceStartCents ?? 0;
+      if (direction === 'owed') point.owedCents = (point.owedCents ?? 0) + cents;
+      else point.lentCents = (point.lentCents ?? 0) + cents;
     }
-  }
-  const cumulativeInterest = new Map<string, number>();
-  let runningInterest = interestBeforeWindow;
-  for (const month of keys) {
-    runningInterest += interestByMonth.get(month) ?? 0;
-    cumulativeInterest.set(month, runningInterest);
-  }
-
-  return keys.map((month) => {
-    const end = monthEnd(month);
-    // v1.14.0 (rulings P5, P6): two independent reconstructions over one month axis. A loan
-    // contributes to exactly one of them, and one series going unknown must never break the
-    // other -- so "unknown" is tracked PER SERIES rather than returned early for the whole
-    // month, which is what the pre-1.14.0 single-series version did.
-    let owedTotal: number | null = hasOwed ? 0 : null;
-    let owedUnknown = false;
-    let lentTotal: number | null = hasLent ? 0 : null;
-    let lentUnknown = false;
-    for (const loan of loans) {
-      if (end < loan.createdAt.slice(0, 10)) continue;
-      if (loan.balanceCents === null || loan.anchorAt === null) continue;
-      const owedSide = loan.direction === 'owed';
-      if (end < loan.anchorAt.slice(0, 10)) {
-        if (owedSide) owedUnknown = true;
-        else lentUnknown = true;
-        continue;
-      }
-      let balance = loan.balanceCents;
-      // G1: every posting after this month is undone, the same way a later payment is.
-      for (const [postedMonth, cents] of postedByItem.get(loan.itemId) ?? []) {
-        if (postedMonth > month) balance -= cents;
-      }
-      for (const [paymentMonth, cents] of byItem.get(loan.itemId) ?? []) {
-        // "the transaction's own month > E's month" is the whole of every LATER month, since E
-        // is a month end (v1.25.0: paymentMonth is keyed off transactions.date now, not
-        // loan_payments.created_at -- see the docblock above). The SQL sum is the undo delta in
-        // the OWED frame; loanSignedDelta re-expresses it in the loan's own frame. For 'owed' it
-        // is the identity, which is why the query above did not have to change for THAT (ruling
-        // P5).
-        if (paymentMonth > month) balance += loanSignedDelta(loan.direction, cents);
-      }
-      if (owedSide) owedTotal = (owedTotal ?? 0) + balance;
-      else lentTotal = (lentTotal ?? 0) + balance;
-    }
-    return {
-      month,
-      owedCents: owedUnknown ? null : owedTotal,
-      lentCents: lentUnknown ? null : lentTotal,
-      // G2. Interest posted up to and including this month, across every loan. Never null: zero is
-      // the true answer for a household that has posted none, and a broken line would imply
-      // unknown. C11: read off the cumulative map built once above, not re-folded per month.
-      interestCents: cumulativeInterest.get(month) ?? interestBeforeWindow,
-    };
+    return point;
   });
 }

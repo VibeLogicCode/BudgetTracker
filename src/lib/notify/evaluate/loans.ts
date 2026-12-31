@@ -9,7 +9,7 @@
  * several messages naming one each (the 2026-09-09 ruling), a cap on how many are named, and a
  * batch dedup key carrying the per-item keys so nothing is announced twice.
  */
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 import { getDb } from '@/db/client';
 import { loanAnchors, loanPayments, loanPostings, notificationOutbox, transactions, warrantyItems } from '@/db/schema';
 import { addDaysIso, addMonths, monthOf, todayIso } from '@/lib/dates';
@@ -19,6 +19,7 @@ import { CHANNELS } from '@/lib/notify/events';
 import { familyChannelNeedsOwnPass } from '@/lib/notify/family-pass';
 import { enqueue, kickOutbox } from '@/lib/notify/outbox';
 import { renderEvent } from '@/lib/notify/render';
+import { lenderKeepsFigures } from '@/lib/warranty/constants';
 
 /** MUST-6.13's flood guard, the same number evaluateComingDue uses. */
 const MAX_NAMED = 8;
@@ -85,6 +86,7 @@ function loansFor(userId: number | null): {
   name: string;
   direction: 'owed' | 'lent';
   ownerUserId: number | null;
+  balanceCents: number | null;
   /** C7: selected here, not re-queried per loan by the missed-payment check. */
   expiryDate: string | null;
 }[] {
@@ -94,6 +96,7 @@ function loansFor(userId: number | null): {
       name: warrantyItems.name,
       direction: warrantyItems.loanDirection,
       ownerUserId: warrantyItems.ownerUserId,
+      balanceCents: warrantyItems.currentBalanceCents,
       expiryDate: warrantyItems.expiryDate,
     })
     .from(warrantyItems)
@@ -110,7 +113,6 @@ export interface PostedLoan {
   interestCents: number;
   balanceCents: number;
   periodEnd: string;
-  adjusted: boolean;
 }
 
 /**
@@ -148,7 +150,6 @@ export function raiseInterestPosted(input: { posted: PostedLoan[]; at: Date }): 
         name: row.itemName,
         interestCents: row.interestCents,
         balanceCents: row.balanceCents,
-        adjusted: row.adjusted,
       })),
       more: fresh.length - shown.length,
     });
@@ -280,10 +281,12 @@ export function evaluateLoanReconcileDue(input: { userId: number | null; now: Da
   const checks = loanBalanceChecks();
   const candidates: { key: string; name: string; lastStatement: string }[] = [];
   for (const loan of loansFor(input.userId)) {
+    // Money the household lent has no statement, and a loan at nothing has nothing left to check.
+    if (!lenderKeepsFigures(loan.direction) || (loan.balanceCents ?? 0) <= 0) continue;
     const newest = getDb()
       .select({ asOfDate: loanAnchors.asOfDate })
       .from(loanAnchors)
-      .where(eq(loanAnchors.itemId, loan.id))
+      .where(and(eq(loanAnchors.itemId, loan.id), isNull(loanAnchors.retractedAt)))
       .orderBy(desc(loanAnchors.asOfDate), desc(loanAnchors.id))
       .limit(1)
       .get();
@@ -311,6 +314,3 @@ export function evaluateLoanReconcileDue(input: { userId: number | null; now: Da
   if (inserted > 0) kickOutbox(input.now);
   return inserted > 0 ? 1 : 0;
 }
-
-/** Kept so the unused-import lint does not trip on a helper the queries above share. */
-void gt;
