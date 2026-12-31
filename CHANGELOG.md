@@ -21,24 +21,56 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+## [2.3.0] - 2026-12-31
+
+Loans, done again from the figures up. Every page now reads one history, so what is owed is the same
+everywhere, to the cent. Migration 0037 runs by itself at the first start: balances and payments
+stay as they were, and some loan names on transactions read better. What is owed today can differ
+from 2.2.0, because interest is worked out again. Older versions will not open the database after
+it, so keep the backup the app makes before it updates if you may want to go back.
+
+### Added
+
+- A new page for each loan. It opens with what is owed today, interest so far included, and what
+  that is made of. Under it is one history, by entry, by month or by day.
+- Record a payment on the loan itself. One typed there can be changed or deleted, with Undo.
+- Check the balance takes the figure from a statement as one line in the history, says how far off
+  the app was, and hides nothing before it. A payment on the same day can count before or after it.
+- A loan with a regular payment says when payments to the lender are not counted yet, with one
+  button that counts them and an Undo.
+- When money comes in and you pick a loan for it, the app asks whether all of it or only part is for
+  the loan. Nothing is saved until you answer.
+- A transaction that is on a loan can move to another one.
+
 ### Changed
 
-- "When interest is added" on a loan is a list in words, such as "The 1st of each month", with the
-  next date under it. It used to be a box for a number, and leaving it empty meant the day the loan
-  started.
-- Every entry on a loan is one line per entry, with a plus or minus on the amount. By month also says
-  what was lent out that month.
-- By day offers to count the days before the first rate, with the same button as the loan's page.
+- "When interest is added" is a list in words, such as "The 1st of each month", with the next date
+  under it. It used to be a box for a number.
+- Editing a loan never changes its balance. Check the balance is the one place for that.
+- Adding a loan asks for less at first, and what it asks depends on the kind of loan.
+- The first rate on a loan that had none asks from which day interest counts. Clearing a rate, or typing
+  0, asks from which day the loan is free, and the interest from before stays.
+- A loan to somebody has its own words, and nobody is asked to check its balance against a bank.
+- Correction lines are gone. A rate dated in the past changes the months it covers.
+- A transaction is on one loan at a time. Two loans share one through Split….
 - The audit log and the sent messages in Settings are lists like the rest of the app, in plain words
   and in the household's own time zone.
 
 ### Fixed
 
-- A payment only covers interest that was already added to the loan that day. Part of a payment could
-  be shown as interest for days that came after it.
-- A new balance typed in Edit counts from today, unless you pick another date. It was saved under the
-  date of the last statement, so everything since then was counted twice.
-- Money lent out is no longer described as money off the loan in the list of entries.
+- Paying exactly what the page says is owed pays the loan off.
+- A payment on the day of a typed balance is no longer lost without a word.
+- Interest is right after payments are linked, unlinked, moved or found by name, not only the next
+  day.
+- A rate on the original amount stops charging once the money is paid back.
+- "Done by" counts from what is owed now and the payment you typed.
+- Reports, Home and the list of loans show the same total. A loan counts there from the day it started,
+  not from the day it was typed in, and adding one asks for that day.
+- Part of a payment could be shown as interest for days that came after it.
+- Money lent out is no longer described as money off the loan.
+- A loan with no interest shows when it will be paid off, as one without a rate does.
+- Deleting a loan gives its transactions the bank's name back, and can delete the payments that were
+  typed in on it.
 
 ## [2.2.0] - 2026-12-30
 
