@@ -21,6 +21,25 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+### Changed
+
+- "When interest is added" on a loan is a list in words, such as "The 1st of each month", with the
+  next date under it. It used to be a box for a number, and leaving it empty meant the day the loan
+  started.
+- Every entry on a loan is one line per entry, with a plus or minus on the amount. By month also says
+  what was lent out that month.
+- By day offers to count the days before the first rate, with the same button as the loan's page.
+- The audit log and the sent messages in Settings are lists like the rest of the app, in plain words
+  and in the household's own time zone.
+
+### Fixed
+
+- A payment only covers interest that was already added to the loan that day. Part of a payment could
+  be shown as interest for days that came after it.
+- A new balance typed in Edit counts from today, unless you pick another date. It was saved under the
+  date of the last statement, so everything since then was counted twice.
+- Money lent out is no longer described as money off the loan in the list of entries.
+
 ## [2.2.0] - 2026-12-30
 
 Loan interest counts from the day the money goes out, and every day of it can be seen. Nothing to
