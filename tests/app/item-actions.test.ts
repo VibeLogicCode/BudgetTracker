@@ -56,6 +56,7 @@ import * as warrantyActions from '@/app/(app)/bills/item-actions';
 import {
   addInstallmentAction,
   attachReceiptsAction,
+  countInterestFromAction,
   createWarrantyAction,
   deleteLoanRuleAction,
   deleteReceiptAction,
@@ -243,6 +244,7 @@ describe('cross-origin rejection comes FIRST (MUST-13.1)', () => {
     ['unlinkLedgerTransactionAction', (fd) => unlinkLedgerTransactionAction({}, fd)],
     // Item 6 (v1.21.0 backlog): the balance repair action.
     ['recomputeLoanBalanceAction', (fd) => recomputeLoanBalanceAction({}, fd)],
+    ['countInterestFromAction', (fd) => countInterestFromAction({}, fd)],
   ];
 
   it.each(cases)('%s refuses a mismatched Origin without touching the database', async (_name, run) => {
@@ -1308,6 +1310,18 @@ describe('recomputeLoanBalanceAction (item 6, v1.21.0 backlog)', () => {
     current!.db.run(sql`update warranty_items set current_balance_cents = null, balance_updated_at = null where id = ${itemId}`);
     const result = await recomputeLoanBalanceAction({}, formData({ itemId: String(itemId) }));
     expect(result.error).toBe('This loan has no balance being tracked yet.');
+  });
+});
+
+describe('countInterestFromAction', () => {
+  it('refuses a day that is not one or has not come, a loan with no rate, and one that is gone', async () => {
+    const itemId = seedLoanItem();
+    const on = async (day: string, id = itemId) => (await countInterestFromAction({}, formData({ itemId: String(id), day }))).error;
+    expect(await on('2026-13-40')).toBe('Invalid request.');
+    expect(await on('2999-01-01')).toBe('Interest cannot be counted from a day after today.');
+    expect(await on('2024-01-15', 999_999)).toBe('That one no longer exists.');
+    current!.sqlite.prepare('delete from loan_rate_history where item_id = ?').run(itemId);
+    expect(await on('2024-01-15')).toContain('Nothing changed.');
   });
 });
 

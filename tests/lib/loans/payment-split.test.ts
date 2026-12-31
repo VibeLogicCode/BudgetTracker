@@ -52,6 +52,14 @@ describe('paymentSplits', () => {
     expect(on('2026-08-04')!.interestCents).toBeGreaterThan(9_000);
   });
 
+  it('takes what will be added when the running period closes, not a month at today’s balance', () => {
+    const movements = [paid('2026-08-11', 500_000)];
+    const on = (today: string) => paymentSplits(buildLedger(loan({ movements, today })));
+    // July's 100.00 that nobody paid, then August: ten days on 10,100.00 and the rest on 5,100.00.
+    expect(on('2026-08-20')).toEqual([{ date: '2026-08-11', paymentCents: 500_000, interestCents: 16_713, principalCents: 483_287 }]);
+    expect(on('2026-09-01')).toEqual(on('2026-08-20'));
+  });
+
   it('is all off the loan when no rate is known', () => {
     const ledger = buildLedger(loan({ rateHistory: [], movements: [paid('2026-08-03', 50_000)] }));
     expect(paymentSplits(ledger)).toEqual([{ date: '2026-08-03', paymentCents: 50_000, interestCents: 0, principalCents: 50_000 }]);

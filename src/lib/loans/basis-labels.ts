@@ -62,7 +62,7 @@ export const INTEREST_WORDING: Record<
     free: 'Interest-free, every payment is principal',
     owingToday: 'Owing today',
     balance: 'Balance',
-    accruing: 'building up this cycle',
+    accruing: 'unposted interest',
     paidOff: 'Paid off the loan',
   },
   lent: {
@@ -71,7 +71,7 @@ export const INTEREST_WORDING: Record<
     free: 'Interest-free, every payment reduces what they owe',
     owingToday: 'Owed to you today',
     balance: 'Balance',
-    accruing: 'building up this cycle',
+    accruing: 'unposted interest',
     paidOff: 'They have paid off',
   },
 };
@@ -91,7 +91,7 @@ export const LEDGER_ROW_WORDS: Record<'owed' | 'lent', Record<string, string>> =
     payment: 'Payment',
     interest: 'Interest posted',
     adjustment: 'Correction',
-    accrued: 'Building up this cycle',
+    accrued: 'Unposted interest',
   },
   lent: {
     opening: 'Opening balance',
@@ -99,7 +99,7 @@ export const LEDGER_ROW_WORDS: Record<'owed' | 'lent', Record<string, string>> =
     payment: 'They paid',
     interest: 'Interest earned',
     adjustment: 'Correction',
-    accrued: 'Building up this cycle',
+    accrued: 'Unposted interest',
   },
 };
 

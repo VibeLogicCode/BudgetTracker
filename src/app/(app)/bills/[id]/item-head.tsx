@@ -19,6 +19,7 @@ export function ItemHead({
   people,
   today,
   anchorDate,
+  hadRate,
   documents,
   actions,
   more = [],
@@ -27,6 +28,7 @@ export function ItemHead({
   people: Person[];
   today: string;
   anchorDate?: string | null;
+  hadRate?: boolean;
   /** How many documents go with it when it is deleted. */
   documents: number;
   /** What this kind of page is mostly opened to do, before Edit. */
@@ -44,7 +46,7 @@ export function ItemHead({
         <h1 className="mr-auto min-w-0 text-2xl font-semibold tracking-tight break-words text-ink sm:text-display">{item.name}</h1>
         <div className="flex flex-wrap items-center gap-2">
           {actions}
-          <DialogButton dialog={(done) => <EditItemDialog item={item} people={people} today={today} anchorDate={anchorDate} onClose={done} />}>
+          <DialogButton dialog={(done) => <EditItemDialog item={item} people={people} today={today} anchorDate={anchorDate} hadRate={hadRate} onClose={done} />}>
             Edit
           </DialogButton>
           <ActionMenu

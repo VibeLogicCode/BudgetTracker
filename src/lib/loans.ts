@@ -8,7 +8,7 @@ import { withinRecordedAmountBand } from '@/lib/categorize/amount-bounds';
 import { nowIso } from '@/lib/clock';
 // v1.31.0 R-03 / ruling R24: which display_description writer outranks which, defined once.
 import { displaySourceMayWrite } from '@/lib/display-source';
-import { addDaysIso, addMonths, addMonthsClamped, daysBetweenIso, monthEnd, monthOf, monthRange, monthStart, todayIso } from '@/lib/dates';
+import { addDaysIso, addMonths, addMonthsClamped, dayLabel, daysBetweenIso, monthEnd, monthOf, monthRange, monthStart, todayIso } from '@/lib/dates';
 import type { RateVerdict } from '@/lib/notify/ratelimit';
 import { meanCents } from '@/lib/predict/stats';
 import { releaseLoanParts, soleOwnerClause } from '@/lib/splits';
@@ -1073,6 +1073,37 @@ export function addRateChange(input: {
   postDueInterest(input.itemId, todayIso(at), { actorUserId: input.actorUserId, at });
 }
 
+/**
+ * Why a new rate cannot start on this day, or null when it can. The newest row by date is the one
+ * that counts, so a rate filed before the one there is now would run up to it and quietly stop.
+ */
+export function rateStartRefusal(itemId: number, effectiveFrom: string): string | null {
+  const now = listRateHistory(itemId).at(-1);
+  if (now === undefined || effectiveFrom >= now.effectiveFrom) return null;
+  return `The rate there is now started on ${dayLabel(now.effectiveFrom, '')}. Pick that day or a later one.`;
+}
+
+/**
+ * Makes a loan's first rate count from `day`, and answers with the day it counted from until now, or
+ * null when nothing moved. A first rate used to begin on the day it was typed in, so a loan could
+ * show no interest for the weeks before. postDueInterest then settles any month that closed.
+ */
+export function countInterestFrom(input: { itemId: number; day: string; actorUserId: number | null; at?: Date }): string | null {
+  const at = input.at ?? new Date();
+  const history = listRateHistory(input.itemId);
+  const first = history[0];
+  // A rate typed twice on one day is two rows that move together, or an Undo could not find the way back.
+  const next = history.find((rate) => rate.effectiveFrom !== first?.effectiveFrom);
+  if (first === undefined || first.effectiveFrom === input.day || (next !== undefined && input.day >= next.effectiveFrom)) return null;
+  getDb()
+    .update(loanRateHistory)
+    .set({ effectiveFrom: input.day })
+    .where(and(eq(loanRateHistory.itemId, input.itemId), eq(loanRateHistory.effectiveFrom, first.effectiveFrom)))
+    .run();
+  postDueInterest(input.itemId, todayIso(at), { actorUserId: input.actorUserId, at });
+  return first.effectiveFrom;
+}
+
 /** Everything the pure engine needs, read in one place so the reader and the writer cannot diverge. */
 function ledgerFacts(
   tx: ReturnType<typeof getDb>,
@@ -1212,10 +1243,10 @@ function ledgerFacts(
  * when the viewer cannot open the loan (getWarrantyItem). Its payment rows read `Payment`, never the
  * bank text of the transaction behind them.
  */
-export function loanLedger(itemId: number, today: string, viewer: Viewer): Ledger | null {
+export function loanLedger(itemId: number, today: string, viewer: Viewer, options: { days?: boolean } = {}): Ledger | null {
   if (getWarrantyItem(itemId, viewer) === null) return null;
   const facts = ledgerFacts(getDb(), itemId, today);
-  return facts === null ? null : buildLedger(facts.input);
+  return facts === null ? null : buildLedger(facts.input, options);
 }
 
 /**
@@ -3477,7 +3508,8 @@ export function loanDetail(itemId: number, today: string, viewer: Viewer): LoanD
   const row = loanBaseRows(viewer, itemId)[0];
   if (row === undefined) return null;
 
-  const ledger = loanLedger(itemId, today, viewer);
+  // A loan that charges nothing has no interest to show day by day.
+  const ledger = loanLedger(itemId, today, viewer, { days: row.interestRateBasis !== 'none' });
   const derived = interestFor(
     itemId,
     today,

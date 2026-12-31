@@ -176,11 +176,11 @@ export interface RateInForce {
 /**
  * R1. The rate that applied on a given day: the newest row effective on or before it.
  *
- * Null before the first row, and a period with a null rate charges nothing. That is deliberate --
- * a loan whose history starts in August has no opinion about July, and inventing one would make
- * up interest for a period nobody described.
+ * Null before the first row, and a day with a null rate costs nothing. That is deliberate -- a loan
+ * whose history starts in August has no opinion about July, and inventing one would make up interest
+ * for a time nobody described.
  */
-export function rateOn(date: string, history: RateInForce[]): RateInForce | null {
+export function rateOn(date: string, history: readonly RateInForce[]): RateInForce | null {
   let found: RateInForce | null = null;
   for (const row of history) {
     if (row.effectiveFrom > date) continue;
@@ -188,6 +188,65 @@ export function rateOn(date: string, history: RateInForce[]): RateInForce | null
   }
   return found;
 }
+
+/** One rate for a whole period, or the history, read day by day. */
+type Rates = RateInForce | null | readonly RateInForce[];
+
+/** What some days at one rate cost, before rounding. `sum` is their balances added up. */
+function chargeAt(rate: RateInForce | null, sum: number, days: number, cycleDays: number, principalCents: number | null): number {
+  if (rate === null || rate.basis === 'none' || rate.rateBps <= 0 || days === 0) return 0;
+  const ppb = ratePpb(rate.rateBps, rate.basis);
+  /*
+    A DAILY rate on each day's balance, summed and rounded once -- NOT compounded within the
+    period. Unpaid interest still compounds, but at the posting date, when it joins the balance the
+    next period is charged on. Compounding inside the period as well would charge interest on
+    interest the lender has not yet posted, and would break the v1.47.0 pin ($20,000 at 8% costs
+    $131.51 over thirty days) that a household has already checked against a statement.
+
+    No pro-rating: the day count is already inside `sum`, which is what makes this basis right for a
+    balance that moves every day.
+  */
+  if (rate.basis === 'apr_daily') return (sum * ppb) / PPB;
+  /*
+    The monthly bases charge one periodic rate per CYCLE, so a fragment of a cycle is pro-rated by
+    the cycle's own length -- not by the fragment's. Twelve days of a thirty-one day cycle cost
+    12/31 of a month; dividing by twelve would charge a full month for twelve days, which is what a
+    mid-statement anchor would otherwise do to the period it lands in.
+  */
+  const base = rate.basis === 'simple_on_principal' ? (principalCents ?? 0) : sum / days;
+  return (base * ppb * days) / (PPB * cycleDays);
+}
+
+/**
+ * What had built up by the end of each day, before rounding. Each day is charged at the rate in force
+ * THAT day: a rate that starts on the 18th counts from the 18th. Until 2.1.1 a period took the rate
+ * of its first day for all of it, so a rate typed in after a loan was opened charged nothing until
+ * the next posting date.
+ */
+function accruedThrough(balances: number[], start: string, cycleDays: number, principalCents: number | null, rates: Rates): number[] {
+  const end = addDaysIso(start, balances.length);
+  const history: readonly RateInForce[] | null = Array.isArray(rates) ? rates : null;
+  // Asked once for the whole period, and day by day only where a rate starts inside it.
+  const changes = history !== null && history.some((row) => row.effectiveFrom > start && row.effectiveFrom < end);
+  let rate = history === null ? (rates as RateInForce | null) : rateOn(start, history);
+  let before = 0;
+  let sum = 0;
+  let days = 0;
+  return balances.map((balance, index) => {
+    const now = changes ? rateOn(addDaysIso(start, index), history!) : rate;
+    if (now !== rate) {
+      before += chargeAt(rate, sum, days, cycleDays, principalCents);
+      rate = now;
+      sum = 0;
+      days = 0;
+    }
+    sum += balance;
+    days += 1;
+    return before + chargeAt(rate, sum, days, cycleDays, principalCents);
+  });
+}
+
+const toCents = (raw: number) => Math.floor(raw + 0.5);
 
 export interface PeriodCharge {
   interestCents: number;
@@ -227,7 +286,7 @@ export function periodCharge(input: {
   /** The original amount. Required by simple_on_principal, ignored by every other basis. */
   principalCents: number | null;
   movements: Movement[];
-  rate: RateInForce | null;
+  rate: Rates;
 }): PeriodCharge {
   const daysInPeriod = daysBetweenIso(input.start, input.end);
   const countUntil = input.upTo === undefined || input.upTo > input.end ? input.end : input.upTo;
@@ -235,37 +294,8 @@ export function periodCharge(input: {
   const balances = dailyBalances(input.start, input.end, input.openingCents, input.movements).slice(0, daysCounted);
   const sum = balances.reduce((total, balance) => total + balance, 0);
   const averageDailyBalanceCents = daysCounted === 0 ? input.openingCents : Math.floor(sum / daysCounted + 0.5);
-
-  const rate = input.rate;
-  if (rate === null || rate.basis === 'none' || rate.rateBps <= 0 || daysCounted === 0 || daysInPeriod === 0) {
-    return { interestCents: 0, averageDailyBalanceCents, daysCounted, daysInPeriod };
-  }
-  const ppb = ratePpb(rate.rateBps, rate.basis);
-
-  if (rate.basis === 'apr_daily') {
-    /*
-      A DAILY rate on each day's balance, summed and rounded once -- NOT compounded within the
-      period. Unpaid interest still compounds, but at the posting date, when it joins the balance
-      the next period is charged on. Compounding inside the period as well would charge interest on
-      interest the lender has not yet posted, and would break the v1.47.0 pin ($20,000 at 8% costs
-      $131.51 over thirty days) that a household has already checked against a statement.
-
-      No pro-rating: the day count is already inside `sum`, which is what makes this basis right for
-      a balance that moves every day.
-    */
-    return { interestCents: Math.floor((sum * ppb) / PPB + 0.5), averageDailyBalanceCents, daysCounted, daysInPeriod };
-  }
-
-  /*
-    The monthly bases charge one periodic rate per CYCLE, so a fragment of a cycle is pro-rated by
-    the cycle's own length -- not by the fragment's. Twelve days of a thirty-one day cycle cost
-    12/31 of a month; dividing by twelve would charge a full month for twelve days, which is what a
-    mid-statement anchor would otherwise do to the period it lands in.
-  */
-  const cycleDays = input.cycleDays ?? daysInPeriod;
-  const base = rate.basis === 'simple_on_principal' ? (input.principalCents ?? 0) : sum / daysCounted;
-  const raw = (base * ppb * daysCounted) / (PPB * cycleDays);
-  return { interestCents: Math.floor(raw + 0.5), averageDailyBalanceCents, daysCounted, daysInPeriod };
+  const raw = accruedThrough(balances, input.start, input.cycleDays ?? daysInPeriod, input.principalCents, input.rate);
+  return { interestCents: toCents(raw.at(-1) ?? 0), averageDailyBalanceCents, daysCounted, daysInPeriod };
 }
 
 /**
@@ -332,11 +362,35 @@ export interface LedgerRow {
     cycleDays?: number;
     paidToInterestCents?: number;
     accruedToDayCents?: number;
+    /** The day this rate began, when that was inside the period: the days before had another, or none. */
+    rateFrom?: string;
   };
 }
 
+/** One day of the ledger. Its interest is a share of the period's, so the days add up to the cent. */
+export interface LedgerDay {
+  date: string;
+  paymentCents: number | null;
+  advanceCents: number | null;
+  /** Interest that joined the balance this day, corrections included. */
+  addedCents: number | null;
+  /** What this day cost. Null today, which is not over. */
+  interestCents: number | null;
+  /** Built up and not added to the balance yet, at the end of the day. */
+  unpostedCents: number;
+  /** At the end of the day, without the unposted interest. */
+  balanceCents: number;
+}
+
+/** How far back the days go: a year of closed periods, and the one that is open. */
+const CYCLES_OF_DAYS = 12;
+
 export interface Ledger {
   rows: LedgerRow[];
+  /** Oldest first, and empty unless the caller asked for them: only the loan page shows them. */
+  days: LedgerDay[];
+  /** When the interest building up now is added to the balance. */
+  nextPostingDate: string;
   /** Closed periods with nothing written down for them yet, oldest first (P2). */
   duePostings: StoredPosting[];
   /** The one correction the stored rows need to match the facts, or null (K2). */
@@ -358,6 +412,8 @@ export interface Ledger {
   /** This cycle so far, never stored (C3). */
   accruedCents: number;
   owingCents: number;
+  /** What will be added on nextPostingDate if nothing else moves: the days gone, and the days left. */
+  expectedPostingCents: number;
   /** What the whole of this cycle costs at the balance as it stands. */
   interestThisPeriodCents: number;
   interestPaidToDateCents: number;
@@ -417,34 +473,16 @@ function byDate(movements: Movement[]): Movement[] {
  *
  * v1.48.0 called periodCharge once per movement to print the accrued-to-date figure beside a
  * payment row, which measured at 38-74% of the engine's whole cost on a busy line of credit. The
- * prefix is the same arithmetic done once: charge for days [0..i] is the same shape periodCharge
- * uses, so the two agree by construction.
+ * prefix is the same arithmetic done once, through the function periodCharge itself uses, so the two
+ * agree by construction.
  */
 function accrualPrefix(
-  period: { start: string; end: string; cycleDays: number; openingCents: number; inside: Movement[]; rate: RateInForce | null },
+  period: { start: string; end: string; cycleDays: number; openingCents: number; inside: Movement[] },
   principalCents: number | null,
+  rates: Rates,
 ): number[] {
-  const days = daysBetweenIso(period.start, period.end);
   const balances = dailyBalances(period.start, period.end, period.openingCents, period.inside);
-  const out: number[] = [];
-  const rate = period.rate;
-  if (rate === null || rate.basis === 'none' || rate.rateBps <= 0 || days === 0) {
-    for (let index = 0; index < days; index += 1) out.push(0);
-    return out;
-  }
-  const ppb = ratePpb(rate.rateBps, rate.basis);
-  let sum = 0;
-  for (let index = 0; index < days; index += 1) {
-    sum += balances[index] ?? 0;
-    const counted = index + 1;
-    if (rate.basis === 'apr_daily') {
-      out.push(Math.floor((sum * ppb) / PPB + 0.5));
-    } else {
-      const base = rate.basis === 'simple_on_principal' ? (principalCents ?? 0) : sum / counted;
-      out.push(Math.floor((base * ppb * counted) / (PPB * period.cycleDays) + 0.5));
-    }
-  }
-  return out;
+  return accruedThrough(balances, period.start, period.cycleDays, principalCents, rates).map(toCents);
 }
 
 /** What the accrual prefix says had built up by the START of a given day. */
@@ -472,7 +510,8 @@ function walkPeriods(
   for (const boundary of periodBoundaries(input.startDate, input.postingDay, input.today)) {
     const cycleDays = daysBetweenIso(previousPostingDate(boundary.end, input.postingDay), boundary.end);
     const inside = byDate(inWindow(input.movements, boundary.start, boundary.end));
-    const rate = rateOn(boundary.start, input.rateHistory);
+    // The newest rate of the period, for saying which one it was charged at. The charge reads them all.
+    const rate = rateOn(boundary.closed ? addDaysIso(boundary.end, -1) : input.today, input.rateHistory);
     const charge = periodCharge({
       start: boundary.start,
       end: boundary.end,
@@ -480,7 +519,7 @@ function walkPeriods(
       openingCents: balance,
       principalCents: input.principalCents,
       movements: inside,
-      rate,
+      rate: input.rateHistory,
     });
 
     // The cap, applied movement by movement in date order.
@@ -508,7 +547,7 @@ function walkPeriods(
       advancesCents,
       charge,
       rate,
-      accruedByDay: accrualPrefix({ start: boundary.start, end: boundary.end, cycleDays, openingCents: balance, inside, rate }, input.principalCents),
+      accruedByDay: accrualPrefix({ start: boundary.start, end: boundary.end, cycleDays, openingCents: balance, inside }, input.principalCents, input.rateHistory),
     };
     if (!boundary.closed) return { closed, open: partial };
 
@@ -523,6 +562,48 @@ function walkPeriods(
   }
   // Unreachable: periodBoundaries always ends on an open period.
   throw new LedgerRangeError('walkPeriods found no open period');
+}
+
+/**
+ * The last year, a line for each day on which anything was owed or happened. Walked off the truth, so
+ * what a correction settled later is on the days it was for: that is what makes them add up.
+ */
+function daysOf(walked: { closed: WalkPeriod[]; open: OpenPeriod }, today: string): LedgerDay[] {
+  const out: LedgerDay[] = [];
+  const from = Math.max(0, walked.closed.length - CYCLES_OF_DAYS);
+  let added = walked.closed[from - 1]?.interestCents ?? null;
+  for (const period of [...walked.closed.slice(from), walked.open]) {
+    let balance = period.openingCents;
+    const until = period === walked.open ? addDaysIso(today, 1) : period.end;
+    for (let index = 0; index < daysBetweenIso(period.start, until); index += 1) {
+      const date = addDaysIso(period.start, index);
+      let paid = 0;
+      let advanced = 0;
+      for (const movement of period.inside) {
+        if (movement.date !== date) continue;
+        const applied = movement.amountCents < 0 ? Math.min(-movement.amountCents, balance) : 0;
+        paid += applied;
+        advanced += Math.max(0, movement.amountCents);
+        balance += movement.amountCents < 0 ? -applied : movement.amountCents;
+      }
+      const before = period.accruedByDay[index - 1] ?? 0;
+      const through = date === today ? before : (period.accruedByDay[index] ?? before);
+      const day: LedgerDay = {
+        date,
+        paymentCents: paid === 0 ? null : paid,
+        advanceCents: advanced === 0 ? null : advanced,
+        addedCents: index === 0 ? added || null : null,
+        interestCents: date === today ? null : through - before,
+        unpostedCents: through,
+        balanceCents: balance,
+      };
+      const quiet = day.paymentCents === null && day.advanceCents === null && day.addedCents === null;
+      // Before the first money and after the last, a loan has no days to show.
+      if (!quiet || balance > 0 || through > 0) out.push(day);
+    }
+    if (period !== walked.open) added = (period as WalkPeriod).interestCents;
+  }
+  return out;
 }
 
 function money(cents: number): string {
@@ -554,34 +635,32 @@ function asStored(period: WalkPeriod): StoredPosting {
  * Called on every page load and before every posting, so it must be cheap and must agree with
  * itself: building a ledger, storing what it says is due, and building it again has to leave
  * nothing due. That property is what lets the same function serve the screen and the scheduler.
+ *
+ * `days` is asked for by the loan page alone: Home and Reports build a ledger for every loan and show
+ * none of them.
  */
-export function buildLedger(input: LedgerInput): Ledger {
+export function buildLedger(input: LedgerInput, options: { days?: boolean } = {}): Ledger {
   const storedPostings = input.stored.filter((row) => row.kind === 'posting');
   const storedByEnd = new Map(storedPostings.map((row) => [row.periodEnd, row]));
   const storedAdjustments = input.stored.filter((row) => row.kind === 'adjustment');
 
-  // An adjustment belongs to the period it CORRECTS, which its periodStart names. It takes effect
-  // at the end of the first closed period that starts on or after it.
+  /*
+    An adjustment settles a gap measured at the start of the period that was open when it was found, so
+    it takes effect there for good: at the end of the last period that had closed by then. It used to
+    move on to the next period as soon as that one closed, which was then worked out on the balance
+    from before the correction and corrected all over again.
+  */
   const truth = walkPeriods(input, (period) => period.charge.interestCents, new Map());
-  const lastClosedEnd = truth.closed.at(-1)?.end;
   const landingFor = (adjustment: StoredPosting): string | undefined =>
-    truth.closed.find((period) => period.end >= adjustment.periodEnd)?.end ?? lastClosedEnd;
+    (truth.closed.findLast((period) => period.end <= adjustment.periodEnd) ?? truth.closed[0])?.end;
   const adjustmentsByEnd = new Map<string, number>();
   for (const adjustment of storedAdjustments) {
-    // A correction dated inside the open period (the usual case -- it was found today) still
-    // belongs to the closed history it corrects, so it lands on the last closed period. Otherwise
-    // the replay would never see it and would propose the same correction again, for ever.
     const landing = landingFor(adjustment);
     if (landing === undefined) continue;
     adjustmentsByEnd.set(landing, (adjustmentsByEnd.get(landing) ?? 0) + adjustment.interestCents);
   }
-  const replay = walkPeriods(
-    input,
-    (period) => storedByEnd.get(period.end)?.interestCents ?? period.charge.interestCents,
-    adjustmentsByEnd,
-  );
-
   const duePostings = truth.closed.filter((period) => !storedByEnd.has(period.end)).map(asStored);
+  const dueByEnd = new Map(duePostings.map((row) => [row.periodEnd, row]));
 
   /*
     K1/K2. The truth says what the balance was when the open period began; the replay says what the
@@ -592,14 +671,11 @@ export function buildLedger(input: LedgerInput): Ledger {
 
     With nothing stored yet there is nothing to correct: the due postings ARE the truth.
   */
-  const replayWithDue =
-    duePostings.length === 0
-      ? replay
-      : walkPeriods(
-          input,
-          (period) => storedByEnd.get(period.end)?.interestCents ?? period.charge.interestCents,
-          adjustmentsByEnd,
-        );
+  const replayWithDue = walkPeriods(
+    input,
+    (period) => (storedByEnd.get(period.end) ?? dueByEnd.get(period.end))?.interestCents ?? period.charge.interestCents,
+    adjustmentsByEnd,
+  );
   const gap = truth.open.openingCents - replayWithDue.open.openingCents;
 
   /*
@@ -626,7 +702,8 @@ export function buildLedger(input: LedgerInput): Ledger {
   if (gap !== 0 && storedPostings.length > 0) {
     const newest = storedPostings.reduce((best, row) => (row.periodEnd > best.periodEnd ? row : best));
     const belongsTo = mismatch?.start ?? newest.periodStart;
-    const late = input.movements.filter((movement) => movement.date <= newest.periodEnd);
+    // With every stored movement right, it is not a late payment that is being settled.
+    const late = mismatch === undefined ? [] : input.movements.filter((movement) => movement.date <= newest.periodEnd);
     const described = late
       .map(
         (movement) =>
@@ -755,6 +832,7 @@ export function buildLedger(input: LedgerInput): Ledger {
               daysCounted: daysBetweenIso(period.start, period.end),
               cycleDays: period.cycleDays,
               paidToInterestCents,
+              ...(period.rate.effectiveFrom > period.start ? { rateFrom: period.rate.effectiveFrom } : {}),
             },
     });
 
@@ -787,7 +865,7 @@ export function buildLedger(input: LedgerInput): Ledger {
     openingCents: shown.open.openingCents,
     principalCents: input.principalCents,
     movements: openMovements,
-    rate: shown.open.rate,
+    rate: input.rateHistory,
   });
 
   // The open period's payments split the same way, against what is outstanding including arrears.
@@ -834,11 +912,14 @@ export function buildLedger(input: LedgerInput): Ledger {
 
   return {
     rows,
+    days: options.days === true ? daysOf(truth, input.today) : [],
+    nextPostingDate: shown.open.end,
     duePostings,
     dueAdjustment,
     postedBalanceCents,
     accruedCents: accrued.interestCents,
     owingCents,
+    expectedPostingCents: shown.open.charge.interestCents,
     interestThisPeriodCents: thisPeriod.interestCents,
     interestPaidToDateCents,
     principalPaidToDateCents,

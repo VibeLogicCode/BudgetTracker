@@ -13,8 +13,8 @@ export interface PaymentSplit {
  * How much of each payment went to interest. The ledger only says it per period, so a period's
  * interest is taken from its payments in the order they were made, the way a lender does.
  *
- * The running period is measured against the interest of the whole of it, not the days so far:
- * otherwise the same payment would read differently every morning until the period closes.
+ * The running period is measured against what it will add when it closes, not the days so far:
+ * otherwise the same payment would read differently every morning until then.
  */
 export function paymentSplits(ledger: Ledger): PaymentSplit[] {
   const splits: PaymentSplit[] = [];
@@ -38,7 +38,7 @@ export function paymentSplits(ledger: Ledger): PaymentSplit[] {
     unpaidInterest += (row.interestCents ?? 0) - paid;
     settle(paid);
   }
-  settle(unpaidInterest + ledger.interestThisPeriodCents);
+  settle(unpaidInterest + ledger.expectedPostingCents);
   return splits;
 }
 

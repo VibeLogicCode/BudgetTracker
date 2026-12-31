@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from '@/lib/zod';
 import { getDb } from '@/db/client';
-import { addRateChange, setLoanAnchor } from '@/lib/loans';
+import { addRateChange, listRateHistory, rateStartRefusal, setLoanAnchor } from '@/lib/loans';
 import type { InterestBasis } from '@/lib/loans/interest';
 import {
   billInstallments, users, warrantyItemTypes, warrantyItems, warrantyReceipts } from '@/db/schema';
@@ -674,6 +674,12 @@ export function createWarrantyItem(
   }
 }
 
+/** What a loan is charged, or null when nobody has said. Interest-free is an answer, whatever the rate box holds. */
+function rateTerms(rateBps: number | null, basis: InterestBasis | null): { rateBps: number; basis: InterestBasis } | null {
+  if (basis === 'none') return { rateBps: 0, basis };
+  return basis === null || rateBps === null ? null : { rateBps, basis };
+}
+
 /** MUST-3.6: any write that touches purchase_date, months or lifetime recomputes expiry. */
 export function updateWarrantyItem(id: number, input: WarrantyInput, at: string = nowIso()): boolean {
   // v1.3.0: same kind check as createWarrantyItem, run before the write.
@@ -726,6 +732,13 @@ export function updateWarrantyItem(id: number, input: WarrantyInput, at: string 
     .from(warrantyItems)
     .where(eq(warrantyItems.id, id))
     .get();
+  const oldRate = existing === undefined ? null : rateTerms(existing.rateBps, existing.basis);
+  const nowRate = rateTerms(interestRateBps, interestRateBasis);
+  const newRate = nowRate !== null && (nowRate.rateBps !== oldRate?.rateBps || nowRate.basis !== oldRate.basis) ? nowRate : null;
+  const rateStart = input.rateEffectiveFrom ?? null;
+  // Before the write below, so a day that is refused leaves the rest of the form unsaved too.
+  const refusal = newRate === null || rateStart === null ? null : rateStartRefusal(id, rateStart);
+  if (refusal !== null) throw new Error(refusal);
   const result = getDb()
     .update(warrantyItems)
     .set({
@@ -746,10 +759,14 @@ export function updateWarrantyItem(id: number, input: WarrantyInput, at: string 
     .run();
 
   /*
-    R2. A rate that MOVED gets a history row, dated from when it started applying -- today unless
-    the form said otherwise. A closed period keeps the rate it was charged at, so correcting a typo
-    in September never restates July, and a variable-rate mortgage is representable without a
-    second table.
+    R2. A rate that MOVED gets a history row, dated from when it started applying: today unless the
+    form said otherwise. A closed period keeps the rate it was charged at, so correcting a typo in
+    September never restates July, and a variable-rate mortgage is representable without a second
+    table.
+
+    A loan's FIRST rate starts with the loan. One made from a transaction has no rate until somebody
+    adds it, and it was not free until then. What it was charged before, interest-free included, is
+    written down first where nothing did, so the days before a change stay as they were.
   */
   /*
     A6. THE STATEMENT FIRST, then the rate.
@@ -779,21 +796,15 @@ export function updateWarrantyItem(id: number, input: WarrantyInput, at: string 
     }
   }
 
-  if (
-    result.changes > 0 &&
-    interestRateBasis !== null &&
-    interestRateBps !== null &&
-    existing !== undefined &&
-    (existing.rateBps !== interestRateBps || existing.basis !== interestRateBasis)
-  ) {
-    addRateChange({
-      itemId: id,
-      effectiveFrom: input.rateEffectiveFrom ?? todayIso(new Date(at)),
-      rateBps: interestRateBps,
-      basis: interestRateBasis,
-      actorUserId: null,
-      at: new Date(at),
-    });
+  if (result.changes > 0 && newRate !== null && existing !== undefined) {
+    const by = { itemId: id, actorUserId: null, at: new Date(at) };
+    const hasHistory = listRateHistory(id).length > 0;
+    // A rate typed as 0% was an answer too, though nothing says how it is charged.
+    const unwritten = hasHistory ? null : (oldRate ?? (existing.rateBps === 0 ? rateTerms(0, 'none') : null));
+    const isFirst = !hasHistory && unwritten === null;
+    const start = rateStart ?? (isFirst ? input.purchaseDate : todayIso(by.at));
+    if (unwritten !== null && start > input.purchaseDate) addRateChange({ ...by, ...unwritten, effectiveFrom: input.purchaseDate });
+    addRateChange({ ...by, ...newRate, effectiveFrom: start });
   }
 
   return result.changes > 0;

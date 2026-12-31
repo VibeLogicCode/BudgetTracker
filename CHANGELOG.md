@@ -21,6 +21,37 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
+Nothing to migrate. If a loan's rate changed or began partway through a month that has already closed,
+the days are now charged at the right rate and the difference is added as one Correction in its entries.
+
+### Added
+
+- A loan shows its unposted interest: what has built up this month and is not on the balance yet, with
+  the day it will be added.
+- Show every entry on a loan has By day: what each day cost, what is unposted by then and the balance,
+  for the last year. The days add up to the interest charged, to the cent.
+- A loan whose first rate was dated after the money went out says so, with one button that counts the
+  interest from the start and an Undo.
+
+### Changed
+
+- "Interest this month" on a loan is now what will be added on the next posting day, worked out from
+  the days gone and the days left.
+
+### Fixed
+
+- A loan's rate counts from the day it starts. One that started partway through a month was ignored
+  until the next month, so a loan made from a purchase could show $0.00 interest for its first month.
+- The first rate given to a loan counts from the day the money went out, not the day it was typed in,
+  and Edit no longer asks for a day. It still asks when a rate changes.
+- A correction on a loan is settled once. The months after it could get small corrections of their own,
+  up and then down again.
+- A loan marked interest-free stays marked when it is edited, and can turn interest-free from a day.
+  A rate added to one later leaves the free days free.
+- The interest part of a payment this month is what the month will really cost, not a month at today's
+  balance.
+- A new rate dated before the one there is now is refused, instead of stopping when that one starts.
+
 ## [2.1.0] - 2026-12-29
 
 Pay and the repayment of a loan can arrive as one deposit. Migration 0036 runs by itself at the first

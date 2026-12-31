@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { categoryIdByName, createSeededTestDb, insertTestAccount, insertTestUser, type TestDb } from '../helpers/db';
 import { addItem } from '../helpers/items';
 import type { SessionUser } from '@/lib/auth/session';
-import { itemLedger, listLoanAnchors, listLoanRules, setLoanAnchor } from '@/lib/loans';
+import { itemLedger, listLoanAnchors, listLoanRules, listRateHistory, setLoanAnchor } from '@/lib/loans';
 import { setTransactionSplits } from '@/lib/splits';
 import { getWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
 import { SaidHere } from '@/components/ui/Said';
@@ -317,5 +317,142 @@ describe('who can open it', () => {
 
   it('is not found for an address that names nothing', async () => {
     for (const id of ['999999', 'abc', '1.5']) await expect(open(id)).rejects.toThrow('not found');
+  });
+});
+
+describe('interest that is not on the balance yet', () => {
+  const field = () => screen.queryByText('Unposted interest this month')?.parentElement ?? null;
+  /** $1,200 lent on the 10th with no rate, the way a loan made from a purchase starts. */
+  const lentOut = (over: Partial<WarrantyInput> = {}) =>
+    addItem('loan', {
+      name: 'Loan to Riley',
+      ownerUserId: alex,
+      loanDirection: 'lent',
+      purchaseDate: '2026-12-10',
+      balanceAsOfDate: '2026-12-09',
+      currentBalanceCents: 1_200_00,
+      postingDay: 1,
+      ...over,
+    });
+  const started = () => within(dialog()).queryByLabelText(/ate starts$/) as HTMLInputElement | null;
+  const type = (label: string, value: string) => fireEvent.change(within(dialog()).getByLabelText(label), { target: { value } });
+  async function save(id: number) {
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Save' }));
+    await screen.findByText('Loan updated.');
+    await reopen(id);
+  }
+
+  it('is in plain sight, with the day it is added', async () => {
+    await open(lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' }));
+    // The 9th to the 27th, nineteen days of thirty-one at 1% a month.
+    expect(textOf(field())).toBe('Unposted interest this month$7.35It is in the figure above, and joins the balance on Jan 1, 2027.');
+    expect(field()!.closest('details')).toBeNull();
+  });
+
+  it('is not mentioned where no interest is charged, or nothing is owed', async () => {
+    const loans = [
+      lentOut(),
+      lentOut({ interestRateBasis: 'none' }),
+      lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly', currentBalanceCents: 0 }),
+    ];
+    for (const id of loans) {
+      await reopen(id);
+      expect(field()).toBeNull();
+    }
+  });
+
+  it('counts from the day the money went out when the rate is added later, with no day to fill in', async () => {
+    const id = lentOut();
+    await open(id);
+    fireEvent.click(button('Edit'));
+    type('Rate, %', '12');
+    expect(started()).toBeNull();
+    expect(within(dialog()).getByText('Interest counts from the day the money goes out.')).toBeTruthy();
+    await save(id);
+    expect(listRateHistory(id)).toEqual([{ effectiveFrom: '2026-12-10', rateBps: 1200, basis: 'apr_monthly' }]);
+    expect(textOf(field())).toContain('$6.97');
+  });
+
+  it('asks for a day only when the rate changes', async () => {
+    const id = lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' });
+    await open(id);
+    fireEvent.click(button('Edit'));
+    expect(started()).toBeNull();
+    type('Rate, %', '15');
+    expect(started()!.value).toBe('2026-12-28');
+    type('Rate, %', '12.00');
+    expect(started()).toBeNull();
+  });
+
+  /** Its free days were agreed, so a rate that comes later does not charge for them, and nothing offers to. */
+  it('leaves the free days of a loan free, however they were written down', async () => {
+    for (const over of [{ interestRateBasis: 'none' }, { interestRateBps: 0 }] as const) {
+      const id = lentOut(over);
+      await reopen(id);
+      fireEvent.click(button('Edit'));
+      type('Name', 'Riley, for the car');
+      await save(id);
+      fireEvent.click(button('Edit'));
+      type('How the rate is charged', 'apr_monthly');
+      type('Rate, %', '12');
+      expect(started()!.value).toBe('2026-12-28');
+      await save(id);
+      expect(listRateHistory(id).map((rate) => [rate.effectiveFrom, rate.rateBps])).toEqual([['2026-12-10', 0], ['2026-12-28', 1200]]);
+      expect(textOf(field())).toContain('$0.00');
+      expect(screen.queryByText(/^Interest is only counted from/)).toBeNull();
+    }
+  });
+
+  it('asks for a day when a rate was cleared and another is typed', async () => {
+    const id = lentOut({ interestRateBps: 2100, interestRateBasis: 'apr_monthly' });
+    await open(id);
+    fireEvent.click(button('Edit'));
+    type('Rate, %', '');
+    await save(id);
+    fireEvent.click(button('Edit'));
+    type('Rate, %', '12');
+    expect(within(dialog()).queryByText('Interest counts from the day the money goes out.')).toBeNull();
+    expect(started()!.value).toBe('2026-12-28');
+  });
+
+  it('can stop on a day too', async () => {
+    const id = lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' });
+    await open(id);
+    fireEvent.click(button('Edit'));
+    type('Rate, %', '');
+    type('How the rate is charged', 'none');
+    expect((within(dialog()).getByLabelText('Interest-free from') as HTMLInputElement).value).toBe('2026-12-28');
+    await save(id);
+    expect(listRateHistory(id).at(-1)).toEqual({ effectiveFrom: '2026-12-28', rateBps: 0, basis: 'none' });
+    // What December cost up to then is still to be added.
+    expect(textOf(field())).toContain('$7.35');
+  });
+
+  it('offers to count from the start when the rate was dated later, and takes it back', async () => {
+    const id = lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' });
+    const late = () => t.sqlite.prepare("update loan_rate_history set effective_from = '2026-12-24' where item_id = ?").run(id);
+    late();
+    await open(id);
+    expect(textOf(field())).toContain('$1.55');
+    expect(screen.getByText('Interest is only counted from Dec 24.')).toBeTruthy();
+    fireEvent.click(button('Count it from Dec 10'));
+    await screen.findByText('Interest is counted from Dec 10 now.');
+    expect(listRateHistory(id)[0].effectiveFrom).toBe('2026-12-10');
+    fireEvent.click(button('Undo'));
+    await screen.findByText('Interest is counted from Dec 24 now.');
+    expect(listRateHistory(id)[0].effectiveFrom).toBe('2026-12-24');
+    fireEvent.click(button('Count it from Dec 10'));
+    await screen.findByText('Interest is counted from Dec 10 now.');
+    await reopen(id);
+    expect(textOf(field())).toContain('$6.97');
+    expect(screen.queryByText(/^Interest is only counted from/)).toBeNull();
+  });
+
+  it('shows each day in the entries', async () => {
+    await open(lentOut({ interestRateBps: 1200, interestRateBasis: 'apr_monthly' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show every entry', hidden: true }));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'By day' }));
+    const last = within(dialog()).getAllByRole('row').at(-1);
+    expect(textOf(last)).toBe('Dec 287.351,200.00');
   });
 });

@@ -22,6 +22,7 @@ import {
   assignTransactionToLoan,
   backfillLoanRule,
   checkLoanBackfill,
+  countInterestFrom,
   deleteLoanRule,
   listLoanRules,
   recomputeLoanBalance,
@@ -78,6 +79,11 @@ import { createManualTransaction } from '@/lib/transactions';
 export interface WarrantyActionState {
   error?: string;
   message?: string;
+}
+
+/** `from` is the day it counted from before, which is what an Undo needs. */
+export interface CountFromState extends WarrantyActionState {
+  from?: string;
 }
 
 /**
@@ -233,9 +239,10 @@ function readInterestRateBasis(formData: FormData, rateBps: number | null): Inte
   /*
     v1.48.0, D1's other half. The select now carries a default, so it posts a value whether or not
     a rate was typed -- and a basis with no rate to charge is refused by the item layer. No rate
-    means no basis: there is nothing for it to describe.
+    means no basis: there is nothing for it to describe. Interest-free is the exception, being an
+    answer in itself.
   */
-  if (rateBps === null || rateBps === 0) return null;
+  if (rateBps === null || rateBps === 0) return raw === 'none' ? raw : null;
   if (!(INTEREST_BASES as readonly string[]).includes(raw)) throw new Error('That is not a way a rate can be charged.');
   return raw as InterestBasis;
 }
@@ -1172,6 +1179,32 @@ export async function recomputeLoanBalanceAction(_prev: WarrantyActionState, for
     return { message: `Worked out again: ${formatCents(balanceCents)}.` };
   } catch (error) {
     return failure(error, 'Could not work that balance out again.');
+  }
+}
+
+/** Makes a loan's interest count from an earlier day than the one its first rate was given, or back. */
+export async function countInterestFromAction(_prev: CountFromState, formData: FormData): Promise<CountFromState> {
+  if (!isSameOrigin(await headers())) return { error: CROSS_ORIGIN_ERROR };
+  const user = await requireUser();
+  if (isSelfScoped(user)) return { error: SELF_ONLY_ERROR };
+
+  const id = idField.safeParse(formData.get('itemId'));
+  const day = str(formData, 'day');
+  if (!id.success || !isIsoDate(day)) return { error: 'Invalid request.' };
+  const item = getWarrantyItem(id.data, user);
+  if (!item) return { error: 'That one no longer exists.' };
+  if (item.kind !== 'loan') return { error: MATCHING_KIND_ERROR };
+
+  const today = todayIso();
+  if (day > today) return { error: 'Interest cannot be counted from a day after today.' };
+
+  try {
+    const from = countInterestFrom({ itemId: item.id, day, actorUserId: user.id });
+    if (from === null) return { error: 'Nothing changed. Reload the page to see the day it counts from now.' };
+    revalidateAll(item.id);
+    return { message: `Interest is counted from ${dayLabel(day, today)} now.`, ...(from > today ? {} : { from }) };
+  } catch (error) {
+    return failure(error, 'That was not saved.');
   }
 }
 

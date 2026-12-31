@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createSeededTestDb, insertTestUser, type TestDb } from '../../helpers/db';
 import { listItemTypes } from '@/lib/warranty/types';
 import { createWarrantyItem, updateWarrantyItem } from '@/lib/warranty/items';
-import { listLoanAnchors, listRateHistory } from '@/lib/loans';
+import { countInterestFrom, listLoanAnchors, listRateHistory } from '@/lib/loans';
 
 let t: TestDb | null = null;
 afterEach(() => {
@@ -215,5 +215,140 @@ describe('D6/R2: posting day and a rate that changes', () => {
     const id = createWarrantyItem(loanInput(user), [], '2026-09-18T12:00:00.000Z');
     updateWarrantyItem(id, loanInput(user, { currentBalanceCents: 1_016_736 }), '2026-09-18T13:00:00.000Z');
     expect(listLoanAnchors(id)).toHaveLength(1);
+  });
+});
+
+const balanceOf = (id: number) =>
+  (t!.sqlite.prepare('select current_balance_cents as b from warranty_items where id = ?').get(id) as { b: number }).b;
+
+describe('the day a rate starts', () => {
+  const saveAt = '2026-09-18T13:00:00.000Z';
+  const loan = (over: Record<string, unknown> = {}) => {
+    t = createSeededTestDb();
+    const user = insertTestUser(t.db, { role: 'admin' });
+    return { user, id: createWarrantyItem(loanInput(user, over), [], '2026-09-18T12:00:00.000Z') };
+  };
+
+  it('is the day the loan started for its first rate, unless another day is given', () => {
+    const { user, id } = loan({ interestRateBps: null, interestRateBasis: null });
+    updateWarrantyItem(id, loanInput(user), saveAt);
+    expect(listRateHistory(id)).toEqual([{ effectiveFrom: '2026-07-01', rateBps: 1000, basis: 'apr_monthly' }]);
+    expect(t!.sqlite.prepare('select interest_cents from loan_postings where item_id = ? order by id').all(id)).toEqual([
+      { interest_cents: 8_333 },
+      { interest_cents: 8_403 },
+    ]);
+  });
+
+  it('is today for a later rate, unless another day is given', () => {
+    const { user, id } = loan();
+    updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200 }), saveAt);
+    expect(listRateHistory(id).at(-1)).toEqual({ effectiveFrom: '2026-09-18', rateBps: 1200, basis: 'apr_monthly' });
+  });
+
+  /** Interest-free was somebody's choice, so the days it covered are not charged for afterwards. */
+  it('is today for a loan that was interest-free until now', () => {
+    const { user, id } = loan({ interestRateBps: null, interestRateBasis: 'none' });
+    updateWarrantyItem(id, loanInput(user), saveAt);
+    expect(listRateHistory(id).at(-1)).toEqual({ effectiveFrom: '2026-09-18', rateBps: 1000, basis: 'apr_monthly' });
+    expect(balanceOf(id)).toBe(1_000_000);
+  });
+
+  it('is today for a loan that stood at 0% until now', () => {
+    const { user, id } = loan({ interestRateBps: 0, interestRateBasis: null });
+    updateWarrantyItem(id, loanInput(user), saveAt);
+    expect(listRateHistory(id)).toEqual([
+      { effectiveFrom: '2026-07-01', rateBps: 0, basis: 'none' },
+      { effectiveFrom: '2026-09-18', rateBps: 1000, basis: 'apr_monthly' },
+    ]);
+    expect(balanceOf(id)).toBe(1_000_000);
+  });
+
+  it('is kept for a loan that turns interest-free, and what it cost before stays', () => {
+    const { user, id } = loan();
+    updateWarrantyItem(id, loanInput(user, { currentBalanceCents: 1_016_736, interestRateBps: null, interestRateBasis: 'none' }), saveAt);
+    updateWarrantyItem(id, loanInput(user, { name: 'Renamed', currentBalanceCents: 1_016_736, interestRateBps: null, interestRateBasis: 'none' }), saveAt);
+    expect(listRateHistory(id)).toEqual([
+      { effectiveFrom: '2026-07-01', rateBps: 1000, basis: 'apr_monthly' },
+      { effectiveFrom: '2026-09-18', rateBps: 0, basis: 'none' },
+    ]);
+    expect(balanceOf(id)).toBe(1_016_736);
+  });
+
+  it('may be earlier than an interest-free loan began, and then nothing was free', () => {
+    const { user, id } = loan({ interestRateBps: null, interestRateBasis: 'none' });
+    updateWarrantyItem(id, loanInput(user, { rateEffectiveFrom: '2026-06-30' }), saveAt);
+    expect(listRateHistory(id)).toEqual([{ effectiveFrom: '2026-06-30', rateBps: 1000, basis: 'apr_monthly' }]);
+    expect(balanceOf(id)).toBe(1_016_736);
+  });
+
+  it('is left alone by an edit that keeps the rate', () => {
+    const { user, id } = loan();
+    updateWarrantyItem(id, loanInput(user, { name: 'Renamed', rateEffectiveFrom: '2026-09-18' }), saveAt);
+    expect(listRateHistory(id)).toEqual([{ effectiveFrom: '2026-07-01', rateBps: 1000, basis: 'apr_monthly' }]);
+  });
+
+  /** Filed before the rate there is now, a new rate would run up to that one and then stop. */
+  it('is refused for a new rate that would start before the one there is now', () => {
+    const { user, id } = loan({ balanceAsOfDate: '2026-08-01' });
+    expect(refusal(() => updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200, rateEffectiveFrom: '2026-07-31' }), saveAt))).toBe(
+      'The rate there is now started on Aug 1, 2026. Pick that day or a later one.',
+    );
+    expect(listRateHistory(id)).toHaveLength(1);
+    updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200, rateEffectiveFrom: '2026-08-01' }), saveAt);
+    expect(listRateHistory(id).at(-1)).toMatchObject({ effectiveFrom: '2026-08-01', rateBps: 1200 });
+  });
+
+  it('is refused with nothing else saved', () => {
+    const { user, id } = loan();
+    const early = loanInput(user, { name: 'Renamed', interestRateBps: 1200, rateEffectiveFrom: '2026-06-01' });
+    expect(refusal(() => updateWarrantyItem(id, early, saveAt))).toContain('Pick that day or a later one.');
+    expect(t!.sqlite.prepare('select name from warranty_items where id = ?').get(id)).toEqual({ name: 'Personal loan' });
+  });
+});
+
+/** A first rate used to begin on the day it was typed in, so the days before it cost nothing. */
+describe('counting interest from the start', () => {
+  const at = new Date('2026-09-18T13:00:00.000Z');
+  const late = () => {
+    t = createSeededTestDb();
+    const user = insertTestUser(t.db, { role: 'admin' });
+    const id = createWarrantyItem(loanInput(user, { interestRateBps: null, interestRateBasis: null }), [], '2026-09-18T12:00:00.000Z');
+    updateWarrantyItem(id, loanInput(user, { rateEffectiveFrom: '2026-09-18' }), at.toISOString());
+    return { user, id };
+  };
+
+  it('adds the interest that was missed, and gives back the day to undo it with', () => {
+    const { id } = late();
+    expect(balanceOf(id)).toBe(1_000_000);
+    expect(countInterestFrom({ itemId: id, day: '2026-07-01', actorUserId: null, at })).toBe('2026-09-18');
+    expect(listRateHistory(id)).toEqual([{ effectiveFrom: '2026-07-01', rateBps: 1000, basis: 'apr_monthly' }]);
+    expect(balanceOf(id)).toBe(1_016_736);
+    expect(countInterestFrom({ itemId: id, day: '2026-09-18', actorUserId: null, at })).toBe('2026-07-01');
+    expect(balanceOf(id)).toBe(1_000_000);
+  });
+
+  it('moves the first rate only, and never past the one after it', () => {
+    const { user, id } = late();
+    updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200, rateEffectiveFrom: '2026-09-20' }), at.toISOString());
+    countInterestFrom({ itemId: id, day: '2026-07-01', actorUserId: null, at });
+    expect(listRateHistory(id).map((rate) => rate.effectiveFrom)).toEqual(['2026-07-01', '2026-09-20']);
+    expect(countInterestFrom({ itemId: id, day: '2026-09-20', actorUserId: null, at })).toBeNull();
+    expect(listRateHistory(id).map((rate) => rate.effectiveFrom)).toEqual(['2026-07-01', '2026-09-20']);
+  });
+
+  it('can be undone when the rate was typed twice on the same day', () => {
+    const { user, id } = late();
+    updateWarrantyItem(id, loanInput(user, { interestRateBps: 1200, rateEffectiveFrom: '2026-09-18' }), at.toISOString());
+    expect(countInterestFrom({ itemId: id, day: '2026-07-01', actorUserId: null, at })).toBe('2026-09-18');
+    expect(balanceOf(id)).toBeGreaterThan(1_000_000);
+    expect(countInterestFrom({ itemId: id, day: '2026-09-18', actorUserId: null, at })).toBe('2026-07-01');
+    expect(balanceOf(id)).toBe(1_000_000);
+  });
+
+  it('has nothing to do for a loan with no rate', () => {
+    t = createSeededTestDb();
+    const user = insertTestUser(t.db, { role: 'admin' });
+    const id = createWarrantyItem(loanInput(user, { interestRateBps: null, interestRateBasis: null }), [], '2026-09-18T12:00:00.000Z');
+    expect(countInterestFrom({ itemId: id, day: '2026-07-01', actorUserId: null, at })).toBeNull();
   });
 });

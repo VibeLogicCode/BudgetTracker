@@ -31,6 +31,7 @@ export function EditItemDialog({
   people,
   today,
   anchorDate = null,
+  hadRate = false,
   focusRate = false,
   onClose,
 }: {
@@ -39,6 +40,8 @@ export function EditItemDialog({
   today: string;
   /** The date the loan's balance is known for. */
   anchorDate?: string | null;
+  /** The loan was charged at some rate before, even if it has none now. */
+  hadRate?: boolean;
   /** Opened to say how the rate is charged. */
   focusRate?: boolean;
   onClose: () => void;
@@ -107,7 +110,7 @@ export function EditItemDialog({
             </select>
           </Field>
         ) : null}
-        {loanFieldsAllowedForKind(item.kind) ? <LoanFields item={item} today={today} anchorDate={anchorDate} focusRate={focusRate} /> : null}
+        {loanFieldsAllowedForKind(item.kind) ? <LoanFields item={item} today={today} anchorDate={anchorDate} hadRate={hadRate} focusRate={focusRate} /> : null}
         <TermField words={words} months={item.warrantyMonths} isLifetime={item.isLifetime} className="sm:col-span-2" />
         <Field label="Person">
           <select name="ownerUserId" defaultValue={String(item.ownerUserId)} className={selectClass}>
@@ -131,7 +134,19 @@ export function EditItemDialog({
   );
 }
 
-function LoanFields({ item, today, anchorDate, focusRate }: { item: WarrantyItemRow; today: string; anchorDate: string | null; focusRate: boolean }) {
+function LoanFields({
+  item,
+  today,
+  anchorDate,
+  hadRate,
+  focusRate,
+}: {
+  item: WarrantyItemRow;
+  today: string;
+  anchorDate: string | null;
+  hadRate: boolean;
+  focusRate: boolean;
+}) {
   const oldRate = item.interestRateBps === null ? '' : formatRateBps(item.interestRateBps);
   const [rate, setRate] = useState(oldRate);
   /*
@@ -140,6 +155,12 @@ function LoanFields({ item, today, anchorDate, focusRate }: { item: WarrantyItem
   */
   const [basis, setBasis] = useState<string>(item.interestRateBasis ?? 'apr_monthly');
   const rateChanged = rate.trim() !== oldRate || basis !== (item.interestRateBasis ?? 'apr_monthly');
+  /*
+    Interest starts when the money goes out, so only a change needs a day: the one the new rate
+    starts, with the days before it left at the old rate or free.
+  */
+  const isChange = hadRate || item.interestRateBasis !== null || item.interestRateBps === 0;
+  const isFree = basis === 'none';
   /*
     The balance this form opened with, never refreshed. A payment can move the stored one while the
     form is open, and a name-only edit must not put the old figure back.
@@ -162,7 +183,7 @@ function LoanFields({ item, today, anchorDate, focusRate }: { item: WarrantyItem
       <Field label="Original amount">
         <input name="principal" inputMode="decimal" defaultValue={centsToInput(item.principalCents ?? undefined)} className={inputClass} />
       </Field>
-      <Field label="Rate, %">
+      <Field label="Rate, %" hint={isChange ? undefined : 'Interest counts from the day the money goes out.'}>
         <input name="interestRate" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} className={inputClass} />
       </Field>
       <Field label="How the rate is charged" hint={basis === '' ? undefined : BASIS_HINTS[basis as InterestBasis]} className="sm:col-span-2">
@@ -175,8 +196,8 @@ function LoanFields({ item, today, anchorDate, focusRate }: { item: WarrantyItem
           ))}
         </select>
       </Field>
-      {rate.trim() !== '' && rateChanged ? (
-        <Field label="New rate starts" hint="Months already charged keep their old rate.">
+      {isChange && rateChanged && (isFree || rate.trim() !== '') ? (
+        <Field label={isFree ? 'Interest-free from' : 'New rate starts'} hint="Earlier days stay as they were.">
           <input type="date" name="rateEffectiveFrom" defaultValue={today} className={inputClass} />
         </Field>
       ) : null}

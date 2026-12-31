@@ -77,8 +77,9 @@ export const HOUSEHOLD_PEOPLE = {
 export type HouseholdWho = keyof typeof HOUSEHOLD_PEOPLE;
 
 /**
- * The two things that may read differently: the names the app gives a purchase on a loan the
- * household owes (migration 0036), and that a loan's payment also says how large its transaction is.
+ * The three things that may read differently: the names the app gives a purchase on a loan the
+ * household owes (migration 0036), that a loan's payment also says how large its transaction is, and
+ * that a loan's ledger also has its days and what will be posted next.
  */
 const RENAMED: [RegExp, string][] = [
   [/Payment to (Car loan|Line of credit|Tool loan)/g, 'Repayment from $1'],
@@ -86,7 +87,12 @@ const RENAMED: [RegExp, string][] = [
 ];
 function as201(value: unknown): unknown {
   const text = JSON.stringify(value, (_key, one: unknown) => {
-    if (typeof one !== 'object' || one === null || !('wholeCents' in one)) return one;
+    if (typeof one !== 'object' || one === null) return one;
+    if ('nextPostingDate' in one) {
+      const { days: _days, nextPostingDate: _next, expectedPostingCents: _expected, ...ledger } = one as Record<string, unknown>;
+      return ledger;
+    }
+    if (!('wholeCents' in one)) return one;
     const { wholeCents, ...payment } = one as { wholeCents: number; amountCents: number };
     expect(wholeCents).toBe(payment.amountCents);
     return payment;
