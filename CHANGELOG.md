@@ -21,15 +21,18 @@ All notable changes to Budget Tracker are recorded here.
 
 ## Unreleased
 
-Nothing to migrate. If a loan's rate changed or began partway through a month that has already closed,
-the days are now charged at the right rate and the difference is added as one Correction in its entries.
+## [2.2.0] - 2026-12-30
+
+Loan interest counts from the day the money goes out, and every day of it can be seen. Nothing to
+migrate. If a loan's rate changed or began partway through a month that has already closed, the days
+are now charged at the right rate and the difference is added as one Correction in its entries.
 
 ### Added
 
 - A loan shows its unposted interest: what has built up this month and is not on the balance yet, with
   the day it will be added.
 - Show every entry on a loan has By day: what each day cost, what is unposted by then and the balance,
-  for the last year. The days add up to the interest charged, to the cent.
+  for the last year.
 - A loan whose first rate was dated after the money went out says so, with one button that counts the
   interest from the start and an Undo.
 
