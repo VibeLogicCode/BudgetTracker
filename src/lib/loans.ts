@@ -2179,7 +2179,7 @@ export interface ItemLedgerRow {
   appliedCents: number;
   source: 'rule' | 'manual' | 'installment';
   accountId: number;
-  /** Typed in here, not sent by a bank or read from a file, and this viewer's to change or remove. */
+  /** Typed in here, all of it for this item, and this viewer's to change or delete. Never one with other money in it. */
   typed: boolean;
   notes: string | null;
   /** On a loan: it came after the balance given for the same day. */
@@ -2288,9 +2288,9 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
   const merchantOf = (row: { ownerId: number | null; rawDescription: string; displayDescription: string | null }) =>
     theirs(row) ? displayNameOf(row) : OTHER_PAYMENT_LABEL;
   const accountOf = (row: { ownerId: number | null; accountName: string }) => (theirs(row) ? row.accountName : OTHER_ACCOUNT_LABEL);
-  const typedBy = (row: { ownerId: number | null; accountId: number; origin: string; importId: number | null; notes: string | null }) => ({
+  const typedBy = (row: { ownerId: number | null; accountId: number; origin: string; importId: number | null; notes: string | null }, isWhole: boolean) => ({
     accountId: row.accountId,
-    typed: canActOnOwner(row.ownerId, viewer) && row.origin === 'manual' && row.importId === null,
+    typed: isWhole && canActOnOwner(row.ownerId, viewer) && row.origin === 'manual' && row.importId === null,
     notes: theirs(row) ? row.notes : null,
   });
 
@@ -2306,7 +2306,7 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       appliedCents: row.appliedCents,
       source: row.source,
       afterBalance: row.afterBalance,
-      ...typedBy(row),
+      ...typedBy(row, Math.abs(row.wholeCents) === row.paymentCents),
     })),
     ...installmentRows.map((row): ItemLedgerRow => ({
       // The isNotNull() filter above guarantees this is never actually null; the cast only
@@ -2322,7 +2322,7 @@ export function itemLedger(itemId: number, viewer: Viewer): ItemLedger {
       appliedCents: row.appliedCents,
       source: 'installment',
       afterBalance: false,
-      ...typedBy(row),
+      ...typedBy(row, true),
     })),
   ];
   rows.sort((a, b) => (a.date === b.date ? b.txnId - a.txnId : a.date < b.date ? 1 : -1));

@@ -152,7 +152,7 @@ function typedPayment(formData: FormData, item: WarrantyItemRow, user: SessionUs
   const txnId = idField.safeParse(formData.get('txnId'));
   const row = txnId.success ? itemLedger(item.id, user).rows.find((one) => one.txnId === txnId.data) : undefined;
   if (row === undefined) return { error: NOT_ON_LOAN };
-  return row.typed ? row : { error: 'That one came from the bank. Unlink it instead.' };
+  return row.typed ? row : { error: 'That one can only be unlinked here.' };
 }
 
 /**

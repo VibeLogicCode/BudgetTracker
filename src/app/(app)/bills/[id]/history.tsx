@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Answers } from '@/components/ui/Answers';
 import { buttonClass } from '@/components/ui/Button';
@@ -125,7 +125,7 @@ export function History({
 
 const newest = <T,>(all: readonly T[], count: number): T[] => all.slice(-count).reverse();
 
-const LINE = 'grid w-full grid-cols-[3.25rem_minmax(0,1fr)_auto] gap-x-3 py-2.5 text-left sm:grid-cols-[6rem_minmax(0,1fr)_auto]';
+const LINE = 'grid min-h-11 w-full grid-cols-[3.25rem_minmax(0,1fr)_auto] gap-x-3 py-2.5 text-left sm:grid-cols-[6rem_minmax(0,1fr)_auto]';
 
 function Line({ line, loan, dialogs }: { line: LoanLine; loan: HistoryLoan; dialogs: HistoryDialogs }) {
   const [open, setOpen] = useState(false);
@@ -197,9 +197,7 @@ function PaymentParts({
   change: HistoryDialogs['changePayment'];
 }) {
   const day = dayLabel(row.date, loan.today);
-  // One in parts is changed where its parts are.
-  const isOurs = row.typed && row.wholeCents === row.amountCents;
-  const from = isOurs ? row.accountName : `${row.merchant}, ${row.accountName}`;
+  const from = row.typed ? row.accountName : `${row.merchant}, ${row.accountName}`;
   const whole = Math.abs(row.wholeCents);
   const part = whole === Math.abs(row.amountCents) ? '' : `, part of ${money(whole)}`;
   return (
@@ -208,7 +206,7 @@ function PaymentParts({
       {row.notes === null || row.notes === '' ? null : <p className="text-sm break-words text-muted">{row.notes}</p>}
       {line.onCheckDay ? <Place row={row} loan={loan} /> : null}
       <div className={ACTIONS}>
-        {isOurs ? (
+        {row.typed ? (
           <>
             <DialogButton variant="text" size="sm" className={ACTION} ariaLabel={`Change ${day}`} dialog={(close) => change(row, close)}>
               Change
@@ -316,7 +314,16 @@ function Table({ names, children }: { names: readonly string[]; children: ReactN
 const plain = (cents: number | null) => (cents === null ? '' : formatCents(cents, { currency: false }).replace('-', '−'));
 const orBlank = (cents: number) => (cents === 0 ? '' : plain(cents));
 /** What else happened, small, under the date: without it the balance jumps and no column says why. */
-const Under = ({ children }: { children: ReactNode }) => <span className="block text-sm text-muted">{children}</span>;
+const Under = ({ what }: { what: readonly (readonly [word: string, amount: string])[] }) => (
+  <span className="block text-sm text-muted">
+    {what.map(([word, amount], index) => (
+      <Fragment key={word}>
+        {index === 0 ? null : ', '}
+        {word} <span className="whitespace-nowrap">{amount}</span>
+      </Fragment>
+    ))}
+  </span>
+);
 
 function Months({ months, loan }: { months: readonly LedgerMonth[]; loan: HistoryLoan }) {
   const words = LEDGER_ROW_WORDS[loan.direction];
@@ -326,16 +333,8 @@ function Months({ months, loan }: { months: readonly LedgerMonth[]; loan: Histor
         <tr key={`${month.from}-${month.to}`}>
           <td>
             {periodLabel(month, loan.today)}
-            {month.advancedCents === 0 ? null : (
-              <Under>
-                {words.advance} {money(month.advancedCents)}
-              </Under>
-            )}
-            {month.checkedCents === 0 ? null : (
-              <Under>
-                {words.checked} {signedMoney(month.checkedCents)}
-              </Under>
-            )}
+            {month.advancedCents === 0 ? null : <Under what={[[words.advance, money(month.advancedCents)]]} />}
+            {month.checkedCents === 0 ? null : <Under what={[[words.checked, signedMoney(month.checkedCents)]]} />}
           </td>
           <AmountCell>{orBlank(month.paidCents)}</AmountCell>
           <AmountCell>{orBlank(month.interestCents)}</AmountCell>
@@ -353,17 +352,16 @@ function Days({ days, loan }: { days: readonly LedgerDay[]; loan: HistoryLoan })
       <p className="text-sm text-muted">The interest of each day. Today counts once it is over. “So far” is what has built up and is not added yet.</p>
       <Table names={['Date', 'Interest', 'So far', 'Balance']}>
         {days.map((day) => {
-          const happened = [
-            day.addedCents === null ? null : `${words.interest} ${money(day.addedCents)}`,
-            day.advanceCents === null ? null : `${words.advance} ${money(day.advanceCents)}`,
-            day.paymentCents === null ? null : `${words.payment} ${money(day.paymentCents)}`,
-            day.checkedCents === null ? null : `${words.checked} ${signedMoney(day.checkedCents)}`,
-          ].filter((one) => one !== null);
+          const happened: [string, string][] = [];
+          if (day.addedCents !== null) happened.push([words.interest, money(day.addedCents)]);
+          if (day.advanceCents !== null) happened.push([words.advance, money(day.advanceCents)]);
+          if (day.paymentCents !== null) happened.push([words.payment, money(day.paymentCents)]);
+          if (day.checkedCents !== null) happened.push([words.checked, signedMoney(day.checkedCents)]);
           return (
             <tr key={day.date}>
               <td>
                 {day.date === loan.today ? 'Today' : dayLabel(day.date, loan.today)}
-                {happened.length === 0 ? null : <Under>{happened.join(', ')}</Under>}
+                {happened.length === 0 ? null : <Under what={happened} />}
               </td>
               <AmountCell>{plain(day.interestCents)}</AmountCell>
               <AmountCell>{plain(day.unpostedCents)}</AmountCell>

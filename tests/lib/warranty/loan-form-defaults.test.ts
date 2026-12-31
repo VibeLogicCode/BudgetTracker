@@ -189,31 +189,20 @@ describe('D6/R2: posting day and a rate that changes', () => {
   });
 
   /**
-   * D4 as built (reversed from the spec, see the note in items.ts): the edit form still sets a
-   * balance, and doing so writes a statement rather than quietly overwriting a column.
+   * v2.3.0. "Check the balance" is the one way to say what is owed: an edit that carries a balance
+   * leaves the one there is alone.
    */
-  it('turns a balance typed into the edit form into a new statement', () => {
+  it('leaves the balance alone when an edit carries one', () => {
     t = createSeededTestDb();
     const user = insertTestUser(t.db, { role: 'admin' });
     const id = createWarrantyItem(loanInput(user), [], '2026-09-18T12:00:00.000Z');
+    const before = balanceOf(id);
     updateWarrantyItem(
       id,
       loanInput(user, { currentBalanceCents: 900_000, balanceAsOfDate: '2026-09-18' }),
       '2026-09-18T13:00:00.000Z',
     );
-    const anchors = listLoanAnchors(id);
-    expect(anchors).toHaveLength(2);
-    expect(anchors[1]).toMatchObject({ asOfDate: '2026-09-18', balanceCents: 900_000, source: 'form' });
-    expect(t.sqlite.prepare('select current_balance_cents as b from warranty_items where id = ?').get(id)).toEqual({
-      b: 900_000,
-    });
-  });
-
-  it('writes no new statement when the balance was not touched', () => {
-    t = createSeededTestDb();
-    const user = insertTestUser(t.db, { role: 'admin' });
-    const id = createWarrantyItem(loanInput(user), [], '2026-09-18T12:00:00.000Z');
-    updateWarrantyItem(id, loanInput(user, { currentBalanceCents: 1_016_736 }), '2026-09-18T13:00:00.000Z');
+    expect(balanceOf(id)).toBe(before);
     expect(listLoanAnchors(id)).toHaveLength(1);
   });
 });

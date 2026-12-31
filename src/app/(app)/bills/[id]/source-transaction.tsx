@@ -13,7 +13,7 @@ export function SourceTransaction({ source, today }: { source: SourceTxn; today:
     <Fact label="Made from">
       <Link
         href={transactionsHref({ range: null, person: null }, { kind: 'merchant', merchant: source.store })}
-        className="text-accent-text underline-offset-3 hover:underline"
+        className="text-accent-text underline-offset-3 hover:underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
       >
         {source.store}, {dayLabel(source.date, today)}
       </Link>

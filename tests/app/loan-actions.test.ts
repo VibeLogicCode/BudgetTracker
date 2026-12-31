@@ -210,7 +210,7 @@ describe('changing a payment that was typed in', () => {
     const [row] = transactions();
     expect((await change({}, payment(itemId, { txnId: row!.id }))).error).toBe('That payment is no longer part of this loan.');
     t.sqlite.prepare("update transactions set origin = 'simplefin' where id = ?").run(row!.id);
-    expect((await change({}, payment(other, { txnId: row!.id }))).error).toBe('That one came from the bank. Unlink it instead.');
+    expect((await change({}, payment(other, { txnId: row!.id }))).error).toBe('That one can only be unlinked here.');
     expect(balanceOf(other)).toBe(150_000);
   });
 

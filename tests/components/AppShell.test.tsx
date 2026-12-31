@@ -30,7 +30,7 @@ function shell(user: ShellUser = adult, reviewCount = 0) {
 const linkNames = (root: HTMLElement) =>
   within(root)
     .getAllByRole('link')
-    .map((link) => link.querySelector('[data-label]')?.textContent)
+    .map((link) => link.querySelector('span')?.textContent)
     .filter(Boolean);
 
 describe('the rail', () => {

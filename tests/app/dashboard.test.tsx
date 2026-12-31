@@ -248,7 +248,7 @@ describe('To do on Home', () => {
     const before = stored();
     await page();
     const name = 'Still right: Check the balance of Car loan';
-    expect(inBlock('todo').getByRole('link', { name: 'Update: Check the balance of Car loan' }).getAttribute('href')).toBe(`${PLACES.bills.href}/${loans[0]}`);
+    expect(inBlock('todo').getByRole('link', { name: 'Open: Check the balance of Car loan' }).getAttribute('href')).toBe(`${PLACES.bills.href}/${loans[0]}`);
     await act(async () => fireEvent.click(screen.getByRole('button', { name })));
     await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
     expect(screen.getByText('Checked. Home asks again in 3 months.')).toBeTruthy();

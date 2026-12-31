@@ -149,7 +149,7 @@ describe('the to-do list on Home', () => {
     s.item({ name: 'Home mortgage', kind: 'loan', balanceCents: 36_000_000, balanceAt: '2026-09-12T12:00:00.000Z' });
     s.item({ name: 'Paid off', kind: 'loan', balanceCents: 0, balanceAt: '2025-09-09T12:00:00.000Z' });
     expect(todo()).toEqual([
-      { id: `loan:${old}`, kind: 'loan-balance', text: 'Check the balance of Car loan', sub: '$9,000.00, last updated Sep 9', action: { label: 'Still right', act: 'balance-checked', key: String(old) }, link: { label: 'Check the balance', href: `${PLACES.bills.href}/${old}` } },
+      { id: `loan:${old}`, kind: 'loan-balance', text: 'Check the balance of Car loan', sub: '$9,000.00, last updated Sep 9', action: { label: 'Still right', act: 'balance-checked', key: String(old) }, link: { label: 'Open', href: `${PLACES.bills.href}/${old}` } },
     ]);
     const before = s.db.all(sql`select * from warranty_items`);
     expect(setLoanBalanceCheck({ itemId: old, on: '2026-12-10', checked: true })).toBe(true);

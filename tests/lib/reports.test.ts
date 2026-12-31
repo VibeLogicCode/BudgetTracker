@@ -1088,12 +1088,15 @@ describe('loan principal movements are excluded from spend/income (item 8a, 2026
   });
 
   it('MUST-11.16 tie-break: a transaction funding two loans stays counted the moment ANY link is an owed repayment', () => {
-    const { alice, add } = setup();
+    const { alice, add, db } = setup();
     const owedLoanId = seedLoanItem(alice, 'owed');
     const lentLoanId = seedLoanItem(alice, 'lent');
     const txnId = add({ categoryId: null, amountCents: -50_000, merchant: 'COMBINED PAYMENT', date: '2026-03-10' });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: owedLoanId });
-    assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: lentLoanId });
+    // Since 2.3.0 a second loan takes a transaction over. One that is on two from before is still there.
+    db.run(sql`
+      insert into loan_payments (txn_id, item_id, amount_cents, applied_cents, source, created_at)
+      values (${txnId}, ${lentLoanId}, 50000, 50000, 'manual', '2026-03-10T12:00:00.000Z')`);
 
     expect(cashflowTrend(1, { endMonth: '2026-03' }, HOUSEHOLD)[0].spendCents).toBe(50_000);
   });

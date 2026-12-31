@@ -1120,7 +1120,10 @@ describe('loan principal movements are excluded from budget spend too (C-02)', (
     const lentLoanId = seedLoanItem(alice, 'lent');
     const txnId = spend({ categoryId: groceries, amountCents: -50_000, date: '2026-03-10' });
     assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: owedLoanId });
-    assignTransactionToLoan({ viewer: HOUSEHOLD_VIEWER, txnId, itemId: lentLoanId });
+    // Since 2.3.0 a second loan takes a transaction over. One that is on two from before is still there.
+    db.run(sql`
+      insert into loan_payments (txn_id, item_id, amount_cents, applied_cents, source, created_at)
+      values (${txnId}, ${lentLoanId}, 50000, 50000, 'manual', '2026-03-10T12:00:00.000Z')`);
 
     expect(categorySpend('2026-03').get(groceries)).toBe(50_000);
   });

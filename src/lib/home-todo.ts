@@ -199,7 +199,7 @@ function loanLines(viewer: Viewer, today: string): TodoLine[] {
       text: `Check the balance of ${row.name}`,
       sub: `${formatCents(loanHistory(row.id, today, viewer)?.owingCents ?? (row.balanceCents as number))}, last ${row.verb} ${dayLabel(row.on, today)}`,
       action: { label: 'Still right', act: 'balance-checked' as const, key: String(row.id) },
-      link: { label: 'Check the balance', href: `${PLACES.bills.href}/${row.id}` },
+      link: { label: 'Open', href: `${PLACES.bills.href}/${row.id}` },
     }));
 }
 

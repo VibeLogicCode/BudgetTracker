@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { setupLoanTest, type LoanTestContext } from './fixtures';
 import { HOUSEHOLD_VIEWER } from '@/lib/auth/viewer';
 import { setLoanBalanceCheck } from '@/lib/loan-balance-checks';
-import { assignTransactionToLoan, listLoanAnchors, listRateHistory, loanDetail, loanHistory, releaseLoanNames, setLoanAnchor, typedPaymentsOn } from '@/lib/loans';
+import { assignTransactionToLoan, itemLedger, listLoanAnchors, listRateHistory, loanDetail, loanHistory, releaseLoanNames, setLoanAnchor, typedPaymentsOn } from '@/lib/loans';
+import { setLoanPart } from '@/lib/splits';
 import { createManualTransaction } from '@/lib/transactions';
 import { createWarrantyItem, deleteWarrantyItem, getWarrantyItem, updateWarrantyItem, type WarrantyInput } from '@/lib/warranty/items';
 
@@ -146,6 +147,16 @@ describe('deleting a loan', () => {
     const typed = createManualTransaction({ accountId: c.accountId, date: '2026-09-11', description: 'Cash', amountCents: -5_000, categoryId: null, attributedUserId: null, userId: c.userId, actorRole: 'admin' });
     assignTransactionToLoan({ txnId: typed, itemId: id, viewer, at: new Date(at(TODAY)) });
     expect(typedPaymentsOn(id, viewer)).toEqual([typed]);
+  });
+
+  it('never counts a typed transaction that is only partly on it', () => {
+    start();
+    const id = add({ loanDirection: 'lent' });
+    // Pay typed in by hand, with a repayment in it: deleting the loan must not delete the pay.
+    const pay = createManualTransaction({ accountId: c.accountId, date: '2026-09-11', description: 'ACME TOOLS INC', amountCents: 210_000, categoryId: null, attributedUserId: null, userId: c.userId, actorRole: 'admin' });
+    setLoanPart({ txnId: pay, itemId: id, amountCents: 30_000, viewer, at: new Date(at(TODAY)) });
+    expect(itemLedger(id, viewer).rows).toEqual([expect.objectContaining({ txnId: pay, amountCents: 30_000, wholeCents: 210_000, typed: false })]);
+    expect(typedPaymentsOn(id, viewer)).toEqual([]);
   });
 });
 
